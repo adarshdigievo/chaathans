@@ -15,7 +15,7 @@ test('Windows project shell accepts a command in a narrow terminal with a spaced
   skip: process.platform !== 'win32', timeout: 90000,
 }, async () => {
   const project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'Chaathans project shell ')));
-  const shell = projectShells(python, ['-m', 'chaathans.cli'], process.env);
+  const shell = projectShells(process.env.CHAATHANS_TEST_WINDOWS_PYTHON || python, ['-m', 'chaathans.cli'], process.env);
   try {
     await fs.writeFile(path.join(project, 'check.cjs'), "require('node:fs').writeFileSync('test.txt', 'ok')");
     const { id } = await shell.open(project, 38, 20);

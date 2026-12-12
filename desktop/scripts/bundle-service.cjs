@@ -16,8 +16,8 @@ function npm(args, cwd) {
 
 function bundle() {
   fs.mkdirSync(runtime, { recursive: true });
-  // Source and wheel builds can regenerate their frontend while Forge is collecting its assets.
-  const web = path.join(build, 'web');
+  // Windows embeds the built wheel. PyInstaller on Mac and Linux uses a private copy.
+  const web = process.platform === 'win32' ? path.join(root, 'src/chaathans/web') : path.join(build, 'web');
   npm(['run', 'build', '--', '--outDir', web], path.join(root, 'ui'));
   const agents = path.join(runtime, 'agents');
   fs.mkdirSync(agents, { recursive: true });
@@ -35,6 +35,22 @@ function bundle() {
   fs.copyFileSync(path.join(desktop, 'licenses', `node-v${version}-LICENSE.txt`), path.join(runtime, 'Node-LICENSE'));
   // Electron downloads its platform archive on first use. The release includes that archive's notices.
   require('electron');
+  if (process.platform === 'win32') {
+    // Use the same isolated interpreter for the service and the ConPTY workers.
+    const python = ['run', '--no-project', '--python', '3.13'];
+    run('uv', [...python, path.join(__dirname, 'windows_runtime.py')], root);
+    const embedded = path.join(runtime, 'python');
+    for (const [name, dest] of [['LICENSE', 'Electron-LICENSE.txt'], ['LICENSES.chromium.html', 'LICENSES.chromium.html']]) {
+      fs.copyFileSync(path.join(desktop, 'node_modules/electron/dist', name), path.join(runtime, dest));
+    }
+    run('uv', [...python, path.join(__dirname, 'release-notices.py'), '--runtime', runtime,
+      '--site-packages', path.join(embedded, 'Lib/site-packages'), '--python-license', path.join(embedded, 'LICENSE.txt')], root);
+    execFileSync(process.execPath, ['--test', '--test-name-pattern=Windows project shell', 'test/project-shell.test.cjs'], {
+      cwd: desktop, stdio: 'inherit', windowsHide: true,
+      env: { ...process.env, CHAATHANS_TEST_WINDOWS_PYTHON: path.join(embedded, 'python.exe') },
+    });
+    return;
+  }
   const python = ['run', '--locked', '--isolated', '--no-dev', '--python', '3.13', '--with', 'pyinstaller==6.19.0'];
   run('uv', [...python, 'python', path.join(__dirname, 'release-notices.py'), '--runtime', runtime, '--frontend-license', path.join(web, 'licenses/frontend.txt')], root);
   const apple = path.join(root, 'src/chaathans/mac_vm');
@@ -49,10 +65,10 @@ function bundle() {
     '--paths', path.join(root, 'src'), '--additional-hooks-dir', path.join(__dirname, 'pyinstaller-hooks'),
     ...(process.platform === 'darwin' ? ['provision.sh', 'uv.txt'].flatMap(name => ['--add-data', path.join(apple, name) + ':chaathans/mac_vm']) : []),
     '--add-data', web + ':chaathans/web', ...['Dockerfile', 'guest.py', 'gateway.py', 'install.py'].flatMap(name => ['--add-data', path.join(root, 'src/chaathans/review_image', name) + ':chaathans/review_image']), '--collect-submodules', 'chaathans', '--collect-submodules', 'uvicorn',
-    ...(['darwin', 'win32'].includes(process.platform) ? ['--collect-all', 'keyring'] : []),
+    ...(process.platform === 'darwin' ? ['--collect-all', 'keyring'] : []),
     '--collect-all', 'tzdata', '--collect-all', 'croniter', '--collect-data', 'jsonschema_specifications', '--copy-metadata', 'chaathans',
     path.join(__dirname, 'service.py')], root);
-  const service = path.join(runtime, process.platform === 'win32' ? 'chaathans-service.exe' : 'chaathans-service');
+  const service = path.join(runtime, 'chaathans-service');
   run('uv', [...python, 'python', path.join(__dirname, 'verify-service-web.py'), service, web], root);
 }
 if (require.main === module) bundle();

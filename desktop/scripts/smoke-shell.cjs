@@ -65,6 +65,8 @@ async function main() {
     const end = page.getByRole('button', { name: 'End shell', exact: true });
     await end.waitFor({ timeout: 25000 });
     const terminal = page.locator('.project-shell-screen .xterm-helper-textarea');
+    // First command execution on a fresh Windows runner can take over 30 seconds.
+    const commandTimeout = process.platform === 'win32' ? 60000 : 9000;
     async function focusPrompt() {
       // The PTY is open before PowerShell has initialized its line editor.
       if (process.platform === 'win32') {
@@ -81,7 +83,7 @@ async function main() {
       : "printf '%s' 'typed into shell' > typed.txt");
     await page.keyboard.press('Enter');
     await until(async () => (await fs.readFile(path.join(project, 'typed.txt'), 'utf8').catch(() => '')) === 'typed into shell',
-      'interactive typed input', process.platform === 'win32' ? 60000 : 9000);
+      'interactive typed input', commandTimeout);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(640, 740));
     await page.getByRole('dialog', { name: 'Inspector' }).waitFor();
     await end.waitFor();
@@ -90,7 +92,7 @@ async function main() {
       ? 'node key.cjs'
       : 'stty -icanon -echo min 1; touch ready.txt; dd bs=1 count=1 of=escape.byte 2>/dev/null; stty sane');
     await page.keyboard.press('Enter');
-    await until(() => fs.stat(path.join(project, 'ready.txt')).catch(() => null), 'raw keyboard input');
+    await until(() => fs.stat(path.join(project, 'ready.txt')).catch(() => null), 'raw keyboard input', commandTimeout);
     await page.keyboard.press('Escape');
     await until(async () => (await fs.readFile(path.join(project, 'escape.byte')).catch(() => Buffer.alloc(0)))[0] === 27, 'Escape delivered to shell');
     assert.equal(await terminal.evaluate(el => document.activeElement === el), true);
@@ -112,7 +114,7 @@ async function main() {
       ? 'node job.cjs'
       : "sh -c 'echo $$ > child.pid; exec sleep 80'");
     await page.keyboard.press('Enter');
-    const pid = await until(async () => Number((await fs.readFile(path.join(project, 'child.pid'), 'utf8').catch(() => '')).trim()), 'running foreground job');
+    const pid = await until(async () => Number((await fs.readFile(path.join(project, 'child.pid'), 'utf8').catch(() => '')).trim()), 'running foreground job', commandTimeout);
     await page.getByRole('group', { name: 'Workspace tools' }).getByRole('button', { name: 'Activity', exact: true }).click();
     process.kill(pid, 0);
     await page.getByRole('button', { name: 'Close inspector' }).click();

@@ -1,16 +1,15 @@
 """Build a Windows x64 portable package on a host with npm and uv."""
 import argparse
-import hashlib
 import json
 import os
 import shutil
 import struct
 import sys
-import subprocess
 import tempfile
-import urllib.request
 import zipfile
 from pathlib import Path
+
+from windows_runtime import cache, fetch, install_python, run, sha256
 
 if os.environ.get("CHAATHANS_PUBLIC_BUILD") == "1" or os.environ.get("CHAATHANS_RELEASE_CHANNEL"):
     raise SystemExit("Use native Windows Forge to build a signed release. The portable and NSIS builders produce local packages.")
@@ -18,40 +17,13 @@ if os.environ.get("CHAATHANS_PUBLIC_BUILD") == "1" or os.environ.get("CHAATHANS_
 desktop = Path(__file__).resolve().parents[1]
 root = desktop.parent
 build = desktop / "build"
-cache = build / "windows-cache"
-cache.mkdir(parents=True, exist_ok=True)
+build.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser()
 parser.add_argument("--use-built-ui", action="store_true", help="Use the existing production UI from the same release build.")
 options = parser.parse_args()
 package = json.loads((desktop / "package.json").read_text())
-python_version = "3.14.10"
 node_version = package["devDependencies"]["node"]
 electron_version = package["devDependencies"]["electron"]
-
-
-def fetch(url, digest):
-    target = cache / url.rsplit("/", 1)[1]
-    if not target.is_file() or sha256(target) != digest:
-        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as fp:
-            partial = Path(fp.name)
-        try:
-            with urllib.request.urlopen(url, timeout=180) as response, partial.open("wb") as output:
-                shutil.copyfileobj(response, output)
-            if sha256(partial) != digest:
-                raise ValueError(f"Official checksum mismatch for {target.name}")
-            partial.replace(target)
-        finally:
-            partial.unlink(missing_ok=True)
-    return target
-
-
-def sha256(file):
-    with file.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
-
-
-def run(*args, cwd=root):
-    subprocess.run(args, cwd=cwd, check=True)
 
 
 def verify_pe(file):
@@ -65,8 +37,6 @@ def verify_pe(file):
 npm = shutil.which("npm")
 if not npm:
     raise RuntimeError("Install npm before preparing the Windows portable package.")
-python_zip = fetch(f"https://www.python.org/ftp/python/{python_version}/python-{python_version}-embed-amd64.zip",
-                   "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159")
 node_zip = fetch(f"https://nodejs.org/dist/v{node_version}/node-v{node_version}-win-x64.zip",
                  "7df0bc9375723f4a86b3aa1b7cc73342423d9677a8df4538aca31a049e309c29")
 electron_zip = f"electron-v{electron_version}-win32-x64.zip"
@@ -92,38 +62,13 @@ with tempfile.TemporaryDirectory(dir=build, prefix="portable-") as temp:
         for name, destination in (("node.exe", "node.exe"), ("LICENSE", "Node-LICENSE")):
             with archive.open(f"node-v{node_version}-win-x64/{name}") as source, (runtime / destination).open("wb") as target:
                 shutil.copyfileobj(source, target)
-    python = runtime / "python"
-    with zipfile.ZipFile(python_zip) as archive:
-        archive.extractall(python)
-    stdlib, = python.glob("python3??.zip")
-    pth, = python.glob("python3??._pth")
-    pth.write_text(f"{stdlib.name}\n.\nLib/site-packages\n", encoding="ascii")
-    requirements = stage / "requirements.txt"
-    run("uv", "export", "--locked", "--no-dev", "--no-emit-project", "--format", "requirements-txt", "--output-file", requirements, "--quiet")
-    target = python / "Lib/site-packages"
-    flags = ["--target", target, "--python-platform", "x86_64-pc-windows-msvc", "--python-version", python_version,
-             "--only-binary", ":all:", "--no-deps"]
-    run("uv", "pip", "install", *flags, "--require-hashes", "-r", requirements)
-    run("uv", "build", "--wheel", "--no-sources", "--out-dir", stage)
-    wheel, = stage.glob("chaathans-*.whl")
-    # This pure-Python wheel installs entirely into site-packages. Extracting it
-    # keeps the source checkout path out of the portable distribution metadata.
-    with zipfile.ZipFile(wheel) as project_wheel:
-        if any(".data/" in name for name in project_wheel.namelist()):
-            raise ValueError("The portable installer needs an installation scheme for .data entries.")
-        project_wheel.extractall(target)
-    (target / ".lock").unlink(missing_ok=True)
-    # uv-generated command launchers inherit their host platform. The app starts
-    # embedded python.exe -m chaathans.cli; portable mode needs no CLI wrappers.
-    for wrappers in (target / "bin", target / "Scripts"):
-        if wrappers.exists():
-            shutil.rmtree(wrappers)
+    target = install_python(runtime, stage)
     with zipfile.ZipFile(electron_archive) as electron:
         for origin, name in (("LICENSE", "Electron-LICENSE.txt"), ("LICENSES.chromium.html", "LICENSES.chromium.html")):
             with electron.open(origin) as src, (runtime / name).open("wb") as dest:
                 shutil.copyfileobj(src, dest)
     run(sys.executable, desktop / "scripts/release-notices.py", "--runtime", runtime, "--site-packages", target,
-        "--python-license", python / "LICENSE.txt")
+        "--python-license", runtime / "python/LICENSE.txt")
     run("node", desktop / "scripts/win-packager.mjs", runtime, cache, cwd=desktop)
 app = desktop / "out/Chaathans-win32-x64"
 run("node", desktop / "scripts/check-win-identity.mjs", "app", app / "Chaathans.exe", cwd=desktop)
