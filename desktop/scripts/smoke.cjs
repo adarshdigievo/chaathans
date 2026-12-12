@@ -76,7 +76,13 @@ async function main() {
     await dialog.getByRole('option', { name: /^Local folder/ }).click();
     await dialog.getByRole('button', { name: 'Browse' }).click();
     await page.waitForFunction(expected => document.querySelector('dialog input')?.value === expected, project);
-    await dialog.getByRole('button', { name: 'Open project', exact: true }).click();
+    const [created] = await Promise.all([
+      page.waitForResponse(response => response.url() === origin + '/api/projects' && response.request().method() === 'POST'),
+      dialog.getByRole('button', { name: 'Open project', exact: true }).click(),
+    ]);
+    assert.equal(created.status(), 201);
+    const {id: projectId} = await created.json();
+    assert.ok(projectId, 'Opening a local project must return its ID');
     await page.getByRole('heading', { name: path.basename(project), exact: true }).waitFor();
     await page.getByRole('button', { name: 'New chat in ' + path.basename(project), exact: true }).click();
     await page.getByLabel('Attach', { exact: true }).click();
@@ -84,14 +90,12 @@ async function main() {
     await page.getByRole('button', { name: 'Attach files…' }).click();
     await (await chooser).setFiles(spec);
     await page.getByRole('button', { name: 'Remove contract.json', exact: true }).waitFor();
-    const watch = await page.evaluate(async folder => {
-      const state = await (await fetch('/api/state')).json();
-      const project = state.projects.find(p => p.path === folder || p.name === folder.split('/').pop());
+    const watch = await page.evaluate(async id => {
       const reply = await fetch('/api/watches', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: project.id, path: 'contract.json', sample_path: 'example.json', interval_seconds: 5 }) });
+        body: JSON.stringify({ project_id: id, path: 'contract.json', sample_path: 'example.json', interval_seconds: 5 }) });
       if (!reply.ok) throw new Error(await reply.text());
       return reply.json();
-    }, project);
+    }, projectId);
     await page.close();
     fs.writeFileSync(spec, JSON.stringify({ type: 'object', required: ['version'], properties: { version: { type: 'integer', default: 1 } } }));
     const outcome = await app.evaluate(async ({ session }, { origin, id }) => {
