@@ -113,7 +113,7 @@ test("schedule changes require approval and the editable sample checks missing f
     ["{", /Invalid JSON/],
     ['{"id":0}', /Missing status/],
     ['{"status":"ok","id":0}', /Check passed/],
-  ]) {
+  ] as const) {
     await page.getByLabel(/Edit the JSON/).fill(input);
     await page.getByRole("button", { name: "Run check" }).click();
     await expect(page.getByText(output)).toBeVisible();
@@ -129,12 +129,30 @@ test("the phone menu, story and return path work from a nested project site", as
   await expect(menu).toBeFocused();
   await menu.click();
   await page.getByRole("navigation").getByText("The story").click();
-  await page.getByText("Keep reading").click();
-  await expect(page.locator("#lamp h2")).toBeInViewport();
-  await page.getByRole("link", { name: "The errand", exact: true }).click();
+  const film = page.locator("video");
+  await expect(film).toBeInViewport({ ratio: 1 });
+  await expect(film).toHaveJSProperty("paused", true);
+  await page.getByRole("button", { name: "Play the story" }).click();
+  await expect.poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  await expect(film).toHaveJSProperty("controls", true);
+  await page.getByText("Transcript and sources").click();
+  await expect(page.getByRole("link", { name: "Kerala Museum" })).toBeVisible();
+  await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 375);
   await page.getByText("Follow the pull request").click();
   await expect(page.locator("#run-title")).toBeInViewport();
   await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 375);
+});
+
+test("the story plays from the project subpath without site scripts", async ({ page }) => {
+  await page.route("**/*.js", (route) => route.abort());
+  await page.goto(base);
+  await page.getByRole("link", { name: "Watch the story" }).click();
+  const film = page.locator("video");
+  await expect(film).toHaveJSProperty("controls", true);
+  await film.press("Space");
+  await expect.poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  await page.getByRole("link", { name: "Back home" }).click();
+  await expect(page.getByRole("link", { name: "Watch the story" })).toBeVisible();
 });
 
 test("initiative, workspace appearance and per-watch settings keep independent state", async ({ page }) => {
