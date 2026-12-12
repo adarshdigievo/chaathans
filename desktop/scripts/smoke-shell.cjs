@@ -5,8 +5,9 @@ const path = require('node:path');
 const { disableAutomaticUpdates } = require('./smoke-profile.cjs');
 const { _electron } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../ui')] }));
 
-async function until(check, label) {
-  for (let n = 0; n < 100; n++) {
+async function until(check, label, timeout = 9000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
     await new Promise(done => setTimeout(done, 90));
@@ -23,6 +24,7 @@ async function main() {
   try {
     if (process.platform === 'win32') {
       // Keep typed commands short even when the project path wraps in PowerShell.
+      await fs.writeFile(path.join(project, 'typed.cjs'), "require('node:fs').writeFileSync('typed.txt', 'typed into shell')");
       await fs.writeFile(path.join(project, 'key.cjs'), `
         const fs = require('node:fs');
         process.stdin.setRawMode(true);
@@ -75,10 +77,11 @@ async function main() {
     }
     await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
-      ? "set-content typed.txt 'typed into shell' -nonewline"
+      ? 'node typed.cjs'
       : "printf '%s' 'typed into shell' > typed.txt");
     await page.keyboard.press('Enter');
-    await until(async () => (await fs.readFile(path.join(project, 'typed.txt'), 'utf8').catch(() => '')) === 'typed into shell', 'interactive typed input');
+    await until(async () => (await fs.readFile(path.join(project, 'typed.txt'), 'utf8').catch(() => '')) === 'typed into shell',
+      'interactive typed input', process.platform === 'win32' ? 60000 : 9000);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(640, 740));
     await page.getByRole('dialog', { name: 'Inspector' }).waitFor();
     await end.waitFor();

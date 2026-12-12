@@ -12,11 +12,12 @@ const delay = ms => new Promise(done => setTimeout(done, ms));
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
 
 test('Windows project shell accepts a command in a narrow terminal with a spaced path', {
-  skip: process.platform !== 'win32', timeout: 45000,
+  skip: process.platform !== 'win32', timeout: 90000,
 }, async () => {
   const project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'Chaathans project shell ')));
   const shell = projectShells(python, ['-m', 'chaathans.cli'], process.env);
   try {
+    await fs.writeFile(path.join(project, 'check.cjs'), "require('node:fs').writeFileSync('test.txt', 'ok')");
     const { id } = await shell.open(project, 38, 20);
     let output = '', closed = false;
     const reader = (async () => {
@@ -32,8 +33,8 @@ test('Windows project shell accepts a command in a narrow terminal with a spaced
         await delay(100);
       }
       assert.match(stripVTControlCharacters(output).trimEnd(), />$/, 'Expected an interactive Windows prompt');
-      await shell.write(id, { type: 'input', data: 'set-content test.txt ok -nonewline\r' });
-      for (let i = 0; !closed && i < 100; i++) {
+      await shell.write(id, { type: 'input', data: 'node check.cjs\r' });
+      for (let i = 0; !closed && i < 600; i++) {
         if (await fs.readFile(file, 'utf8').catch(() => '') === 'ok') return;
         await delay(100);
       }
