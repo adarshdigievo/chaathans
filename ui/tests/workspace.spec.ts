@@ -5099,6 +5099,8 @@ test.describe("Side conversations", () => {
     expect(parentId).toBeTruthy();
     await page.reload();
     await expect(composer).toHaveValue(command);
+    // Saved text can appear while the chat and its attachments are still loading.
+    await expect(composer).toBeEditable();
     await composer.press("Enter");
     await expect(pane.getByText("hello world", {exact:true})).toBeVisible();
     expect(attempts).toHaveLength(2);
