@@ -3,6 +3,7 @@
 import argparse
 import json
 import shutil
+import sys
 import sysconfig
 from importlib import metadata
 from pathlib import Path
@@ -58,7 +59,11 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--frontend-license", type=Path, default=ROOT / "src/chaathans/web/licenses/frontend.txt")
     parser.add_argument("--site-packages", type=Path)
-    parser.add_argument("--python-license", type=Path, default=Path(sysconfig.get_path("stdlib")) / "LICENSE.txt")
+    # Windows distributions can put LICENSE.txt next to python.exe, outside Lib.
+    python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
+    if not python_license.is_file():
+        python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    parser.add_argument("--python-license", type=Path, default=python_license)
     args = parser.parse_args()
     runtime = args.runtime
     if not args.site_packages:

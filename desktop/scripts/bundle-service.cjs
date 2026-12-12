@@ -30,9 +30,9 @@ function bundle() {
   const nodeName = process.platform === 'win32' ? 'node.exe' : 'node';
   const nodePackage = path.join(desktop, 'node_modules/node');
   fs.copyFileSync(path.join(nodePackage, 'bin', nodeName), path.join(runtime, nodeName));
-  const binaryPackage = fs.readdirSync(path.join(nodePackage, 'node_modules')).find(name =>
-    name.startsWith('node-') && name !== 'node-bin-setup');
-  if (binaryPackage) fs.copyFileSync(path.join(nodePackage, 'node_modules', binaryPackage, 'LICENSE'), path.join(runtime, 'Node-LICENSE'));
+  // The Windows npm binary omits LICENSE. Use the matching official distribution notice on every OS.
+  const {version} = JSON.parse(fs.readFileSync(path.join(nodePackage, 'package.json'), 'utf8'));
+  fs.copyFileSync(path.join(desktop, 'licenses', `node-v${version}-LICENSE.txt`), path.join(runtime, 'Node-LICENSE'));
   // Electron downloads its platform archive on first use. The release includes that archive's notices.
   require('electron');
   const python = ['run', '--locked', '--isolated', '--no-dev', '--python', '3.13', '--with', 'pyinstaller==6.19.0'];
