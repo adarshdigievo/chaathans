@@ -19,8 +19,24 @@ async function main() {
   const work = await fs.realpath(temporary);
   const project = path.join(work, 'Terminal project');
   await fs.mkdir(project);
-  let app;
+  let app, page;
   try {
+    if (process.platform === 'win32') {
+      // Keep typed commands short even when the project path wraps in PowerShell.
+      await fs.writeFile(path.join(project, 'key.cjs'), `
+        const fs = require('node:fs');
+        process.stdin.setRawMode(true);
+        process.stdin.once('data', bytes => {
+          fs.writeFileSync('escape.byte', bytes);
+          process.exit(0);
+        });
+        fs.writeFileSync('ready.txt', '1');
+      `);
+      await fs.writeFile(path.join(project, 'job.cjs'), `
+        require('node:fs').writeFileSync('child.pid', String(process.pid));
+        setTimeout(() => {}, 80000);
+      `);
+    }
     const packaged = process.argv[2];
     const data = path.join(work, 'state');
     disableAutomaticUpdates(data);
@@ -29,7 +45,7 @@ async function main() {
       chromiumSandbox: true, env: { ...process.env, CHAATHANS_AGENT_UPDATE_CHECKS: '0', SHELL: '/bin/sh', CHAATHANS_DATA_DIR: data },
       timeout: 45000,
     });
-    const page = await app.firstWindow();
+    page = await app.firstWindow();
     await page.getByRole('button', { name: 'Add project', exact: true }).click();
     assert.equal(await page.evaluate(async () => {
       try { await window.chaathansDesktop.openSystemTerminal('../not-a-project'); return false; }
@@ -50,16 +66,16 @@ async function main() {
     async function focusPrompt() {
       // The PTY is open before PowerShell has initialized its line editor.
       if (process.platform === 'win32') {
-        await page.waitForFunction(name => {
+        await page.waitForFunction(() => {
           const rows = document.querySelector('.project-shell-screen .xterm-rows');
-          return rows?.textContent.replace(/\s/g, '').endsWith(name + '>');
-        }, path.basename(project).replace(/\s/g, ''), { timeout: 30000 });
+          return rows?.textContent.trimEnd().endsWith('>');
+        }, null, { timeout: 30000 });
       }
       await terminal.focus();
     }
     await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
-      ? "Set-Content -Path typed.txt -Value 'typed into shell' -NoNewline"
+      ? "set-content typed.txt 'typed into shell' -nonewline"
       : "printf '%s' 'typed into shell' > typed.txt");
     await page.keyboard.press('Enter');
     await until(async () => (await fs.readFile(path.join(project, 'typed.txt'), 'utf8').catch(() => '')) === 'typed into shell', 'interactive typed input');
@@ -68,7 +84,7 @@ async function main() {
     await end.waitFor();
     await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
-      ? '[IO.File]::WriteAllText((Join-Path (Get-Location) "ready.txt"),"1"); $k=[Console]::ReadKey($true); [IO.File]::WriteAllBytes((Join-Path (Get-Location) "escape.byte"),[byte[]]@([byte]$k.KeyChar))'
+      ? 'node key.cjs'
       : 'stty -icanon -echo min 1; touch ready.txt; dd bs=1 count=1 of=escape.byte 2>/dev/null; stty sane');
     await page.keyboard.press('Enter');
     await until(() => fs.stat(path.join(project, 'ready.txt')).catch(() => null), 'raw keyboard input');
@@ -90,7 +106,7 @@ async function main() {
     await until(async () => await terminalColor() !== before, 'live terminal theme change');
     await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
-      ? '$PID | Set-Content child.pid; Start-Sleep -Seconds 80'
+      ? 'node job.cjs'
       : "sh -c 'echo $$ > child.pid; exec sleep 80'");
     await page.keyboard.press('Enter');
     const pid = await until(async () => Number((await fs.readFile(path.join(project, 'child.pid'), 'utf8').catch(() => '')).trim()), 'running foreground job');
@@ -99,6 +115,16 @@ async function main() {
     await page.getByRole('button', { name: 'Close inspector' }).click();
     await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'foreground job cleanup on closing inspector');
     console.log('Passed native xterm typing, project cwd, responsive sheet and dock, Escape/Shift+Escape, live theme, surface switch and disconnect cleanup.');
+  } catch (error) {
+    if (page && !page.isClosed() && process.env.GITHUB_ACTIONS === 'true') {
+      const screen = await page.locator('.project-shell').evaluate(panel => ({
+        rows: panel.querySelector('.xterm-rows')?.textContent.trimEnd().slice(-800),
+        status: panel.querySelector('.meta, .inline-error')?.textContent,
+        focused: document.activeElement?.className,
+      }), null, { timeout: 2000 }).catch(() => null);
+      console.error('Test project terminal', JSON.stringify(screen));
+    }
+    throw error;
   } finally { try { if (app) await app.close(); } finally { await fs.rm(work, { recursive: true, force: true }); } }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

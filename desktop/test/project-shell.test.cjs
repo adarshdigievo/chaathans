@@ -11,6 +11,31 @@ const python = path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/
 const delay = ms => new Promise(done => setTimeout(done, ms));
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
 
+test('Windows project shell accepts a command in a narrow terminal with a spaced path', {
+  skip: process.platform !== 'win32', timeout: 45000,
+}, async () => {
+  const project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'Chaathans project shell ')));
+  const shell = projectShells(python, ['-m', 'chaathans.cli'], process.env);
+  try {
+    const { id } = await shell.open(project, 38, 20);
+    let output = '';
+    const deadline = Date.now() + 15000;
+    while (!stripVTControlCharacters(output).includes('>') && Date.now() < deadline) {
+      const frame = await shell.read(id);
+      output += Buffer.from(frame.data, 'base64').toString();
+      if (frame.ended) break;
+    }
+    assert.match(stripVTControlCharacters(output).slice(-800), />/, 'Expected an interactive Windows prompt');
+    await shell.write(id, { type: 'input', data: 'set-content test.txt ok -nonewline\r' });
+    const file = path.join(project, 'test.txt');
+    for (let i = 0; i < 100; i++) {
+      if (await fs.readFile(file, 'utf8').catch(() => '') === 'ok') return;
+      await delay(100);
+    }
+    assert.fail('The Windows shell did not write to the selected project');
+  } finally { await shell.close(); await fs.rm(project, { recursive: true, force: true }); }
+});
+
 test('interactive PTY uses the selected project, resizes, excludes host credentials and closes child jobs', {
   skip: process.platform === 'win32', timeout: 16000,
 }, async () => {
