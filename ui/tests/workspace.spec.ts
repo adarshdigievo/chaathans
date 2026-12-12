@@ -419,7 +419,11 @@ test.describe("workspace recovery", () => {
     await expect(retry).toBeHidden();
     expect(await page.evaluate(() => sessionStorage.getItem("host-retried"))).toBe("yes");
     await expect(composer).toHaveValue("Keep this unsent edit");
-    const saved = await (await page.request.get(baseUrl + "chats/" + chat.id)).json();
+    // The original API connection can expire during the simulated outage.
+    // Retry only the read on a socket reset. Never resubmit the message.
+    const saved = await (await page.request.get(baseUrl + "chats/" + chat.id, {
+      maxRetries: 1, failOnStatusCode: true,
+    })).json();
     expect(saved.messages.filter((m: {role:string}) => m.role === "user")).toHaveLength(1);
   });
 });
