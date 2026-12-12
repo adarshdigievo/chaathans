@@ -2,6 +2,10 @@
 
 Chaathans is a proactive coding workspace for the agents you already use. It connects to Codex, Claude Code and GitHub Copilot through the Agent Client Protocol (ACP).
 
+**[Download the desktop app from GitHub Releases](https://github.com/adarshdigievo/chaathans/releases)** · [Installation steps](#run-it)
+
+Choose the native package for macOS, Windows or Linux. The **Windows and Linux packages are in alpha**.
+
 Use **Add project** to open a folder or clone a repository. Each project keeps its chats, changes and reviews together. Choose **New chat** for a one-off question.
 
 ## Choose what to watch in each project
@@ -31,7 +35,15 @@ At Medium or High, you can turn experiments on or off for each project. For back
 
 ### Desktop
 
-Check [GitHub Releases](https://github.com/adarshdigievo/chaathans/releases) for macOS, Linux and Windows installers. Windows support is experimental. The desktop app includes the local service and agent adapters.
+Open the [latest release](https://github.com/adarshdigievo/chaathans/releases/latest) and choose the file for your computer under **Assets**. The desktop app includes the local service and agent adapters.
+
+| System | What to download |
+| --- | --- |
+| macOS | Open the `.dmg` for Apple Silicon (`arm64`) or Intel (`x64`) and drag Chaathans to Applications. |
+| Windows (alpha) | Run the `win-x64-Setup.exe` installer. |
+| Linux (alpha) | Install the `.deb` for your processor or make the `.AppImage` executable and open it. |
+
+Open Chaathans and [connect your agent](#start-your-first-project).
 
 ### Browser
 

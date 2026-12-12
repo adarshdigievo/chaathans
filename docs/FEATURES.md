@@ -11,8 +11,8 @@ Look for the installer for your system on [GitHub Releases](https://github.com/a
 | System | Install |
 | --- | --- |
 | macOS | Open the DMG for your processor (Apple Silicon or Intel) and drag **Chaathans** to Applications. The app is ad hoc signed. macOS may ask you to approve it in **Privacy & Security**. |
-| Windows (x64, experimental) | Run the unsigned Setup executable, then open **Chaathans** from Start. The separate MSIX is available for package testing and Store submissions. |
-| Linux | Install the Debian package or make the AppImage executable and open it. On Debian, if the AppImage reports that `fusermount` is missing, run `sudo apt install fuse3` and open it again. |
+| Windows (x64, alpha) | Run the unsigned Setup executable, then open **Chaathans** from Start. The separate MSIX is available for package testing and Store submissions. |
+| Linux (alpha) | Install the Debian package or make the AppImage executable and open it. On Debian, if the AppImage reports that `fusermount` is missing, run `sudo apt install fuse3` and open it again. |
 
 Desktop releases check GitHub for updates. Open **Settings → Updates** to download the next installer and choose when to install it. Microsoft Store installations update through the Store.
 

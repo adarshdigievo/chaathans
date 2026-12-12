@@ -156,8 +156,12 @@ def draft(tag, sha):
         return release
     # The tag already exists. GitHub ignores target_commitish in this case.
     notes = (f"<!-- chaathans-source {sha} -->\n\n"
-             "On Apple Silicon, download the DMG with the ad hoc signed app. On Windows x64, use the unsigned "
-             "Setup executable for direct installation. The MSIX also ships unsigned. "
+             "Download the desktop app for your computer under **Assets**. "
+             "**Windows and Linux packages are in alpha.**\n\n"
+             "- On **macOS**, choose the ad hoc signed DMG for Apple Silicon (arm64) or Intel (x64).\n"
+             "- On **Windows**, use the x64 Setup executable for direct installation. "
+             "The installer and MSIX are unsigned.\n"
+             "- On **Linux**, choose the Debian package or AppImage for your processor.\n\n"
              "For direct desktop installs, open Settings → Updates to check GitHub. Chaathans can download "
              "and verify a compatible installer before you open it. "
              f"[Installation and signing details](https://github.com/{REPOSITORY}/blob/{tag}/docs/RELEASING.md#desktop-signing-and-updates)")

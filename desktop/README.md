@@ -4,7 +4,11 @@
 
 On Apple Silicon, open `out/make/dmg/arm64/Chaathans-0.1.0-arm64.dmg` and drag Chaathans to Applications. You can also open `out/Chaathans-darwin-arm64/Chaathans.app` directly. The local build uses an ad-hoc signature. Developer ID distribution and notarization require a release identity.
 
-On Debian, install the package for your CPU. On ARM64, install the local `.deb` with `sudo apt install ./chaathans_0.1.0_arm64.deb` or run the AppImage. On Windows x64 (experimental), run `Chaathans-0.1.0-win-x64-Setup.exe` for a current-user install, or extract the entire portable ZIP and open `Chaathans.exe`. Both include embedded Python and Node. The current Windows build supports local watches, the web workspace and host storage. Windows can discover native Copilot, Claude and Codex executables. Codex checks the local sandbox before using a restricted workspace. Isolated PR execution on Windows requires a running Linux container engine. Windows adapter sign-in and execution still need native release qualification.
+Windows and Linux packages are in alpha.
+
+On Debian, install the package for your CPU. On ARM64, install the local `.deb` with `sudo apt install ./chaathans_0.1.0_arm64.deb` or run the AppImage.
+
+On Windows x64, run `Chaathans-0.1.0-win-x64-Setup.exe` for a current-user install. The installer includes Python and Node. The current Windows build supports local watches, the web workspace and host storage. Windows can discover native Copilot, Claude and Codex executables. Codex checks the local sandbox before using a restricted workspace. Isolated PR execution on Windows requires a running Linux container engine. Windows adapter sign-in and execution still need native release qualification.
 
 On Linux, saving a SerpApi key across restarts requires an unlocked Secret Service keyring and `secret-tool`. Debian and Ubuntu package the client as `libsecret-tools`. Choose **This host session** to keep the key in memory.
 

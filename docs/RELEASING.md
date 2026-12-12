@@ -49,8 +49,8 @@ After editing the native helper, run `sh src/chaathans/mac_vm/build.sh` on a Mac
 | Platform | What users get |
 | --- | --- |
 | macOS, Apple Silicon and Intel | Each processor gets its own ad hoc signed app in a DMG or ZIP. macOS may require users to approve a downloaded app in **Privacy & Security**. These builds carry no Apple notarization ticket. |
-| Windows, x64 (experimental) | A Setup executable for direct installation and an unsigned MSIX. Windows may warn about the unsigned Setup executable. Direct MSIX installation normally requires a signature trusted by the machine. |
-| Linux, x64 and ARM64 | A Debian package, AppImage and portable ZIP for each architecture. |
+| Windows, x64 (alpha) | A Setup executable for direct installation and an unsigned MSIX. Windows may warn about the unsigned Setup executable. Direct MSIX installation normally requires a signature trusted by the machine. |
+| Linux, x64 and ARM64 (alpha) | A Debian package, AppImage and portable ZIP for each architecture. |
 
 Desktop builds from the release workflow check GitHub’s latest public release. Under **Settings → Updates**, users can download the installer for their platform. Chaathans verifies GitHub’s SHA-256 digest and shows the file in the system file manager. Users choose when to install it. When the app cannot select a compatible file, it links to that version’s release page. A Microsoft Store installation gets its updates from the Store. Headless users can run `uv tool upgrade chaathans`.
 
