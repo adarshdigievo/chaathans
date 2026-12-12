@@ -54,7 +54,7 @@ After editing the native helper, run `sh src/chaathans/mac_vm/build.sh` on a Mac
 
 Desktop builds from the release workflow check GitHub’s latest public release. Under **Settings → Updates**, users can download the installer for their platform. Chaathans verifies GitHub’s SHA-256 digest and shows the file in the system file manager. Users choose when to install it. When the app cannot select a compatible file, it links to that version’s release page. A Microsoft Store installation gets its updates from the Store. Headless users can run `uv tool upgrade chaathans`.
 
-Publishing the GitHub Release makes its files available to these checks. The free workflow needs no separate update server or update signing key. [Desktop update channels](desktop/README.md#release-channels)
+Publishing the GitHub Release makes its files available to these checks. The free workflow needs no separate update server or update signing key. [Desktop update channels](https://github.com/adarshdigievo/chaathans/blob/main/desktop/README.md#release-channels)
 
 ### Microsoft Store identity
 

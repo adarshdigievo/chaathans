@@ -42,11 +42,11 @@ To exercise signed-in providers, run `npm run smoke:providers --prefix desktop -
 
 A Mac or Linux build host can also produce the Windows x64 portable ZIP with `uv run --no-project --python 3.13 desktop/scripts/win-portable.py`. It uses the official Windows binaries for Electron, Node and CPython, verifies their pinned SHA-256 digests, and installs locked Windows wheels. With NSIS available, `uv run --no-project --python 3.13 desktop/scripts/win-installer.py` creates the offline current-user installer. The portable ZIP and NSIS package use manual updates. Squirrel supplies the Windows release-channel installer on a native runner.
 
-After packaging the Windows x64 app, run `uv run --no-project --python 3.13 desktop/scripts/windows-msix.py` to produce a local MSIX under `desktop/out/make/msix/x64/`. Use `--store` with the three Partner Center identity values to build for later submission. See the [release guide](../RELEASING.md#microsoft-store-identity).
+After packaging the Windows x64 app, run `uv run --no-project --python 3.13 desktop/scripts/windows-msix.py` to produce a local MSIX under `desktop/out/make/msix/x64/`. Use `--store` with the three Partner Center identity values to build for later submission. See the [release guide](../docs/RELEASING.md#microsoft-store-identity).
 
 For the Linux portable ZIP, extract the whole archive into a permanent folder and run `./Chaathans`. To add Chaathans to your desktop application menu, run `python3 portable-menu.py` from that folder. Run `python3 portable-menu.py --remove` before moving or deleting the extracted copy. A portable ZIP updates by replacing the extracted folder.
 
-The AppImage contains the pinned AppImage type 2 runtime. Make the download executable before opening it. Linux needs the FUSE mount helper (`fusermount3` on Debian 12) or the AppImage runtime’s `--appimage-extract-and-run` option. The distribution-managed Debian package follows its package manager's update channel. The [native build workflow](../.github/workflows/native-packages.yml) tests packages on macOS, Ubuntu and Windows. Run it manually to download a set without publishing. The release workflow uses the same jobs. [Release process](../RELEASING.md)
+The AppImage contains the pinned AppImage type 2 runtime. Make the download executable before opening it. Linux needs the FUSE mount helper (`fusermount3` on Debian 12) or the AppImage runtime’s `--appimage-extract-and-run` option. The distribution-managed Debian package follows its package manager's update channel. The [native build workflow](../.github/workflows/native-packages.yml) tests packages on macOS, Ubuntu and Windows. Run it manually to download a set without publishing. The release workflow uses the same jobs. [Release process](../docs/RELEASING.md)
 
 Each desktop package includes the product’s MIT license at `resources/LICENSE` and third-party acknowledgments at `resources/runtime/THIRD-PARTY-NOTICES.txt`. On macOS these paths start at `Chaathans.app/Contents/Resources`, with `LICENSE` and `runtime` directly inside that folder. Report packaging problems in the [issue tracker](https://github.com/adarshdigievo/chaathans/issues).
 
@@ -57,6 +57,7 @@ npm run build --prefix ui
 uv build --no-sources
 uv run --no-project --python 3.13 desktop/scripts/check-headless.py
 uv tool install ./dist/chaathans-0.1.0-py3-none-any.whl
+chaathans agents install
 chaathans serve
 ```
 

@@ -1,4 +1,4 @@
-"""Starter implementation for the maintainer experiment in TESTING.md."""
+"""Starter implementation for the maintainer experiment in docs/TESTING.md."""
 
 
 def has_required_fields(record, required):

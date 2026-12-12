@@ -1,6 +1,10 @@
 # Test Chaathans
 
-The Playwright suite in `ui` runs in headless Chromium. To test a packaged macOS app while using your desktop, run the native preview check with a hidden window and a temporary profile:
+Start with the [build and test commands](CONTRIBUTING.md#test-your-changes). Run the checks below from the repository root unless a step names another directory.
+
+## Desktop and browser checks
+
+To test a packaged macOS app while using your desktop, run the native preview check with a hidden window and a temporary profile:
 
 ```sh
 CHAATHANS_TEST_OFFSCREEN=1 node desktop/scripts/smoke-preview.cjs \
@@ -17,6 +21,8 @@ Run `npm run smoke:registry --prefix desktop` with a local Docker engine to test
 
 Test the real system capture picker and default-browser handoff separately when you want to see those windows.
 
+## Unattended work
+
 To verify unattended maintainer work locally, run the scheduler, approval and restart tests below. On macOS or Linux with Bubblewrap, the last suite also runs real offline checks in the OS sandbox. The tests use disposable folders and do not need a model account.
 
 ```sh
@@ -27,7 +33,9 @@ CHAATHANS_TEST_NATIVE_EXPERIMENT=1 uv run --locked pytest -q \
   tests/test_project_automation_proposals.py tests/test_followup_release_watch.py
 ```
 
-Use a copy of [maintainer-lab](examples/maintainer-lab) as your disposable project. On macOS, duplicate the folder in Finder. Open Chaathans, choose **Add project**, and select the copy. Start with Medium initiative.
+## Try a sample project
+
+Use a copy of [maintainer-lab](../examples/maintainer-lab) as your disposable project. On macOS, duplicate the folder in Finder. Open Chaathans, choose **Add project**, and select the copy. Start with Medium initiative.
 
 | Try | What to look for |
 | --- | --- |
@@ -51,10 +59,12 @@ Use a copy of [maintainer-lab](examples/maintainer-lab) as your disposable proje
 | Try a proactive suggestion | In two chats, investigate a recurring compatibility check and leave a concrete follow-up. For chats in different projects, select both under **Settings → Workspace → Cross-project suggestions**. Leave the host running with a signed-in agent. On Medium it can check after 30 idle minutes. If an idea appears, follow its sources, then choose **Start draft**. Edit the request and reload the chat before sending. |
 | Check a provider release | Set workspace initiative to High and turn on **Research provider releases**. After a completed chat becomes idle, Workspace settings shows whether the lookup found a source. When a release fits that task, open the suggestion, check the dated source, and inspect the proposed comparison before sending its draft. |
 
-**Provider differences.** In a disposable project, ask each signed-in agent to run the project's test command. Inspect the recorded call and exit status in Activity. Open the permission icon beside Attach. Codex and Claude offer Auto, Ask and Full access. For Copilot, wait for client discovery and check which modes the installed CLI supports. Projects that review file edits restrict Full access. Switch back to Auto and check the next turn. A scheduled job in the same chat uses its own permissions. [Open the architecture map](architecture-review.html#overview)
+## Agents and permissions
+
+**Provider differences.** In a disposable project, ask each signed-in agent to run the project's test command. Inspect the recorded call and exit status in Activity. Open the permission icon beside Attach. Codex and Claude offer Auto, Ask and Full access. For Copilot, wait for client discovery and check which modes the installed CLI supports. Projects that review file edits restrict Full access. Switch back to Auto and check the next turn. A scheduled job in the same chat uses its own permissions. [How the workspace handles permissions](ARCHITECTURE.md#reviews-and-approvals)
 
 **Try a helper.** Add an on-request profile called “Source reader”. In a Claude or Codex project chat, ask “Have Source reader inspect schema.json and report the required fields. Use its answer in your reply.” Open the helper run in that chat to compare its evidence with the writer’s answer.
 
 **Try parallel helpers.** Configure two named on-request reviewers. Ask the writer to have one inspect the schema and the other inspect its examples in parallel, then identify any disagreement. Each assignment has its own run in the original chat.
 
-**Use another host.** Install the local wheel and run `chaathans serve`. The printed link signs in as the owner of that workspace. Its database, providers and schedules belong to that host. [Installation](README.md#run-it)
+**Use another host.** Install the local wheel and run `chaathans serve`. The printed link signs in as the owner of that workspace. Its database, providers and schedules belong to that host. [Installation](../README.md#run-it)

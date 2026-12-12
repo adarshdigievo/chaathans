@@ -53,7 +53,7 @@ artifacts = ["src/chaathans/web/**"]
 testpaths = ["tests"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/chaathans", "/agents/package.json", "/agents/package-lock.json", "/uv.lock", "/tests", "/benchmarks/**/*.py", "/LICENSE", "/hatch_build.py", "/README.md", "/TESTING.md", "/examples/maintainer-lab", "/examples/field-notes", "/architecture-review.html"]
+include = ["/src/chaathans", "/agents/package.json", "/agents/package-lock.json", "/uv.lock", "/tests", "/benchmarks/**/*.py", "/LICENSE", "/hatch_build.py", "/README.md", "/docs/*.md", "/examples/maintainer-lab", "/examples/field-notes"]
 # These tests exercise the design-review server and the Electron desktop launcher in the full checkout.
 exclude = ["/tests/test_review_playground.py", "/tests/test_portable_menu.py"]
 artifacts = ["src/chaathans/web/**"]

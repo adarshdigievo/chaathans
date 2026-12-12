@@ -160,7 +160,7 @@ def draft(tag, sha):
              "Setup executable for direct installation. The MSIX also ships unsigned. "
              "For direct desktop installs, open Settings → Updates to check GitHub. Chaathans can download "
              "and verify a compatible installer before you open it. "
-             f"[Installation and signing details](https://github.com/{REPOSITORY}/blob/{tag}/RELEASING.md#desktop-signing-and-updates)")
+             f"[Installation and signing details](https://github.com/{REPOSITORY}/blob/{tag}/docs/RELEASING.md#desktop-signing-and-updates)")
     return api("releases", "-X", "POST", "-f", f"tag_name={tag}", "-f", f"body={notes}",
                "-f", f"name=Chaathans {tag[1:]}", "-F", "draft=true", "-F", "generate_release_notes=true")
 
