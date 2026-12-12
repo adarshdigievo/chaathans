@@ -47,16 +47,26 @@ async function main() {
     const end = page.getByRole('button', { name: 'End shell', exact: true });
     await end.waitFor({ timeout: 25000 });
     const terminal = page.locator('.project-shell-screen .xterm-helper-textarea');
-    await terminal.focus();
+    async function focusPrompt() {
+      // The PTY is open before PowerShell has initialized its line editor.
+      if (process.platform === 'win32') {
+        await page.waitForFunction(name => {
+          const rows = document.querySelector('.project-shell-screen .xterm-rows');
+          return rows?.textContent.replace(/\s/g, '').endsWith(name + '>');
+        }, path.basename(project).replace(/\s/g, ''), { timeout: 30000 });
+      }
+      await terminal.focus();
+    }
+    await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
-      ? '[IO.File]::WriteAllText((Join-Path (Get-Location) "typed.txt"),"typed into shell")'
+      ? "Set-Content -Path typed.txt -Value 'typed into shell' -NoNewline"
       : "printf '%s' 'typed into shell' > typed.txt");
     await page.keyboard.press('Enter');
     await until(async () => (await fs.readFile(path.join(project, 'typed.txt'), 'utf8').catch(() => '')) === 'typed into shell', 'interactive typed input');
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(640, 740));
     await page.getByRole('dialog', { name: 'Inspector' }).waitFor();
     await end.waitFor();
-    await terminal.focus();
+    await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
       ? '[IO.File]::WriteAllText((Join-Path (Get-Location) "ready.txt"),"1"); $k=[Console]::ReadKey($true); [IO.File]::WriteAllBytes((Join-Path (Get-Location) "escape.byte"),[byte[]]@([byte]$k.KeyChar))'
       : 'stty -icanon -echo min 1; touch ready.txt; dd bs=1 count=1 of=escape.byte 2>/dev/null; stty sane');
@@ -78,7 +88,7 @@ async function main() {
       await fetch('/api/preferences', { method: 'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({theme}) });
     }, nextTheme);
     await until(async () => await terminalColor() !== before, 'live terminal theme change');
-    await terminal.focus();
+    await focusPrompt();
     await page.keyboard.type(process.platform === 'win32'
       ? '$PID | Set-Content child.pid; Start-Sleep -Seconds 80'
       : "sh -c 'echo $$ > child.pid; exec sleep 80'");
