@@ -18,21 +18,36 @@ test('Windows project shell accepts a command in a narrow terminal with a spaced
   const shell = projectShells(python, ['-m', 'chaathans.cli'], process.env);
   try {
     const { id } = await shell.open(project, 38, 20);
-    let output = '';
-    const deadline = Date.now() + 15000;
-    while (!stripVTControlCharacters(output).includes('>') && Date.now() < deadline) {
-      const frame = await shell.read(id);
-      output += Buffer.from(frame.data, 'base64').toString();
-      if (frame.ended) break;
-    }
-    assert.match(stripVTControlCharacters(output).slice(-800), />/, 'Expected an interactive Windows prompt');
-    await shell.write(id, { type: 'input', data: 'set-content test.txt ok -nonewline\r' });
+    let output = '', closed = false;
+    const reader = (async () => {
+      while (!closed) {
+        const frame = await shell.read(id);
+        output += Buffer.from(frame.data, 'base64').toString();
+        closed = frame.ended;
+      }
+    })();
     const file = path.join(project, 'test.txt');
-    for (let i = 0; i < 100; i++) {
-      if (await fs.readFile(file, 'utf8').catch(() => '') === 'ok') return;
-      await delay(100);
+    try {
+      for (let i = 0; !closed && i < 150 && !stripVTControlCharacters(output).trimEnd().endsWith('>'); i++) {
+        await delay(100);
+      }
+      assert.match(stripVTControlCharacters(output).trimEnd(), />$/, 'Expected an interactive Windows prompt');
+      await shell.write(id, { type: 'input', data: 'set-content test.txt ok -nonewline\r' });
+      for (let i = 0; !closed && i < 100; i++) {
+        if (await fs.readFile(file, 'utf8').catch(() => '') === 'ok') return;
+        await delay(100);
+      }
+      assert.fail('The Windows shell did not write to the selected project');
+    } catch (error) {
+      if (process.env.GITHUB_ACTIONS === 'true') {
+        console.error('Test project terminal', JSON.stringify(output.slice(-2400)), { closed });
+        console.error('Test project files', await fs.readdir(project));
+      }
+      throw error;
+    } finally {
+      await shell.close(id);
+      await reader;
     }
-    assert.fail('The Windows shell did not write to the selected project');
   } finally { await shell.close(); await fs.rm(project, { recursive: true, force: true }); }
 });
 
