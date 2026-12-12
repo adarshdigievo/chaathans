@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { web } = require('./bundle-service.cjs');
 const { disableAutomaticUpdates } = require('./smoke-profile.cjs');
 const { _electron } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../ui')] }));
 
@@ -44,7 +45,6 @@ async function main() {
     }
     if (msix) assert.equal(await app.evaluate(() => process.windowsStore), true);
     origin = new URL(page.url()).origin;
-    const web = path.resolve(__dirname, '../build/web');
     const files = ['index.html', 'watchful-imp.svg', ...fs.readdirSync(path.join(web, 'assets')).map(name => 'assets/' + name)];
     for (const file of files) {
       const response = await fetch(origin + '/' + file);

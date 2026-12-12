@@ -6,6 +6,8 @@ const desktop = path.resolve(__dirname, '..');
 const root = path.dirname(desktop);
 const build = path.join(desktop, 'build');
 const runtime = path.join(build, 'runtime');
+// Windows embeds the built wheel. PyInstaller on Mac and Linux uses a private copy.
+const web = process.platform === 'win32' ? path.join(root, 'src/chaathans/web') : path.join(build, 'web');
 const run = (exe, args, cwd) => execFileSync(exe, args, { cwd, stdio: 'inherit', windowsHide: true });
 
 function npm(args, cwd) {
@@ -16,8 +18,6 @@ function npm(args, cwd) {
 
 function bundle() {
   fs.mkdirSync(runtime, { recursive: true });
-  // Windows embeds the built wheel. PyInstaller on Mac and Linux uses a private copy.
-  const web = process.platform === 'win32' ? path.join(root, 'src/chaathans/web') : path.join(build, 'web');
   npm(['run', 'build', '--', '--outDir', web], path.join(root, 'ui'));
   const agents = path.join(runtime, 'agents');
   fs.mkdirSync(agents, { recursive: true });
@@ -72,4 +72,4 @@ function bundle() {
   run('uv', [...python, 'python', path.join(__dirname, 'verify-service-web.py'), service, web], root);
 }
 if (require.main === module) bundle();
-module.exports = { bundle };
+module.exports = { bundle, web };
