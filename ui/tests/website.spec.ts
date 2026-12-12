@@ -1,8 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "../../website");
 const base = "https://example.github.io/chaathans/";
+const repo = "https://github.com/adarshdigievo/chaathans";
+const latest = repo + "/releases/latest";
+
+async function checkFooter(page: Page) {
+  const footer = page.getByRole("contentinfo");
+  await expect(footer.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", repo);
+  await expect(footer.getByRole("link", { name: "Download" })).toHaveAttribute("href", latest);
+}
 
 test.beforeEach(async ({ page }) => {
   // Exercise the project subpath, including the nested story, without contacting GitHub.
@@ -21,17 +29,20 @@ test.beforeEach(async ({ page }) => {
 
 test("install and repository links work if the site scripts fail to load", async ({ page }) => {
   await page.route("**/*.js", (route) => route.abort());
+  await page.route(latest, (route) => route.fulfill({ contentType: "text/plain", body: "Release assets" }));
   await page.goto(base);
-  const repo = "https://github.com/adarshdigievo/chaathans";
+  const download = page.getByRole("main").getByRole("link", { name: "Download", exact: true });
+  await expect(download).toBeInViewport();
+  await expect(download).toHaveAccessibleDescription(/Windows \(alpha\).*Linux \(alpha\)/);
+  await checkFooter(page);
   await expect(page.getByRole("link", { name: "Chaathans on GitHub" })).toHaveAttribute("href", repo);
   await page.getByRole("link", { name: "Install", exact: true }).click();
   await expect(page.getByRole("link", { name: "Download Chaathans" })).toBeInViewport();
-  await expect(page.getByRole("link", { name: "Download Chaathans" })).toHaveAttribute(
-    "href",
-    repo + "/releases",
-  );
+  await expect(page.getByRole("link", { name: "Download Chaathans" })).toHaveAttribute("href", latest);
   await expect(page.getByRole("link", { name: /View source/ })).toHaveAttribute("href", repo);
   await expect(page.locator("#install")).toContainText("git clone " + repo);
+  await download.click();
+  await expect(page).toHaveURL(latest);
 });
 
 test("a draft decision stays local, moves to results and can be reviewed again", async ({ page }) => {
@@ -129,6 +140,7 @@ test("the phone menu, story and return path work from a nested project site", as
   await expect(menu).toBeFocused();
   await menu.click();
   await page.getByRole("navigation").getByText("The story").click();
+  await checkFooter(page);
   const film = page.locator("video");
   await expect(film).toBeInViewport({ ratio: 1 });
   await expect(film).toHaveJSProperty("paused", true);

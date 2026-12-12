@@ -381,6 +381,12 @@ h1 {
   gap: 15px;
   margin-top: clamp(24px, 2.4vw, 42px);
 }
+#platforms {
+  display: block;
+  margin-top: 12px;
+  font-size: clamp(13px, 1vw, 15px);
+  font-weight: 500;
+}
 .button {
   justify-content: center;
   gap: 0.66em;
