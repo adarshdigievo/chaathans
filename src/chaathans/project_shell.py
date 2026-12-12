@@ -116,7 +116,20 @@ class WindowsTerminal:
         environment = "\0".join(f"{k}={v}" for k, v in sorted(env.items())) + "\0"
         # pywinpty expects only the arguments in cmdline, prefixed by a space.
         options = {"cmdline": " " + subprocess.list2cmdline(argv[1:])} if len(argv) > 1 else {}
-        self.process.spawn(argv[0], cwd=str(directory), env=environment, **options)
+        # PyInstaller changes this worker's DLL search path. Do not pass its
+        # private runtime libraries to PowerShell or other system programs.
+        bundle = getattr(sys, "_MEIPASS", None) if os.name == "nt" else None
+        if bundle:
+            import ctypes
+
+            set_directory = ctypes.WinDLL("kernel32", use_last_error=True).SetDllDirectoryW
+            if not set_directory(None):
+                raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            self.process.spawn(argv[0], cwd=str(directory), env=environment, **options)
+        finally:
+            if bundle and not set_directory(bundle):
+                raise ctypes.WinError(ctypes.get_last_error())
 
     def read(self):
         while not self.process.iseof():
