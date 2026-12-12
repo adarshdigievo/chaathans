@@ -54,6 +54,20 @@ test('private paths and queries stay out of results; originals are never opened'
   assert.deepEqual(await map(inline({...flat,sourceRoot:'https://elsewhere.invalid/'}),null)(frame),generated);
 });
 
+test('Windows source maps keep project paths relative and hide other directories on any host',async()=>{
+  for (const [source,label] of [
+    ['file:///C:/Work/My%20App/ui/Receipt.ts?session=private','ui/Receipt.ts'],
+    ['/@fs/C:/Work/My%20App/ui/Receipt.ts','ui/Receipt.ts'],
+    ['C:\\Work\\My App\\ui\\Receipt.ts','ui/Receipt.ts'],
+    ['file:///C:/Work/My%20App-old/ui/Receipt.ts','Receipt.ts'],
+    ['file:///D:/Private/ui/Receipt.ts','Receipt.ts'],
+  ]) {
+    const sourceMapURL = inline({...flat,sources:[source]});
+    const resolve = traceMapper(null,site,new Map([['7',{url:bundle,sourceMapURL}]]),'c:\\work\\My App');
+    assert.deepEqual(await resolve(frame),{...generated,source:label,mapped:true},source);
+  }
+});
+
 test('invalid maps, missing segments and disallowed map URLs yield a generated position',async()=>{
   const untouched = {fetch:()=>assert.fail('Untrusted references must never be requested')};
   for (const ref of ['file:///etc/passwd','http://127.0.0.1:3131/map','https://example.org/private',

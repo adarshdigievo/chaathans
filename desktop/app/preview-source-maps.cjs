@@ -4,20 +4,21 @@ const {fileURLToPath} = require('node:url');
 
 const maxMapBytes = 16 * 1024 * 1024;
 const loopback = new Set(['localhost','localhost.','127.0.0.1','[::1]']);
+const drivePath = /^[a-z]:\//i;
 
 // A source map supplies display labels. Never open a path named in sources or sourceRoot.
 function sourceLabel(value, base, projectPath, origin) {
   if (typeof value !== 'string' || !value || value.length > 4096) return;
   let location = value.replaceAll('\\','/').split(/[?#]/,1)[0];
   if (!location) return;
-  const windowsPath = /^[a-z]:\//i.test(location);
-  let filesystem = windowsPath;
-  if (!windowsPath) {
+  let filesystem = drivePath.test(location);
+  if (!filesystem) {
     const url = new URL(location,base);
     if (url.username || url.password) return;
     if (url.protocol === 'file:') {
       if (url.hostname) return;
-      location = fileURLToPath(url);
+      // A bundle can come from a different OS. Keep URL separators until we know the path type.
+      location = fileURLToPath(url,{windows:false});
       filesystem = true;
     } else if (['webpack:','webpack-internal:','vite:'].includes(url.protocol) ||
                (url.origin === origin && ['http:','https:'].includes(url.protocol))) {
@@ -26,13 +27,17 @@ function sourceLabel(value, base, projectPath, origin) {
   }
   location = location.replaceAll('\\','/');
   if (location.startsWith('/@fs/')) { location = location.slice(4); filesystem = true; }
-  location = path.posix.normalize(location);
+  if (filesystem && /^\/[a-z]:\//i.test(location)) location = location.slice(1);
+  const paths = drivePath.test(location) ? path.win32 : path.posix;
+  location = paths.normalize(location).replaceAll('\\','/');
   if (projectPath) {
-    const root = projectPath.replaceAll('\\','/').replace(/\/$/,'');
-    const relative = path.posix.relative(root,location);
-    if (relative && relative !== '..' && !relative.startsWith('../') && !path.posix.isAbsolute(relative)) location = relative;
+    const root = projectPath.replaceAll('\\','/');
+    if (paths.isAbsolute(root) && drivePath.test(root) === drivePath.test(location)) {
+      const relative = paths.relative(root,location).replaceAll('\\','/');
+      if (relative && relative !== '..' && !relative.startsWith('../') && !paths.isAbsolute(relative)) location = relative;
+    }
   }
-  if (filesystem && (location.startsWith('/') || /^[a-z]:\//i.test(location)) ||
+  if (filesystem && (location.startsWith('/') || drivePath.test(location)) ||
       /^\/(?:Users|home|private|tmp|var|mnt|Volumes|[a-z]:)\//i.test(location)) location = path.posix.basename(location);
   location = location.replace(/^\/+/, '');
   if (!location || location.length > 400 || location.split('/').some(part=>!part || part === '.' || part === '..') ||

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const {stripVTControlCharacters} = require('node:util');
 const { projectShells } = require('../app/project-shell.cjs');
 
 const root = path.resolve(__dirname, '../..');
@@ -153,7 +154,8 @@ test('agent sidebar PTYs run a fixed action or exact approved arguments and retu
       text += Buffer.from(frame.data,'base64').toString();
     } while (!frame.ended);
     assert.equal(await done, frame.exitCode);
-    return {text, code:frame.exitCode};
+    // Windows ConPTY sends terminal setup sequences before the program's output.
+    return {text:stripVTControlCharacters(text), code:frame.exitCode};
   }
   try {
     const location = await run({});
