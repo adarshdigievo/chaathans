@@ -1,0 +1,46 @@
+.extension-launch {
+  display:inline-flex; align-items:center; gap:6px; min-height:28px; -webkit-app-region:no-drag; color:var(--muted);
+  padding:2px 6px; text-decoration:none; border-radius:var(--control-radius); font-size:var(--text-small); cursor:pointer;
+}
+.style-recovery-link {position:fixed; top:12px; right:12px; z-index:100; -webkit-app-region:no-drag}
+.extension-launch svg,.extension-launch-trigger svg {width:15px;height:15px;flex:none}
+.extension-launch:hover,.extension-launch:focus-visible {background:var(--hover);color:var(--text)}
+.extension-launch small,.extension-scope {color:var(--muted);font-size:var(--text-small);font-weight:400}
+.extension-launch-menu {
+  --menu-width:min(17rem,calc(100vw - 16px)); -webkit-app-region:no-drag;
+  position:fixed;inset:auto;left:clamp(8px,calc(var(--launcher-right) - var(--menu-width)),calc(100vw - var(--menu-width) - 8px));
+  width:var(--menu-width);margin:0;box-sizing:border-box;overflow:auto;padding:4px;
+  color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--control-radius);
+}
+.extension-launch-menu:popover-open {display:grid}
+.extension-launch-menu .extension-launch {min-width:0;justify-content:flex-start}
+.extension-launch-menu .extension-launch span,.extension-launch-menu .extension-launch small {overflow-wrap:anywhere}
+.extension-launch-menu .extension-launch small {margin-inline-start:auto}
+.sidebar .extension-scope {margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.extension-document {display:block;width:100%;height:max(50vh,300px);border:1px solid var(--border);border-radius:var(--control-radius);margin-block:12px}
+@media(max-width:719px) {.workbar .right > .extension-launch span {display:none}}
+@media(pointer:coarse) {.extension-launch,.extension-launch-trigger {min-height:44px;min-width:44px}}
+.page.wide.pages-extension {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 340px;
+  max-width: none;
+  padding: 18px clamp(12px, 2vw, 28px) 12px;
+}
+.pages-extension > h1 { margin-block: 0 12px; font-size: 23px; }
+.pages-extension > .eyebrow { margin: 0; }
+.pages-extension .extension-document { flex: 1; height: auto; min-height: 220px; margin: 0; border: 0; border-radius: 0; }
+.notebook-sources { border-top: 1px solid var(--border); padding-block: 6px; font-size: var(--text-small); }
+.notebook-sources summary { cursor: pointer; }
+.notebook-sources ul { max-height: 130px; overflow: auto; margin: 6px 0 0; padding-inline-start: 18px; }
+.notebook-sources time { margin-inline-start: 8px; color: var(--muted); }
+.notebook-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-block: 6px; }
+.notebook-link a { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+
+.dialog:has(.extension-document) {width:min(900px, calc(100vw - 32px));}
+.dialog .extension-document {height:clamp(240px, 60dvh, 650px);}
+
+.extension-return {display:inline-flex;align-items:center;align-self:flex-start;gap:5px;color:var(--muted);text-decoration:none;margin-block-end:6px;min-height:28px}
+.extension-return svg {width:15px;height:15px}
+.extension-return:is(:hover,:focus-visible) {color:var(--text);text-decoration:underline}

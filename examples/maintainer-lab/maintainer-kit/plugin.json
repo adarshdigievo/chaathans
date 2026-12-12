@@ -1,0 +1,8 @@
+{
+  "name": "maintainer-kit",
+  "version": "1.0.0",
+  "description": "A schema-check skill and a task table for the sample project.",
+  "chaathans": {
+    "view": {"name": "Maintainer runs", "layout": "table", "fields": ["title", "status", "provider"]}
+  }
+}

@@ -1,0 +1,48 @@
+.workspace-heading { container: workspace-heading / inline-size; }
+[data-pr-state="open"] { --pr-ink: var(--ok); }
+[data-pr-state="closed"] { --pr-ink: var(--danger); }
+[data-pr-state="draft"] { --pr-ink: var(--muted); }
+[data-pr-state="merged"] { --pr-ink: light-dark(#733bb0, #c69af6); }
+.work-pr-link {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding-inline: 7px;
+  border-radius: var(--control-radius);
+  color: var(--pr-ink);
+  background: color-mix(in srgb, var(--pr-ink) 10%, var(--bg));
+  font-size: var(--text-small);
+  font-weight: 550;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.work-pr-link:hover { background: color-mix(in srgb, var(--pr-ink) 18%, var(--bg)); }
+.work-pr-link .pr-icon, .sidebar .chat-pr-mark svg { width: 14px; height: 14px; }
+.work-pr-link .pr-open { width: 12px; height: 12px; }
+.work-pr-link .pr-state { font-weight: 450; }
+.chat-pr-mark { color: var(--pr-ink); flex: none; display: inline-flex; }
+.sidebar .chat-pr-mark svg { color: inherit; }
+@container workspace-heading (max-width: 790px) {
+  .work-pr-link .pr-open { display: none; }
+}
+@container workspace-heading (max-width: 650px) {
+  .work-pr-link .pr-state, .work-pr-link .pr-prefix { display: none; }
+  .work-pr-link { padding-inline: 5px; gap: 3px; }
+}
+@container workspace-heading (max-width: 620px) {
+  .workbar :is(.crumb-project,.crumb-sep) { display:none; }
+  .workbar .title { flex:1; max-width:none; }
+  .workbar .work-pr-link { order:1; }
+  .workbar > .right { order:2; }
+}
+@container workspace-heading (max-width: 440px) {
+  .workspace-heading .workbar, .workbar > .right { gap:2px; }
+  /* When the PR badge occupies this space, Diff is still in the surface picker. */
+  .workbar:has(> .work-pr-link) .surface-launcher .surface-primary[aria-label="Open project diff"] { display:none; }
+}
+@media (pointer: coarse) {
+  .work-pr-link { min-height: 40px; }
+}

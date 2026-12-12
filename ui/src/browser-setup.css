@@ -1,0 +1,9 @@
+.tab-sharing-install { display:grid; gap:14px; padding:14px 0; border-bottom:1px solid var(--border); }
+.tab-sharing-install p, .tab-sharing-install ol { margin:0; }
+.tab-sharing-install ol { padding-inline-start:1.5em; max-width:67ch; }
+.tab-sharing-install li + li { margin-top:6px; }
+.tab-sharing-install a { display:inline-flex; gap:5px; align-items:center; }
+.extension-folder-step { display:grid; gap:6px; min-width:0; }
+.extension-folder-step input { width:100%; min-width:0; font-family:var(--font-mono); font-size:var(--code-size); }
+.extension-manager, .extension-manager label { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.browser-setup [hidden] { display:none; }

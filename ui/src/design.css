@@ -1,0 +1,242 @@
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/geist-mono-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  color-scheme: light dark;
+  --bg: light-dark(#fcfcfd, #000000);
+  --sidebar: light-dark(#f7f7f8, #101010);
+  --surface: light-dark(#ffffff, #171717);
+  --border: light-dark(#dedee3, #303030);
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-chat: var(--font-ui);
+  --chat-size: 14px;
+  --code-size: 12px;
+  --panel-edge: color-mix(in srgb, var(--text) 23%, var(--surface));
+  --control-edge: color-mix(in srgb, var(--text) 54%, var(--surface));
+  --control-height: 32px;
+  --row-height: 32px;
+  --text-ui: 13px;
+  --text-small: calc(var(--text-ui) - 1px);
+  --text-body: calc(var(--text-ui) + 1px);
+  --text: light-dark(#19191c, #f5f5f5);
+  --muted: light-dark(#62626a, #a3a3a3);
+  --accent: light-dark(#315acb, #88a8ff);
+  --on-accent: light-dark(#ffffff, #09152d);
+  --focus: var(--accent);
+  --ok: light-dark(oklch(50% 0.12 155), oklch(76% 0.14 155));
+  --warning: light-dark(#86540b, #e3b269);
+  --danger: light-dark(oklch(52% 0.18 27), oklch(72% 0.16 27));
+  --accent-wash: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  --hover: color-mix(in srgb, var(--text) 5%, transparent);
+  --selected: color-mix(in srgb, var(--text) 11%, transparent);
+  --control-radius: 6px;
+  --panel-radius: 10px;
+  --sidebar-width: 256px;
+  --reading-width: 760px;
+  font: var(--text-ui)/1.5 var(--font-ui);
+  color: var(--text);
+  background: var(--bg);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 0;
+  border-radius: var(--control-radius);
+  padding: 4px 10px;
+  min-height: var(--control-height);
+  font-size: var(--text-ui);
+  line-height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+button:where(:hover:not(:disabled)) {
+  background: var(--hover);
+}
+button:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* Navigation focuses these reading positions before the next interactive control. */
+:is(h1,h2,h3,h4,h5,h6,section.approval-review,.attention-form[role="group"],form.question[data-decision-key])[tabindex="-1"]:focus {
+  outline: none;
+}
+input,
+textarea,
+select {
+  accent-color: var(--accent);
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+textarea,
+select {
+  background: var(--surface);
+  border: 1px solid var(--control-edge);
+  border-radius: var(--control-radius);
+  min-height: var(--control-height);
+  line-height: 20px;
+  padding: 5px 10px;
+}
+textarea {
+  resize: vertical;
+}
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.25;
+  font-weight: 600;
+}
+h1 {
+  font-size:calc(var(--text-ui) + 11px);
+  letter-spacing: -0.045em;
+}
+h2 {
+  font-size:calc(var(--text-ui) + 5px);
+  letter-spacing: -0.025em;
+}
+h3 {
+  font-size:var(--text-body);
+}
+svg.lucide {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.65;
+  flex-shrink: 0;
+}
+kbd,
+code,
+pre,
+.mono {
+  font-family: var(--font-mono);
+}
+pre { font-size: var(--code-size); }
+.stop-run { gap: 5px; }
+button.stop-run > svg { width: 12px; height: 12px; }
+kbd {
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+details summary {
+  cursor: pointer;
+}
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.primary:disabled {
+  color: var(--muted);
+  background: var(--selected);
+  opacity: 1;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+.secondary {
+  border: 1px solid var(--panel-edge);
+  background: var(--surface);
+}
+.secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 6%, var(--surface));
+  border-color: var(--control-edge);
+}
+button:where(:active:not(:disabled)) {
+  box-shadow: inset 0 0 0 1px var(--control-edge);
+}
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+input:disabled, select:disabled, textarea:disabled {
+  background-color: var(--sidebar);
+  color: var(--muted);
+  border-style: dashed;
+  cursor: default;
+}
+.danger {
+  color: var(--danger);
+}
+.icon {
+  padding: 6px;
+  width: var(--control-height);
+  height: var(--control-height);
+  flex: none;
+}
+.muted,
+.meta {
+  color: var(--muted);
+}
+.meta {
+  font-size:var(--text-small);
+  line-height: 1.5;
+}
+.ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

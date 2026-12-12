@@ -1,0 +1,254 @@
+"""Bidirectional ACP v1 JSON-RPC over a local adapter's stdio."""
+
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import subprocess
+from pathlib import Path
+
+from .acp_workspace import SECRET
+
+
+# Distinguish a provider's withdrawal from a host shutdown, which saves the form.
+FORM_WITHDRAWN = object()
+
+
+def process_group():
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+class AgentError(RuntimeError):
+    def __init__(self, message, *, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+class AgentDisconnected(AgentError):
+    def __init__(self):
+        super().__init__("The adapter disconnected. Check that its CLI can start, then retry.")
+
+
+class AgentAuthenticationRequired(AgentError):
+    """The adapter explicitly returned ACP's authentication-required error."""
+
+    @classmethod
+    def from_error(cls, error):
+        if not isinstance(error, dict) or error.get("code") != -32000:
+            return None
+        data = error.get("data")
+        if isinstance(data, dict) and (data.get("reason") == "claude_subscription_not_supported" or
+                                      data.get("startupFailureReason") in ("org_pin_mismatch", "org_config_refused")):
+            return None
+        return cls("The agent requires sign-in through its local client.")
+
+
+def safe_message(value):
+    return SECRET.sub("[redacted]", str(value))[:1000]
+
+
+def redact_credential(value, secret):
+    if isinstance(value, str):
+        return value.replace(secret, "[redacted]")
+    if isinstance(value, list):
+        return [redact_credential(item, secret) for item in value]
+    if isinstance(value, dict):
+        return {
+            key.replace(secret, "[redacted]"): redact_credential(item, secret)
+            for key, item in value.items()
+        }
+    return value
+
+
+class Connection:
+    def __init__(self, process, notify, handle, *, credential=None, versioned=True):
+        self.process = process
+        self.notify = notify
+        self.handle = handle
+        self.versioned = versioned
+        self.credentials = (credential,) if isinstance(credential, str) else tuple(credential or ())
+        self.sequence = 0
+        self.pending = {}
+        self._prompt_response = None
+        self.serving = set()
+        self.elicitations = {}
+        self.lock = asyncio.Lock()
+        self.failure = None
+        self.reader = asyncio.create_task(self.read())
+
+    async def send(self, message):
+        wire = (
+            json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False).encode()
+            + b"\n"
+        )
+        async with self.lock:
+            self.process.stdin.write(wire)
+            await self.process.stdin.drain()
+
+    @property
+    def prompt_open(self):
+        # The reader can process the very next line before the awaiting turn resumes.
+        return self._prompt_response is not None and not self._prompt_response.done()
+
+    async def request(self, method, params, timeout=60):
+        if self.failure:
+            raise self.failure
+        self.sequence += 1
+        identifier = self.sequence
+        result = asyncio.get_running_loop().create_future()
+        self.pending[identifier] = result
+        if method == "session/prompt":
+            self._prompt_response = result
+        try:
+            try:
+                await self.send({"id": identifier, "method": method, "params": params})
+            except ConnectionError as exc:
+                # The stdout reader may already have failed this request before drain returned.
+                if result.done() and not result.cancelled():
+                    result.exception()
+                raise AgentDisconnected() from exc
+            value = await asyncio.wait_for(result, timeout)
+            if method == "session/prompt" and isinstance(value, dict) and value.get("stopReason") == "error":
+                if auth := AgentAuthenticationRequired.from_error(value.get("error")):
+                    raise auth
+            return value
+        except TimeoutError as exc:
+            raise AgentError(f"The adapter timed out during {method}.") from exc
+        finally:
+            self.pending.pop(identifier, None)
+            if self._prompt_response is result:
+                self._prompt_response = None
+
+    async def serve(self, message):
+        try:
+            try:
+                result = await self.handle(message["method"], message.get("params", {}))
+            except asyncio.CancelledError as exc:
+                if exc.args != (FORM_WITHDRAWN,):
+                    raise
+                result = {"action": "cancel"}
+            finally:
+                identifier = message["id"]
+                if type(identifier) in (int, str) and self.elicitations.get(identifier) is asyncio.current_task():
+                    self.elicitations.pop(identifier)
+            await self.send({"id": message["id"], "result": result})
+        except (KeyError, ValueError):
+            await self.send(
+                {
+                    "id": message["id"],
+                    "error": {
+                        "code": -32601,
+                        "message": "Client operation unavailable",
+                    },
+                }
+            )
+        except Exception:  # noqa: BLE001 -- JSON-RPC callback boundary
+            with contextlib.suppress(Exception):
+                await self.send(
+                    {
+                        "id": message["id"],
+                        "error": {"code": -32603, "message": "Client operation failed"},
+                    }
+                )
+
+    def withdraw_form(self, identifier):
+        if type(identifier) not in (int, str) or (task := self.elicitations.get(identifier)) is None:
+            return
+
+        def withdraw():
+            if self.elicitations.get(identifier) is task:
+                task.cancel(FORM_WITHDRAWN)
+
+        # Both frames can arrive in one stdout read. Let serve() enter its
+        # cancellation handler so it can still send exactly one ACP response.
+        asyncio.get_running_loop().call_soon(withdraw)
+
+    async def read(self):
+        try:
+            while line := await self.process.stdout.readline():
+                msg = json.loads(line)
+                # Adapters can include fragments of a rejected request in errors or notices.
+                # Scrub before handing either RPC direction to the persistent host timeline.
+                for secret in self.credentials:
+                    msg = redact_credential(msg, secret)
+                if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
+                    raise AgentError("The provider returned an invalid ACP message.")
+                if "method" in msg:
+                    if "id" in msg:
+                        task = asyncio.create_task(self.serve(msg))
+                        self.serving.add(task)
+                        task.add_done_callback(self.serving.discard)
+                        if msg["method"] == "elicitation/create" and type(msg["id"]) in (int, str):
+                            self.elicitations[msg["id"]] = task
+                    elif msg["method"] == "$/cancel_request":
+                        params = msg.get("params")
+                        if isinstance(params, dict):
+                            self.withdraw_form(params.get("requestId"))
+                    else:
+                        await self.notify(msg["method"], msg.get("params", {}))
+                    continue
+                result = self.pending.get(msg.get("id"))
+                if result is None or result.done():
+                    continue
+                if "error" in msg:
+                    err = msg["error"]
+                    detail = err.get("message", "Unknown error")
+                    result.set_exception(AgentAuthenticationRequired.from_error(err) or
+                                         AgentError(safe_message(detail), code=err.get("code")))
+                else:
+                    if result is self._prompt_response:
+                        # Some adapters finish an asynchronous question's turn
+                        # before their withdrawal notification reaches the client.
+                        for identifier in tuple(self.elicitations):
+                            self.withdraw_form(identifier)
+                    result.set_result(msg.get("result", {}))
+            self.failure = AgentDisconnected()
+        except Exception as exc:  # noqa: BLE001 -- wake every pending call on a broken stream
+            self.failure = AgentError(
+                f"Could not read the ACP stream: {safe_message(exc)}"
+            )
+        finally:
+            for result in self.pending.values():
+                if not result.done():
+                    result.set_exception(
+                        self.failure or AgentError("The connection closed.")
+                    )
+
+    async def close(self):
+        for task in tuple(self.serving):
+            task.cancel()
+        if self.serving:
+            await asyncio.gather(*self.serving, return_exceptions=True)
+        if os.name == "nt":
+            # Keep the root alive while taskkill resolves its descendants.
+            if self.process.returncode is None:
+                taskkill = (
+                    Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                    / "System32"
+                    / "taskkill.exe"
+                )
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        [str(taskkill), "/PID", str(self.process.pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=5,
+                    )
+        else:
+            with contextlib.suppress(OSError):
+                self.process.stdin.close()
+            # A stopped adapter can leave an SDK or MCP child in its process group.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.process.pid, signal.SIGTERM)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.process.wait(), 1.5)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.process.pid, signal.SIGKILL)
+        if self.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.process.kill()
+        await self.process.wait()
+        await self.reader

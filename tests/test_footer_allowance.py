@@ -1,0 +1,207 @@
+import asyncio
+import json
+import subprocess
+
+from chaathans import acp_allowance, agent_runtime, antigravity_quota, copilot_adapter
+from chaathans.acp_allowance import copilot_event, copilot_subscription
+from test_core_api import Runtime, client
+
+
+class Quota(Runtime):
+    def __init__(self):
+        super().__init__()
+        self.account = "first"
+        self.now = 10_000
+        self.reads = []
+        self.fail = False
+        self.changed = False
+
+    def allowance_identity(self, provider):
+        return self.account
+
+    async def provider_allowance(self, provider):
+        self.reads.append(provider)
+        await asyncio.sleep(0.015)
+        if self.changed:
+            self.account = "second"
+        if self.fail:
+            raise OSError("private diagnostic")
+        return {
+            "provider": provider, "observed_at": self.now, "source": "native account",
+            "windows": [{"name": "five_hour", "remaining_percent": 71, "resets_at": self.now + 90}],
+        }
+
+
+def test_antigravity_native_windows_keep_model_scopes_and_units(monkeypatch):
+    monkeypatch.setattr(antigravity_quota.time, "time", lambda: 1000)
+    report = antigravity_quota.report({
+        "3p-weekly": {"remaining_amount": 8, "reset_time": "1970-01-02T00:00:00Z", "reset_in_seconds": 1},
+        "gemini-weekly": {"remaining_fraction": 0, "reset_in_seconds": 30},
+        "gemini-5h": {"remaining_fraction": 0.625, "reset_time": "invalid", "reset_in_seconds": 2},
+        "3p-5h": {"remaining_fraction": 0.8, "disabled": True},
+        "other bucket": {"remaining_amount": 0},
+        "unknown value": {"remaining_fraction": 3, "reset_in_seconds": -1},
+        "bool": {"remaining_amount": False},
+    })
+    assert report["provider"] == "antigravity"
+    assert report["windows"] == [
+        {"name": "Gemini · 5h", "remaining_percent": 62.5, "status": "allowed", "resets_at": 1002},
+        {"name": "Gemini · weekly", "remaining_percent": 0, "status": "exhausted", "resets_at": 1030},
+        {"name": "Third-party models · 5h", "status": "disabled"},
+        {"name": "Third-party models · weekly", "remaining_amount": 8, "status": "allowed", "resets_at": 86400},
+        {"name": "other bucket", "remaining_amount": 0, "status": "exhausted"},
+    ]
+    assert antigravity_quota.report({"bad": []}) is None
+
+
+def test_antigravity_coalesces_signed_in_read_and_cannot_reuse_it_after_logout(tmp_path):
+    runtime = Quota()
+    with client(tmp_path, runtime) as http:
+        host = http.app.state.host
+        host.account_usage.clock = lambda: runtime.now
+
+        async def overlapping():
+            return await asyncio.gather(*(host.account_usage.get("antigravity") for _ in range(3)))
+
+        results = http.portal.call(overlapping)
+        assert len(runtime.reads) == 1 and all(r["status"] == "fresh" for r in results)
+        runtime.fail = True
+        signed_out = http.get("/api/allowances/antigravity").json()
+        assert signed_out["status"] == "unavailable" and signed_out["report"] is None
+        assert "/usage" in signed_out["detail"]
+        assert "antigravity" not in http.get("/api/state").json()["allowances"]
+        assert not runtime.prompts
+
+
+def test_owner_subscription_read_coalesces_and_independent_of_initiative(tmp_path):
+    runtime = Quota()
+    with client(tmp_path, runtime) as http:
+        usage = http.app.state.host.account_usage
+        usage.clock = lambda: runtime.now
+        assert http.get("/api/state").is_success and not runtime.reads
+        path = "/api/allowances/claude"
+        assert http.get(path, headers={"Authorization": "Bearer other"}).status_code == 401
+        assert http.get("/api/allowances/unknown").status_code == 404
+
+        async def concurrent():
+            return await asyncio.gather(*(usage.get("claude") for _ in range(4)))
+
+        results = http.portal.call(concurrent)
+        assert len(runtime.reads) == 1 and all(item == results[0] for item in results)
+        result = http.get(path)
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json()["status"] == "fresh" and result.json()["retry_after_seconds"] == 90
+        assert not runtime.prompts and runtime.reads == ["claude"]
+
+        assert http.patch("/api/preferences", json={"foreground_credentials": {"claude": "environment"}}).status_code == 422
+        assert http.get(path).json()["status"] == "fresh"
+
+
+def test_stale_backoff_account_switch_and_logout(tmp_path):
+    runtime = Quota()
+    with client(tmp_path, runtime) as http:
+        http.app.state.host.account_usage.clock = lambda: runtime.now
+        path = "/api/allowances/codex"
+        assert http.get(path).json()["status"] == "fresh"
+        runtime.now += 91
+        runtime.fail = True
+        stale = http.get(path).json()
+        assert stale["status"] == "stale" and stale["report"]["observed_at"] == 10000
+        assert stale["retry_after_seconds"] == 30 and http.get(path).json() == stale
+        assert runtime.reads == ["codex", "codex"]
+        runtime.now += 810
+        assert http.get(path).json()["report"] is None
+        runtime.account = "second"
+        runtime.fail = False
+        assert http.get(path).json()["status"] == "fresh"
+        runtime.account = None
+        assert http.get(path).json()["report"] is None
+
+
+def test_login_changed_during_read_and_passive_account_matches(tmp_path):
+    runtime = Quota()
+    with client(tmp_path, runtime) as http:
+        host = http.app.state.host
+        host.account_usage.clock = lambda: runtime.now
+        path = "/api/allowances/claude"
+        runtime.changed = True
+        result = http.get(path).json()
+        assert result["status"] == "unavailable" and result["report"] is None
+        assert not http.get("/api/state").json()["allowances"]
+        runtime.changed = False
+        assert http.get(path).json()["status"] == "fresh"
+        runtime.now += 2
+        event = {"provider": "claude", "observed_at": runtime.now, "source": "Claude ACP rate-limit event",
+                 "windows": [{"name": "five_hour", "status": "exhausted"}]}
+        http.portal.call(host.record_allowance, event, "second")
+        observed = http.get(path).json()["report"]
+        assert observed["windows"][0]["status"] == "exhausted"
+        assert "remaining_percent" not in observed["windows"][0]
+        assert observed["observed_at"] == 10000
+        runtime.account = "first"
+        runtime.fail = True
+        assert http.get(path).json()["report"] is None
+
+
+def test_copilot_entitlements_use_only_reported_quantities():
+    result = copilot_event({"quotaSnapshots": {
+        "chat": {"isUnlimitedEntitlement": True, "remainingPercentage": 0, "resetDate": "2001-01-01T00:00:00Z"},
+        "premium_interactions": {"remainingPercentage": 37.25, "resetDate": "2026-12-01T00:00:00Z"},
+        "unused": {"usedRequests": 28},
+    }})
+    metered, chat = result["windows"]
+    assert metered["remaining_percent"] == 37.25 and isinstance(metered["resets_at"], int)
+    assert chat == {"name": "chat", "status": "unlimited"}
+
+
+def test_copilot_uses_selected_github_account_and_actual_credit_usage(tmp_path, monkeypatch):
+    account = {"login": "Alice", "host": "https://github.com"}
+    monkeypatch.setattr(copilot_adapter, "selected_account", lambda: account)
+    monkeypatch.setattr(copilot_adapter, "native_binary", lambda cli: cli)
+    monkeypatch.setattr(agent_runtime, "executable", lambda name: "/bin/gh")
+    monkeypatch.setenv("GH_TOKEN", "unrelated-env-token")
+    snapshots = {
+        "login": "alice", "quota_reset_date_utc": "2026-12-01T00:00:00Z",
+        "token_based_billing": True,
+        "quota_snapshots": {"premium_interactions": {
+            "unlimited": True, "credits_used": 1234.5, "quota_reset_at": 0, "percent_remaining": 100,
+        }},
+    }
+
+    def github(argv, **options):
+        assert argv[:5] == ["/bin/gh", "api", "--hostname", "github.com", "/copilot_internal/user"]
+        assert "GH_TOKEN" not in options["env"] and options["stdin"] == subprocess.DEVNULL
+        return subprocess.CompletedProcess(argv, 0, json.dumps(snapshots).encode())
+
+    monkeypatch.setattr(subprocess, "run", github)
+    report = asyncio.run(acp_allowance.copilot_quota("/bin/copilot", tmp_path))
+    assert report["windows"] == [
+        {"name": "ai_credits", "status": "unlimited", "resets_at": 1796083200, "credits_used": 1234.5}
+    ]
+    assert copilot_subscription(snapshots, "Other") is None
+    assert copilot_subscription({"quota_snapshots": {}}, "Alice") is None
+
+
+def test_copilot_preserves_metered_and_legacy_entitlements():
+    data = {"login": "test", "quota_snapshots": {"premium_interactions": {
+        "percent_remaining": 12.5, "quota_reset_at": 1796083200,
+        "token_based_billing": False, "credits_used": 0,
+    }}}
+    assert copilot_subscription(data, "test")["windows"] == [
+        {"name": "premium_interactions", "remaining_percent": 12.5, "resets_at": 1796083200, "status": "allowed"}
+    ]
+    data["quota_snapshots"]["premium_interactions"].update(token_based_billing=True, credits_used=0)
+    assert copilot_subscription(data, "test")["windows"][0]["credits_used"] == 0
+
+
+def test_settings_snapshot_uses_discovered_identity_without_quota_calls(tmp_path):
+    runtime = Quota()
+    runtime.account_tag = lambda identity: "tag-" + identity
+    runtime.providers = lambda: [{"id": "claude", "available": True, "allowance_account": "tag-" + runtime.account}]
+    with client(tmp_path, runtime) as http:
+        http.app.state.host.account_usage.clock = lambda: runtime.now
+        assert http.get("/api/allowances/claude").json()["status"] == "fresh"
+        assert "claude" in http.get("/api/state").json()["allowances"]
+        runtime.account = "second"
+        assert "claude" not in http.get("/api/state").json()["allowances"]
+        assert runtime.reads == ["claude"]

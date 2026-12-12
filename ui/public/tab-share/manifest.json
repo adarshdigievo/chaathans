@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Share tab to Chaathans",
+  "description": "Preview a snapshot of the selected tab and save it for a Chaathans chat.",
+  "version": "0.1.0",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Share tab to Chaathans",
+    "default_icon": {
+      "128": "icon.png"
+    }
+  },
+  "icons": {
+    "128": "icon.png"
+  }
+}

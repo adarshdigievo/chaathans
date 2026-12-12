@@ -1,0 +1,958 @@
+import { ReportedAllowance } from "./UsageIndicator";
+import { DestinationField, projectChoices } from "./DestinationField";
+import { ExperimentCoverage } from "./ProjectExperiments";
+import { ComputerBrowserSettings } from "./ComputerBrowserSettings";
+import { About } from "./About";
+import { AvailabilityButton, EveningReminder } from "./Availability";
+import { AppearanceChoices } from "./AppearanceChoices";
+import { ProviderInventory } from "./ProviderInventory";
+import { AgentRegistry } from "./AgentRegistry";
+import { RegisteredAdapters } from "./RegisteredAdapters";
+import { AgentWorkPreferences } from "./AgentWorkPreferences";
+import { ReviewWorkerSettings } from "./ReviewWorkerSettings";
+import { AgentUpdates } from "./AgentUpdates";
+import { MemoryConditions } from "./RunMemory";
+import { MemoryMarkdown } from "./MemoryMarkdown";
+import { useMemoryResource } from "./useMemoryResource";
+import { useProviderOptions } from "./useProviderOptions";
+import { ReviewProfiles } from "./ReviewProfiles";
+import { RoleHelpRow } from "./RoleWatchHelp";
+import { PreferredEditor } from "./ProjectEditor";
+import { reviewerProfiles } from "./types";
+import { ExtensionSettings, type ToolPreset } from "./Extensions";
+import { CompanionSettings,CompanionsIcon } from "./Companions";
+import {
+BookOpen,
+CodeXml,
+Box,
+Info,
+Clock3,
+Download,
+ExternalLink,
+Folder,
+Globe2,
+Layers,
+LoaderCircle,
+MessageSquare,
+Monitor,
+Palette,
+Play,
+Plus,
+RefreshCw,Search,
+RotateCw,
+Settings2,
+Undo2,
+X
+} from "lucide-react";
+import { useEffect,useId,useRef,useState } from "react";
+import { ChoiceField,Prose } from "./Chat";
+import { DisclosureSummary, Dialog,Field } from "./controls";
+import {
+activeRun,
+api,
+asText,
+providerName,
+relative,
+type AgentField,
+type Memory,
+type State,
+type UpdateState
+} from "./types";
+import type { Actions } from "./Workspace";
+function Row({
+  title,
+  detail,
+  hint,
+  children,
+}: {
+  title: string;
+  detail?: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  const helpId = useId();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="settings-row">
+      <div>
+        {hint ? <div className="setting-title"><strong>{title}</strong>
+          <button type="button" className="icon setting-info" title={"About " + title.toLowerCase()}
+            aria-label={"About " + title.toLowerCase()} aria-controls={helpId} aria-expanded={expanded}
+            onClick={() => setExpanded(value => !value)}
+            onKeyDown={e => { if (e.key === "Escape") setExpanded(false); }}><Info aria-hidden="true"/></button>
+        </div> : <strong>{title}</strong>}
+        {detail && <p>{detail}</p>}
+        {hint && <p className="setting-hint" id={helpId} hidden={!expanded}>{hint}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+function BackgroundRunLimits({concurrency, daily, busy, save}: {
+  concurrency: number; daily: number; busy: boolean;
+  save: (values: {background_concurrency?: number; background_daily_limit?: number}, onSaved?: () => void) => Promise<void>;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const picker = useRef<HTMLSelectElement>(null);
+  const number = useRef<HTMLInputElement>(null);
+  const runs = (n: number) => n === 1 ? "1 run" : n + " runs";
+
+  function closeEditor() {
+    setDraft(null);
+    setInvalid(false);
+    requestAnimationFrame(() => picker.current?.focus());
+  }
+  return <section className="background-run-limits" aria-labelledby={id + "-title"}>
+    <div className="run-limit-heading">
+      <h4 id={id + "-title"}>Background run limits</h4>
+      <p>Chats you start are outside these limits.</p>
+    </div>
+    <div className="run-limit-fields">
+      <div>
+        <label htmlFor={id + "-concurrency"}>At once</label>
+        <select id={id + "-concurrency"} value={concurrency} disabled={busy}
+          onChange={e => void save({background_concurrency: Number(e.target.value)})}>
+          {[1, 2, 3].map(n => <option key={n} value={n}>{runs(n)}</option>)}
+        </select>
+      </div>
+      <div>
+        <label htmlFor={id + "-daily"}>Per day</label>
+        {draft === null ? <select id={id + "-daily"} ref={picker} value={daily} disabled={busy}
+          onChange={e => {
+            if (e.target.value === "custom") setDraft(daily ? String(daily) : "");
+            else void save({background_daily_limit: 0});
+          }}>
+          <option value={0}>No limit</option>
+          {daily > 0 && <option value={daily}>{runs(daily)}</option>}
+          <option value="custom">{daily ? "Edit limit…" : "Set a limit…"}</option>
+        </select> : <form className="run-limit-editor" noValidate onSubmit={e => {
+          e.preventDefault();
+          if (busy || !number.current) return;
+          if (!number.current.validity.valid) { setInvalid(true); number.current.focus(); return; }
+          const limit = number.current.valueAsNumber;
+          if (daily === limit) closeEditor();
+          else void save({background_daily_limit: limit}, closeEditor);
+        }} onKeyDown={e => {
+          if (e.key === "Escape" && !busy) { e.preventDefault(); closeEditor(); }
+        }}>
+          <input id={id + "-daily"} ref={number} autoFocus type="number" inputMode="numeric" min={1} max={1000} step={1}
+            required placeholder="1–1000" value={draft} disabled={busy} aria-invalid={invalid || undefined}
+            aria-describedby={invalid ? id + "-error" : undefined}
+            onChange={e => { setDraft(e.target.value); setInvalid(false); }}/>
+          {invalid && <p className="inline-error" role="alert" id={id + "-error"}>Enter a whole number from 1 to 1000.</p>}
+          <div><button type="submit" className="secondary" disabled={busy}>Save</button>
+            <button type="button" disabled={busy} onClick={closeEditor}>Cancel</button></div>
+        </form>}
+      </div>
+    </div>
+  </section>;
+}
+export type AgentValues = Partial<Record<AgentField, string | null>>;
+/**
+ * Agent, model and effort rows for the writer or the reviewer. Pass
+ * `inherited` for a project: its empty settings use those workspace values.
+ * A cleared field is sent as null, including when a project inherits its value.
+ */
+export function AgentFields({
+  role,
+  data,
+  values,
+  inherited,
+  projectId,
+  save,
+}: {
+  role: "writer" | "reviewer";
+  data: State;
+  values: AgentValues;
+  inherited?: AgentValues;
+  projectId?: string;
+  save: (changes: AgentValues) => Promise<void>;
+}) {
+  const pending = useRef(Promise.resolve());
+  function submit(changes: AgentValues) {
+    const write = () => save(changes);
+    pending.current = pending.current.then(write, write);
+  }
+  const reviewer = role === "reviewer",
+    scoped = inherited !== undefined;
+  const key = (field: "provider" | "model" | "effort") =>
+    ((reviewer ? "reviewer_" : "") + field) as AgentField;
+  const own = (field: "provider" | "model" | "effort") =>
+    values[key(field)] || "";
+  const base = (field: "provider" | "model" | "effort") =>
+    inherited?.[key(field)] || "";
+  const provider = own("provider"),
+    first = data.providers.find(p => !p.custom && (p.subscription_available ?? p.available))?.id || "",
+    parent = base("provider") || (reviewer ? "" : first),
+    effective = provider || parent;
+  const inheritsModel = scoped && effective === parent;
+  const inheritsEffort = inheritsModel && (!own("model") || own("model") === base("model"));
+  const { models, efforts, detail, unavailable } = useProviderOptions(
+    data.providers.find(p => p.id === effective), own("model") || (inheritsModel ? base("model") : ""),
+    reviewer,
+  );
+  const label = (text: string) =>
+    scoped ? "Project " + text.toLowerCase() : text;
+  const unset = scoped
+    ? "Workspace default · " +
+      (base("provider")
+        ? providerName(data.providers, base("provider"))
+        : reviewer
+          ? "off"
+          : "first signed-in agent")
+    : reviewer
+      ? "Off"
+      : "First signed-in agent";
+  const fallback = (field: "model" | "effort") =>
+    (field === "model" ? inheritsModel : inheritsEffort) && base(field)
+      ? "Workspace default · " + base(field)
+      : "Agent default";
+  const names = {
+    provider: reviewer ? "Reviewer" : scoped ? "Agent" : "Default agent",
+    model: reviewer ? "Reviewer model" : scoped ? "Model" : "Preferred model",
+    effort: reviewer ? "Reviewer effort" : "Reasoning effort",
+  };
+  return (
+    <>
+      <Row
+        title={names.provider}
+        detail={
+          reviewer && !scoped
+            ? "Reviews each completed agent turn in a separate session."
+            : !scoped && !reviewer ? "Starts new chats unless you choose another agent." : undefined
+        }
+      >
+        <select
+          aria-label={label(names.provider)}
+          value={provider}
+          onChange={(e) => {
+            const next = e.target.value;
+            // A model ID belongs to one agent. Turning review off clears it all.
+            submit({
+              [key("provider")]: next || null,
+              [key("model")]: null,
+              [key("effort")]: null,
+            });
+          }}
+        >
+          <option value="">{unset}</option>
+          {provider && !data.providers.some((p) => p.id === provider) && (
+            <option value={provider} disabled>{providerName(data.disabled_providers || [],provider)} {data.preferences.disabled_providers?.includes(provider) ? "(disabled)" : "(not on this host)"}</option>
+          )}
+          {data.providers.filter(p=>(!reviewer || p.review !== false) && (!p.custom || (!reviewer && (!p.project_id || p.project_id===projectId)))).map((p) => (
+            <option key={p.id} value={p.id}>
+              {(p.name || p.id) + (p.available ? "" : " (setup needed)")}
+            </option>
+          ))}
+        </select>
+      </Row>
+      {(!reviewer || effective) && (
+        <>
+          <Row
+            title={names.model}
+            detail={
+              !scoped && !reviewer ? "Choose a model or let the agent use its own default."
+                : detail || (models.length ? undefined : "This agent reported no model choices.")
+            }
+          >
+            <ChoiceField
+              label={label(names.model)}
+              value={own("model")}
+              choices={models}
+              placeholder={fallback("model")}
+              onCommit={(v) => submit({
+                ...(!provider && effective && v ? { [key("provider")]: effective } : {}),
+                [key("model")]: v || null, [key("effort")]: null,
+              })}
+            />
+          </Row>
+          {!scoped && !reviewer && unavailable && detail && <details className="model-availability">
+            <DisclosureSummary>Model availability</DisclosureSummary><p className="meta">{detail}</p>
+          </details>}
+          <Row
+            title={names.effort}
+            detail={
+              !scoped && !reviewer ? (efforts.length ? "Higher effort gives the model more time to reason." : "How long the model spends reasoning. This model uses its own default.")
+                : efforts.length || detail ? undefined : "This model has no reported effort settings."
+            }
+          >
+            <ChoiceField
+              label={label(names.effort)}
+              value={own("effort")}
+              choices={efforts}
+              placeholder={fallback("effort")}
+              onCommit={(v) => submit({
+                ...(!provider && effective && v ? { [key("provider")]: effective } : {}),
+                [key("effort")]: v || null,
+              })}
+            />
+          </Row>
+        </>
+      )}
+    </>
+  );
+}
+const UPDATE_STAGE: Partial<Record<UpdateState["status"], string>> = {
+  available: "Available",
+  downloading: "Downloading",
+  ready: "Ready to install",
+  waiting: "Scheduled",
+  installing: "Installing",
+};
+/** Mounted only while its tab shows, so the desktop is polled only then. */
+function Updates({ data }: { data: State }) {
+  const bridge = window.chaathansDesktop;
+  const native =
+    bridge && typeof bridge.getUpdateState === "function" ? bridge : null;
+  const [state, setState] = useState<UpdateState | null>(null),
+    [host, setHost] = useState(""),
+    [error, setError] = useState(""),
+    [unread, setUnread] = useState(""),
+    [pending, setPending] = useState(false);
+  const live = useRef(true),
+    reading = useRef(false);
+  /** The poll skips a tick while one is in flight or the window is hidden. */
+  async function read(now = false) {
+    if (!native || (!now && (reading.current || document.hidden))) return;
+    reading.current = true;
+    try {
+      const next = await native.getUpdateState!();
+      if (live.current) {
+        setState(next);
+        setUnread("");
+      }
+    } catch (e) {
+      if (live.current) setUnread(asText(e));
+    } finally {
+      reading.current = false;
+    }
+  }
+  useEffect(() => {
+    live.current = true;
+    if (!bridge)
+      api<{ version?: string }>("/health")
+        .then((h) => live.current && setHost(h.version || ""))
+        .catch(() => {});
+    void read();
+    const timer = native ? window.setInterval(read, 1000) : undefined;
+    return () => {
+      live.current = false;
+      clearInterval(timer);
+    };
+  }, []);
+  if (!bridge)
+    return (
+      <>
+        <Row
+          title="Chaathans host"
+          detail={host ? "Version " + host : undefined}
+        >
+          {null}
+        </Row>
+        <p className="meta update-note">
+          This browser uses the host that served it, so updates happen there.
+          When no work is running, upgrade that host and start it again:
+        </p>
+        <pre className="source">
+          uv tool upgrade chaathans{"\n"}chaathans serve
+        </pre>
+        <p className="meta update-note">
+          For a host installed from a local wheel, install the newer wheel
+          with <code>uv tool install --force</code> instead.
+        </p>
+      </>
+    );
+  if (!native)
+    return (
+      <p className="meta">
+        This desktop build cannot report update status. Install the current
+        desktop release to update from here.
+      </p>
+    );
+  if (!state)
+    return unread ? (
+      <p className="inline-error" role="alert">
+        {unread}
+      </p>
+    ) : (
+      <p className="empty-line">Reading update status…</p>
+    );
+  /**
+   * A `long` action such as a download resolves minutes later. Its controls
+   * are released once the desktop shows it started; the poll reports the rest.
+   */
+  async function run(
+    action: () => Promise<UpdateState | void>,
+    long = false,
+  ) {
+    setPending(true);
+    setError("");
+    const done = action().then(
+      (next) => {
+        if (live.current && next) setState(next);
+      },
+      (e) => {
+        if (live.current) setError(asText(e));
+      },
+    );
+    await (long ? read(true) : done);
+    if (live.current) setPending(false);
+  }
+  const s = state.status,
+    github = state.updateMode === "github",
+    releasePage = github && state.githubReleasePageOnly === true,
+    feed = s !== "local" && s !== "managed",
+    working = data.runs.some(activeRun),
+    when = relative(state.lastChecked);
+  const check = (text: string) => (
+    <button
+      className="secondary"
+      disabled={pending}
+      onClick={() => run(() => native.checkForUpdates())}
+    >
+      <RefreshCw />
+      {text}
+    </button>
+  );
+  const download = (
+    <button
+      className="primary"
+      disabled={pending}
+      onClick={() => run(() => native.downloadUpdate(), !github)}
+    >
+      {releasePage ? <ExternalLink /> : <Download />}
+      {releasePage ? "View release on GitHub" : github ? "Download installer" : "Download update"}
+    </button>
+  );
+  return (
+    <>
+      <Row
+        title="Chaathans desktop"
+        detail={
+          "Version " +
+          state.version +
+          (feed
+            ? state.lastChecked
+              ? " · Checked " + (when === "Just now" ? "just now" : when)
+              : " · Not checked yet"
+            : "")
+        }
+      >
+        <div className="actions">
+          {(s === "idle" || s === "current") && check("Check for updates")}
+          {s === "checking" && (
+            <button className="secondary" disabled>
+              <LoaderCircle className="spin" />
+              Checking…
+            </button>
+          )}
+          {s === "available" && download}
+          {s === "error" && (
+            <>
+              {state.availableVersion && download}
+              {check("Try again")}
+            </>
+          )}
+          {s === "ready" && (
+            <>
+              <button
+                className={working ? "secondary" : "primary"}
+                disabled={pending}
+                onClick={() => run(() => native.installUpdate())}
+              >
+                <RotateCw />
+                Restart and update
+              </button>
+              <button
+                className={working ? "primary" : "secondary"}
+                disabled={pending}
+                onClick={() => run(() => native.installUpdate(true))}
+              >
+                <Clock3 />
+                Update when work finishes
+              </button>
+            </>
+          )}
+          {s === "waiting" && (
+            <button
+              className="secondary"
+              disabled={pending}
+              onClick={() => run(() => native.cancelPendingUpdate())}
+            >
+              <X />
+              Cancel scheduled update
+            </button>
+          )}
+        </div>
+      </Row>
+      {s === "error" ? (
+        <p className="inline-error" role="alert">
+          {state.message}
+        </p>
+      ) : (
+        <p className="meta update-status" role="status">
+          {(s === "downloading" || s === "installing") && (
+            <LoaderCircle className="spin" />
+          )}
+          {state.message}
+        </p>
+      )}
+      {s === "downloading" && (
+        <div className="update-progress">
+          <progress
+            aria-label="Download progress"
+            max={100}
+            value={state.progress ?? undefined}
+          />
+          {state.progress != null && (
+            <span className="meta">{Math.round(state.progress)}%</span>
+          )}
+        </div>
+      )}
+      {state.availableVersion && s !== "current" && (
+        <div className="record">
+          <div className="record-head">
+            <Download />
+            <strong>Version {state.availableVersion}</strong>
+            {UPDATE_STAGE[s] && <span className="tag">{UPDATE_STAGE[s]}</span>}
+          </div>
+          {state.notes.trim() && <Prose>{state.notes}</Prose>}
+        </div>
+      )}
+      {feed && (
+        <Row
+          title="Check automatically"
+          detail="Look for stable releases while Chaathans is open."
+        >
+          <input
+            type="checkbox" role="switch"
+            aria-label="Check automatically"
+            checked={state.automatic}
+            onChange={(e) => {
+              const enabled = e.target.checked;
+              void run(() => native.setAutomaticUpdates(enabled));
+            }}
+          />
+        </Row>
+      )}
+      {(error || unread) && (
+        <p className="inline-error" role="alert">
+          {error || unread}
+        </p>
+      )}
+    </>
+  );
+}
+export function Settings({
+  data,
+  actions: a,
+  initial = "Appearance",
+  openAgentUpdates = false,
+  onLeaveAgentUpdates,
+  onThemeChat,
+  onSourceChat,
+  onExtensionDraft,
+  onImportChats,
+  onOpenSetup,
+  onAvailability,
+}: {
+  data: State;
+  actions: Actions;
+  initial?: string;
+  openAgentUpdates?: boolean;
+  onLeaveAgentUpdates?: (tab:string)=>void;
+  onThemeChat: () => void;
+  onSourceChat: () => void;
+  onExtensionDraft?: (text:string, project?:string) => void;
+  onImportChats?: () => void;
+  onOpenSetup?: () => void;
+  onAvailability: () => void;
+}) {
+  const [tab, setTab] = useState(initial),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [adding, setAdding] = useState(false),
+    [editingRule, setEditingRule] = useState<Pick<Memory,"id"|"revision"> | null>(null),
+    [content, setContent] = useState(""),
+    [scope, setScope] = useState("");
+  const pref = data.preferences;
+  const sounds = pref.notification_sounds ?? "off";
+  const previewSound = window.chaathansDesktop?.previewNotificationSound;
+  const memoryVersion = tab === "Memory" ? JSON.stringify(data.memories.map(m=>[m.id,m.revision,m.active,m.project_id,m.chat_id])) : undefined;
+  const inventory = useMemoryResource<Memory[]>(tab === "Memory" ? "/memories" : undefined,memoryVersion);
+  const [browseRegistry, setBrowseRegistry] = useState(false);
+  const [justConnected, setJustConnected] = useState("");
+  const [toolPreset, setToolPreset] = useState<ToolPreset | null>(null);
+  const [projectSelection, setProjectSelection] = useState<string[] | null>(null);
+  const [projectQuery,setProjectQuery] = useState("");
+  const matchingProjects = data.projects.filter(p=>(p.name+" "+p.path).toLowerCase().includes(projectQuery.trim().toLowerCase()));
+  const connectedProjects = data.projects.filter(project => pref.suggestion_project_ids?.includes(project.id));
+  const nav = useRef<HTMLElement>(null);
+  async function act(f: () => Promise<unknown>, onSaved?: () => void) {
+    setBusy(true);
+    setError("");
+    try {
+      await f();
+      await a.sync();
+      onSaved?.();
+    } catch (e) {
+      setError(asText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const save = (v: object, onSaved?: () => void) => act(() => api("/preferences", "PATCH", v), onSaved);
+  const groups = [
+    ["Appearance", Palette],
+    ["Agents", Layers],
+    ["Workspace", Settings2],
+    ["Memory", BookOpen],
+    ["Extensions", Box],
+    ["Computer & browser", Monitor],
+    ["Devices", CompanionsIcon],
+    ["Updates", Download],
+    ["About", Info],
+  ] as const;
+  function switchTab(t: string) {
+    if (openAgentUpdates && t !== "Agents") {
+      onLeaveAgentUpdates?.(t);
+      return;
+    }
+    setToolPreset(null);
+    nav.current?.closest(".page-scroll")?.scrollTo({top:0, behavior:"instant"});
+    setTab(t);
+    setError("");
+    setAdding(false);
+  }
+  const navigation = <nav ref={nav} className="settings-nav" aria-label="Settings sections">
+    <select className="settings-section-picker" aria-label="Settings section" value={tab} onChange={e => switchTab(e.target.value)}>
+      {groups.map(([name]) => <option key={name}>{name}</option>)}
+    </select>
+    {groups.map(([name, Icon]) =>
+      <button key={name} aria-current={name === tab ? "page" : undefined} onClick={() => switchTab(name)}>
+        <Icon/>{name}
+      </button>)}
+  </nav>;
+  return (
+    <div className="page settings-page">
+      <h1>Settings</h1>
+      <div className="settings-layout">
+        {navigation}
+        <section className="settings-main">
+          <h2>{tab}</h2>
+          {tab === "Appearance" && (
+            <>
+              <AppearanceChoices preferences={pref} save={save} busy={busy}/>
+              <ExtensionSettings directory="appearance" data={data} changed={a.sync}/>
+              <Row
+                title="Custom theme"
+                detail="Describe a palette and preview it in chat."
+              >
+                <button className="secondary" onClick={onThemeChat}>
+                  <Palette />
+                  Create in chat
+                </button>
+              </Row>
+              {pref.previous_theme && (
+                <Row title="Previous appearance">
+                  <button
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      act(() => api("/preferences/undo-theme", "POST", {}))
+                    }
+                  >
+                    <Undo2 />
+                    Restore theme
+                  </button>
+                </Row>
+              )}
+              <Row title="Customize the app source" detail="Change built-in screens and behavior in a project chat. Test a local build and review it before replacing your app.">
+                <button className="secondary" onClick={onSourceChat}><CodeXml/>Open source chat…</button>
+              </Row>
+            </>
+          )}
+          {tab === "Agents" && (
+            <div className="agents-settings">
+              <section className="agent-settings-section" aria-labelledby="chat-defaults">
+                <h3 id="chat-defaults">Chat defaults</h3>
+                <AgentFields role="writer" data={data} values={pref} save={save}/>
+              </section>
+              <details className="settings-group agent-settings-section reviewer-section">
+                <DisclosureSummary><span className="section-summary"><strong>Independent reviewers</strong>
+                  <small>Your agent calls automatic reviewers when a change or decision needs a second look.</small></span>
+                  <span className="meta">{reviewerProfiles(pref).length} configured</span>
+                </DisclosureSummary>
+                <ReviewProfiles data={data} save={save}/>
+              </details>
+              <section className="agent-settings-section" aria-label="Agent availability">
+              <div className="settings-section-head"><h3>Local coding clients</h3>
+                <div className="agent-discovery-actions">
+                <button type="button" className="secondary" onClick={()=>setBrowseRegistry(true)}>
+                  <Search aria-hidden="true"/>Browse ACP registry
+                </button>
+                <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api("/providers/refresh", "POST", {}))}>
+                  <RefreshCw aria-hidden="true"/>Refresh clients
+                </button>
+                </div>
+              </div>
+              <p className="section-description">Choose which agents can start chats, reviews, and background tasks. Turning one off lets its current turn finish.</p>
+              {browseRegistry && <AgentRegistry providers={[...data.providers,...(data.disabled_providers || [])]} close={()=>setBrowseRegistry(false)} connected={id=>{
+                setJustConnected(id);
+                setBrowseRegistry(false);
+                void a.sync();
+              }}/>}
+              <ProviderInventory providers={[...data.providers,...(data.disabled_providers || [])].sort((a,b)=>(a.name || a.id).localeCompare(b.name || b.id))}
+                disabledIds={pref.disabled_providers || []} busy={busy}
+                setEnabled={(id,enabled)=>act(()=>api("/providers/"+encodeURIComponent(id)+"/enabled","PUT",{enabled}))}
+                refresh={a.sync} justConnected={justConnected}
+                tested={id=>setJustConnected(value=>value===id ? "" : value)}/>
+              </section>
+              <section className="agent-settings-section agent-tools" aria-labelledby="agent-tools">
+              <h3 id="agent-tools">Setup and maintenance</h3>
+              <ReviewWorkerSettings/>
+              <AgentUpdates providers={data.providers} initiallyOpen={openAgentUpdates} onCloseLink={()=>onLeaveAgentUpdates?.("Agents")}/>
+              {onImportChats && <Row title="Chat history" detail="Choose chats from a connected agent and assign them to projects.">
+                <button className="secondary" onClick={onImportChats}>Import chats</button>
+              </Row>}
+              <RegisteredAdapters projects={data.projects} changed={a.sync}/>
+              </section>
+            </div>
+          )}
+          {tab === "Workspace" && (
+            <>
+              {onOpenSetup && <RoleHelpRow id="workspace-role-help" label={<strong>Workspace setup</strong>} detail="Choose an agent, set initiative and project roles, or import chats.">
+                <button type="button" className="secondary" onClick={onOpenSetup}>Open setup</button>
+              </RoleHelpRow>}
+              <section className="workspace-settings-group" aria-labelledby="background-work"><h3 id="background-work">Background work</h3>
+              <Row title="Workspace initiative" detail={pref.initiative === "no" ? "Automatic watches are paused. You can still start a task yourself."
+                : pref.initiative === "high" ? "Scheduled watches run, and eligible projects can start experiments."
+                : "Scheduled watches run while this computer is awake."}
+                hint="Medium runs scheduled watches. High enables experiments by default for non-contributor projects. You can choose projects individually at Medium or High. Off pauses automatic watches. You can still start a task yourself.">
+                <select
+                  aria-label="Workspace initiative"
+                  value={pref.initiative}
+                  onChange={(e) => save({ initiative: e.target.value })}
+                >
+                  {["no", "medium", "high"].map((x) => (
+                    <option key={x} value={x}>
+                      {x === "no" ? "Off" : x === "medium" ? "Medium" : "High"}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <ExperimentCoverage projects={data.projects} watches={data.watches}
+                save={(id,local_experiments)=>act(()=>api("/projects/"+encodeURIComponent(id),"PATCH",{local_experiments}))}
+                openWatches={id=>a.go({view:"watches",project:id})}/>
+              <BackgroundRunLimits concurrency={pref.background_concurrency ?? 3} daily={pref.background_daily_limit ?? 0}
+                busy={busy} save={save}/>
+              <Row title="Use allowance before reset" detail="On High, use an expiring allowance for an extra experiment." hint="Your provider must report a recent balance and reset time. The background run limits still apply."><input type="checkbox" role="switch" aria-label="Use allowance before reset" checked={Boolean(pref.use_expiring_allowance)} onChange={e=>save({use_expiring_allowance:e.target.checked})}/></Row>
+              {!!Object.keys(data.allowances || {}).length && <details className="settings-group allowance-reports">
+                <DisclosureSummary>Reported agent allowances</DisclosureSummary>
+                {Object.entries(data.allowances || {}).map(([id,report])=><ReportedAllowance key={id} report={report} provider={id}
+                  name={providerName(data.providers,id)}/>)}
+              </details>}
+              </section>
+              <section className="workspace-settings-group" aria-labelledby="workspace-suggestions"><h3 id="workspace-suggestions">Suggestions</h3>
+              <Row title="Suggest follow-up work" detail="Find tasks, watches, and extensions to propose in Suggestions."
+                hint="Across the workspace, suggestions can use up to four model turns per UTC day, including agent searches for provider releases. These turns also count toward your daily background run limit.">
+                <input type="checkbox" role="switch" aria-label="Suggest follow-up work" checked={pref.auto_suggestions !== false}
+                  disabled={busy} onChange={e => save({ auto_suggestions: e.target.checked })}/>
+              </Row>
+              {pref.auto_suggestions !== false && pref.initiative === "high" && <><Row title="Research provider releases"
+                detail="Check provider announcements for changes worth testing." hint="Claude Code searches public announcements. Codex and Copilot read their public release feeds. Relevant changes appear in Suggestions.">
+                <input type="checkbox" role="switch" aria-label="Research provider releases" checked={pref.research_releases !== false}
+                  disabled={busy} onChange={e => save({research_releases:e.target.checked})}/>
+              </Row>
+                {Object.entries(data.release_checks || {}).map(([id,check])=><p className="meta" key={id}>
+                  {data.providers.find(p=>p.id===id)?.name || id} · {new Date(check.checked_at).toLocaleDateString()} · {check.found?"Found a release source":"No recent source confirmed"}
+                </p>)}</>}
+              {pref.auto_suggestions !== false && data.projects.length > 0 && <Row title="Cross-project suggestions"
+                detail={connectedProjects.length > 3 ? connectedProjects.length + " projects selected" : connectedProjects.length ? connectedProjects.map(project => project.name).join(", ") : "Choose which projects the agent can consider together."}>
+                <button type="button" className="secondary" onClick={() => {setProjectQuery("");setProjectSelection(connectedProjects.map(project => project.id));}}>Choose projects</button>
+              </Row>}
+              {projectSelection !== null && <Dialog title="Projects for suggestions" onClose={() => setProjectSelection(null)}>
+                <p className="meta">Choose at least two projects to compare recent chats across them. Clear the selection to keep projects separate.</p>
+                {data.projects.length > 12 && <Field label="Find projects"><input type="search" data-dialog-focus value={projectQuery}
+                  placeholder="Search by name or folder" onChange={e=>setProjectQuery(e.target.value)}/></Field>}
+                <div className="suggestion-project-picker">
+                  {!matchingProjects.length && <p className="meta" role="status">No matching projects.</p>}
+                  {matchingProjects.map(project => <label key={project.id}>
+                    <input type="checkbox" checked={projectSelection.includes(project.id)} onChange={e =>
+                      setProjectSelection(e.target.checked ? [...projectSelection, project.id] : projectSelection.filter(id => id !== project.id))} />
+                    <span>{project.name}<small>{project.path}</small></span>
+                  </label>)}
+                </div>
+                {error && <p role="alert">{error}</p>}
+                <div className="dialog-actions"><button type="button" className="secondary" onClick={() => setProjectSelection(null)}>Cancel</button>
+                  <button type="button" className="primary" disabled={busy || projectSelection.length === 1} onClick={() => act(async () => {
+                    await api("/preferences", "PATCH", { suggestion_project_ids: projectSelection });
+                    setProjectSelection(null);
+                  })}>Save projects</button></div>
+              </Dialog>}
+              </section>
+              <section className="workspace-settings-group" aria-labelledby="availability-notifications"><h3 id="availability-notifications">Availability and notifications</h3>
+              {window.chaathansDesktop && <>
+                <Row title="Desktop notifications" detail="Show banners for decisions, reminders, release suggestions and background findings.">
+                  <input type="checkbox" role="switch" aria-label="Desktop notifications" checked={!!pref.desktop_notifications}
+                    disabled={busy} onChange={e => save({desktop_notifications:e.target.checked})}/>
+                </Row>
+                <Row title="Notification sounds" detail="Play a short chime, even with banners off. Quiet mode mutes alerts.">
+                  <div className="notification-sound-controls">
+                    <select aria-label="Notification sounds" value={sounds} disabled={busy}
+                      onChange={e => save({notification_sounds:e.target.value})}>
+                      <option value="off">Off</option>
+                      <option value="input">Input needed</option>
+                      <option value="completion">Task complete</option>
+                      <option value="both">Both</option>
+                    </select>
+                    {previewSound && sounds !== "off" && <div className="sound-previews" role="group" aria-label="Preview sounds">
+                      {(["input", "completion"] as const).filter(kind => sounds === "both" || sounds === kind).map(kind =>
+                        <button type="button" key={kind} aria-label={`Preview ${kind} chime`} disabled={busy}
+                          onClick={() => { setError(""); void previewSound(kind).catch(cause => setError(asText(cause))); }}>
+                          <Play aria-hidden="true"/>{sounds !== "both" ? "Preview" : kind === "input" ? "Input" : "Completion"}
+                        </button>)}
+                    </div>}
+                  </div>
+                </Row>
+              </>}
+              <Row
+                title="Availability"
+                detail="Quiet notifications for a set time. Background work can run in either mode."
+              >
+                <AvailabilityButton preferences={pref} open={onAvailability}/>
+              </Row>
+              <Row
+                title="Keep awake during my tasks"
+                detail="Release the sleep request when the last user-started task stops."
+              >
+                <input
+                  type="checkbox" role="switch"
+                  aria-label="Keep awake during my tasks"
+                  checked={!!pref.keep_awake}
+                  onChange={(e) => save({ keep_awake: e.target.checked })}
+                />
+              </Row>
+              <EveningReminder preferences={pref} busy={busy} save={save}/>
+              <Row title="Morning digest" detail="Collect results and pending decisions when your quiet period ends.">
+                <input type="checkbox" role="switch" aria-label="Morning digest" checked={pref.morning_digest_enabled === true}
+                  disabled={busy} onChange={e => save({ morning_digest_enabled: e.target.checked })}/>
+              </Row>
+              </section>
+              <section className="workspace-settings-group" aria-labelledby="chat-project-defaults"><h3 id="chat-project-defaults">Chat and project defaults</h3>
+              <AgentWorkPreferences preferences={pref} save={save} />
+              <Row title="Preferred editor">
+                <PreferredEditor value={pref.editor || "code"} onChange={editor => save({editor})}/>
+              </Row>
+              <Row title="Pin Open in IDE to the toolbar">
+                <input
+                  type="checkbox" role="switch"
+                  aria-label="Pin Open in IDE"
+                  checked={!!pref.ide_pinned}
+                  onChange={(e) => save({ ide_pinned: e.target.checked })}
+                />
+              </Row>
+            </section>
+            </>
+          )}
+          {tab === "Memory" && (
+            <>
+              <Row title="Learn from feedback" detail="Automatic learning saves standing preferences for the workspace, project or chat where they apply. You can undo a change in the chat.">
+                <select aria-label="Learn from feedback" disabled={busy}
+                  value={pref.suggest_rules === false ? "off" : pref.auto_save_preferences === false ? "review" : "auto"}
+                  onChange={e => save({suggest_rules:e.target.value !== "off", auto_save_preferences:e.target.value === "auto"})}>
+                  <option value="off">Off</option>
+                  <option value="review">Review suggestions</option>
+                  <option value="auto">Save automatically</option>
+                </select>
+              </Row>
+              <MemoryMarkdown projects={data.projects} chats={data.chats} changed={a.sync}/>
+              <div className="section-head">
+                <h3>Saved rules</h3>
+                <button
+                  onClick={e => {
+                    e.currentTarget.focus({preventScroll:true});
+                    setEditingRule(null);
+                    setAdding(true);
+                    setContent("");
+                    setScope("");
+                  }}
+                  className="secondary"
+                >
+                  <Plus />
+                  Add rule
+                </button>
+              </div>
+              {inventory.error && <div><p role="alert">{inventory.error}</p><button type="button" onClick={inventory.retry}>Retry loading memories</button></div>}
+              {!inventory.data && !inventory.error && <p role="status">Loading saved rules…</p>}
+              <ul className="memory-list" aria-label="Saved rules">{inventory.data
+                ?.filter((m) => m.active !== false)
+                .map((m) => {
+                  const ScopeIcon = m.chat_id ? MessageSquare : m.project_id ? Folder : Globe2;
+                  return <li key={m.id} className="memory-row">
+                    <div className="memory-rule">
+                      <p>{m.content}</p>
+                      <MemoryConditions memory={m}/>
+                      <div className="memory-origin">
+                        <ScopeIcon aria-hidden="true"/>
+                        <span>
+                          {m.chat_id ? "Chat · " + (data.chats.find(c => c.id === m.chat_id)?.title || "Archived chat")
+                            : m.project_id ? "Project · " + (data.projects.find(p => p.id === m.project_id)?.name || "Unknown project") : "Global"}
+                        </span><span aria-hidden="true">·</span><span>{m.source || "Saved by you"}</span>
+                      </div>
+                    </div>
+                    <div className="memory-actions">
+                      <button disabled={busy} onClick={e => {
+                        e.currentTarget.focus({preventScroll:true});
+                        setEditingRule({id:m.id,revision:m.revision || 1});
+                        setContent(m.content);
+                        setAdding(true);
+                      }}>Edit</button>
+                      <button
+                        className="forget-rule" disabled={busy}
+                        onClick={() =>
+                          act(() =>
+                            api("/memories/" + m.id, "PATCH", {
+                              active: false,
+                              expected_revision: m.revision || 1,
+                            }),
+                          )
+                        }
+                      >
+                        Forget
+                      </button>
+                    </div>
+                  </li>;
+                })}</ul>
+              {inventory.data && !inventory.data.some(
+                (m) => !("active" in m) || m.active !== false,
+              ) && <p className="empty-line">No saved rules yet.</p>}
+            </>
+          )}
+          {tab === "Extensions" && <ExtensionSettings initialPreset={toolPreset} data={data} changed={a.sync} onDraft={onExtensionDraft}/>}
+          {tab === "Computer & browser" && <ComputerBrowserSettings preferences={pref} save={save} busy={busy}
+            configureTools={preset => { switchTab("Extensions"); setToolPreset(preset); }}/>}
+          {tab === "Devices" && <CompanionSettings data={data} />}
+          {tab === "Updates" && <Updates data={data} />}
+          {tab === "About" && <About/>}
+          {error && (
+            <p className="inline-error" role="alert">
+              {error}
+            </p>
+          )}
+        </section>
+      </div>
+      {adding && tab === "Memory" && <Dialog title={editingRule ? "Edit rule" : "Add a rule"} onClose={()=>setAdding(false)}>
+        <form onSubmit={e=>{e.preventDefault();void act(async()=>{if (editingRule) await api("/memories/"+editingRule.id,"PATCH",{content,expected_revision:editingRule.revision});
+          else await api("/memories","POST",{content,project_id:scope||null});
+          setAdding(false)})}}>
+        {!editingRule && <DestinationField label="Scope" value={scope} change={setScope}
+          groups={[{choices:[{id:"",name:"Global"}]},{label:"Projects",choices:projectChoices(data.projects)}]}/>}
+        <Field label="Rule"><textarea maxLength={64000} required data-dialog-focus rows={4} value={content} onChange={e=>setContent(e.target.value)}/></Field>
+        {error&&<p role="alert">{error}</p>}<div className="dialog-actions"><button type="button" onClick={()=>setAdding(false)}>Cancel</button><button className="primary" disabled={busy || !content.trim()}>Save</button></div>
+        </form></Dialog>}
+    </div>
+  );
+}

@@ -1,0 +1,50 @@
+{
+  "name": "chaathans-desktop",
+  "productName": "Chaathans",
+  "version": "0.1.0",
+  "description": "A local workspace for coding agents, project chats, and proactive watches",
+  "author": "Chaathans contributors",
+  "license": "MIT",
+  "copyright": "Copyright © 2026 Chaathans contributors",
+  "homepage": "https://github.com/adarshdigievo/chaathans",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/adarshdigievo/chaathans.git"
+  },
+  "bugs": {
+    "url": "https://github.com/adarshdigievo/chaathans/issues"
+  },
+  "private": true,
+  "main": "app/main.cjs",
+  "scripts": {
+    "start": "node scripts/start.cjs",
+    "bundle:service": "node scripts/bundle-service.cjs",
+    "package": "electron-forge package",
+    "make": "electron-forge make",
+    "make:msix": "uv run --no-project --python 3.13 scripts/windows-msix.py",
+    "test": "node --test test/*.test.cjs",
+    "smoke": "node scripts/smoke.cjs",
+    "smoke:agent-browser": "node scripts/smoke-agent-browser.cjs",
+    "smoke:providers": "node scripts/smoke-providers.cjs",
+    "smoke:registry": "node scripts/smoke-registry.cjs",
+    "smoke:notification-sounds": "electron scripts/smoke-notification-sounds.cjs",
+    "check:metadata": "uv run --no-project --python 3.13 scripts/check-release-metadata.py"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "8.0.1",
+    "@electron-forge/maker-deb": "8.0.1",
+    "@electron-forge/maker-dmg": "8.0.1",
+    "@electron-forge/maker-squirrel": "8.0.1",
+    "@electron-forge/maker-zip": "8.0.1",
+    "@electron/packager": "20.3.0",
+    "electron": "45.4.1",
+    "node": "22.23.1",
+    "resedit": "2.0.3"
+  },
+  "config": {
+    "forge": "./forge.config.cjs"
+  },
+  "dependencies": {
+    "@jridgewell/trace-mapping": "0.3.31"
+  }
+}

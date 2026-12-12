@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Chaathans
+GenericName=Coding agent workspace
+Comment=A local workspace for coding agents, project chats, and proactive watches
+Exec=/usr/bin/chaathans
+Icon=chaathans
+Terminal=false
+StartupNotify=true
+StartupWMClass=chaathans
+Categories=Development;
+Keywords=agents;projects;chats;

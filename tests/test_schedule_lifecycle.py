@@ -1,0 +1,135 @@
+import asyncio
+from datetime import datetime, timezone
+
+from chaathans import schedules, watch_chats
+from chaathans.store import Store
+from test_core_api import Runtime, client, eventually, post, project
+
+
+def test_schedule_and_retry_keep_provider_model_and_effort_together(tmp_path, monkeypatch):
+    with client(tmp_path / "workspace") as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        host.store.set_setting("preferences", {"provider":"codex", "model":"gpt-6.2-astra", "effort":"ultra"})
+        owner = project(http, tmp_path)
+        host.store.update("project", owner["id"], provider="claude")
+        watch = post(http, "/watches", {"kind":"schedule", "project_id":owner["id"],
+                                       "prompt":"Check the fixture", "cron":"0 9 * * 1", "timezone":"UTC"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        assert (job["provider"], job["model"], job["effort"]) == ("claude", None, None)
+
+        host.store.update("run", job["id"], status="interrupted")
+        host.store.update("project", owner["id"], provider="codex", model="other-codex-model")
+        retry = post(http, f"/runs/{job['id']}/retry")["run"]
+        assert (retry["provider"], retry["model"], retry["effort"]) == ("codex", "other-codex-model", None)
+
+        host.store.update("run", job["id"], status="failed")
+        host.store.update("project", owner["id"], provider="claude", model="claude-fable-5-2", effort="xhigh")
+        retry = post(http, f"/runs/{job['id']}/retry")["run"]
+        assert (retry["provider"], retry["model"], retry["effort"]) == ("claude", "claude-fable-5-2", "xhigh")
+
+        # An old workspace could select Astra while its provider was "First signed-in agent".
+        async def available():
+            return [{"id":"codex", "available":True}, {"id":"claude", "available":True}]
+        monkeypatch.setattr(host, "providers", available)
+        host.store.set_setting("preferences", {"model":"gpt-6.2-astra", "effort":"ultra"})
+        host.store.update("project", owner["id"], provider=None, model=None, effort=None)
+        host.store.update("run", job["id"], status="interrupted")
+        retry = post(http, f"/runs/{job['id']}/retry")["run"]
+        assert (retry["provider"], retry["model"], retry["effort"]) == ("codex", "gpt-6.2-astra", "ultra")
+
+
+def test_schedule_binds_implicit_workspace_model_at_dispatch(tmp_path):
+    class Clients(Runtime):
+        def providers(self):
+            return [{"id":"codex", "available":True}, {"id":"claude", "available":True}]
+
+    runtime = Clients()
+    with client(tmp_path / "workspace", runtime) as http:
+        host = http.app.state.host
+        host.store.set_setting("preferences", {"model":"gpt-6.2-astra", "effort":"ultra"})
+        owner = project(http, tmp_path)
+        watch = post(http, "/watches", {"kind":"schedule", "project_id":owner["id"], "cron":"0 8 * * 1", "prompt":"Check the fixture"})
+        for provider, model, effort in (("codex","gpt-6.2-astra","ultra"),("claude",None,None)):
+            host.store.update("project", owner["id"], provider=provider)
+            job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+            eventually(lambda: host.store.get("run",job["id"])["status"] == "completed")
+            assert (runtime.calls[-1]["provider"],runtime.calls[-1]["model"],runtime.calls[-1]["effort"]) == (provider,model,effort)
+
+
+def test_edit_pause_resume_then_remove_completed_schedule_through_api(tmp_path):
+    with client(tmp_path / "store", Runtime()) as http:
+        owner = project(http, tmp_path)
+        watch = post(http, "/watches", {"kind":"schedule", "project_id":owner["id"],
+                                        "prompt":"Check the draft.", "cron":"0 9 * * 1", "timezone":"UTC"})
+        url = "/api/watches/" + watch["id"]
+        assert http.patch(url, json={"timezone":"Invalid/Clock", "prompt":"Invalid update"}).status_code == 422
+        assert http.patch(url, json={"cron":"nope"}).status_code == 422
+        paused = http.patch(url, json={"enabled":False}).json()
+        assert paused["prompt"] == watch["prompt"] and paused["next_check_at"] == watch["next_check_at"]
+        changes = {"prompt":"Review the final notes.", "cron":"30 8 * * 2", "timezone":"Asia/Kolkata"}
+        edited = http.patch(url, json=changes).json()
+        assert all(edited[k] == value for k,value in changes.items()) and not edited["enabled"]
+        assert edited["name"] == changes["prompt"]
+        assert edited["next_check_at"] == schedules.next_occurrence(changes["cron"], changes["timezone"], datetime.now(timezone.utc))
+        assert http.patch(url, json={"enabled":True}).json()["enabled"]
+        sensor_ids, chat_ids, labels = [], [], []
+        for _ in range(2):
+            run = post(http, "/watches/" + watch["id"] + "/check")
+            chat_ids.append(run["chat_id"])
+            sensor_ids.append(run["run"]["id"])
+            labels.append(run["run"]["title"])
+            assert run["run"]["summary"] == changes["prompt"]
+            eventually(lambda: http.get("/api/runs/" + run["agent_run"]["id"]).json()["status"] == "completed")
+        assert chat_ids[0] == chat_ids[1] and sensor_ids[0] != sensor_ids[1]
+        assert len(set(labels)) == 2 and all(label.endswith("+05:30") for label in labels)
+        assert http.delete(url).is_success
+        assert http.delete(url).status_code == 404
+        assert http.post(url + "/check", json={}).status_code == 404
+        state = http.get("/api/state").json()
+        assert not any(item["id"] == watch["id"] for item in state["watches"])
+        chat = http.get("/api/chats/" + chat_ids[0]).json()
+        assert chat["archived"] and {r["id"] for r in chat["runs"]} >= set(sensor_ids)
+
+
+def test_schedule_retirement_respects_checks_active_runs_legacy_chats_and_user_followups(tmp_path):
+    from chaathans.store import Problem
+    import pytest
+
+    store = Store(tmp_path / "schedule store")
+    try:
+        watch = store.add("watch", kind="schedule", project_id="project", name="Legacy", enabled=False)
+        def fixture(status):
+            chat = store.add("chat", origin="watch", project_id="project", title="Legacy", archived=False)
+            run = store.add("run", chat_id=chat["id"], watch_id=watch["id"], status=status, summary="Recorded result")
+            return chat, run
+
+        first, _ = fixture("completed")
+        active, running = fixture("running")
+        mine, queued = fixture("queued")
+        watch = store.update("watch", watch["id"], last_run_id=queued["id"])
+        assert watch_chats.result_chat(store,watch)["id"] == mine["id"]
+        with pytest.raises(Problem,match="active schedule run"):
+            with store.transaction():
+                schedules.retire_results(store,watch)
+        assert not store.get("chat", first["id"])["archived"]
+        assert store.get("run",queued["id"])["status"] == "queued"
+        store.update("run",running["id"],status="completed")
+        store.add("message", role="user", chat_id=mine["id"], content="Remember this result")
+        with store.transaction():
+            schedules.retire_results(store, watch)
+        assert store.get("chat", first["id"])["archived"] and store.get("chat",active["id"])["archived"]
+        assert not store.get("chat",mine["id"])["archived"]
+        assert store.get("run",queued["id"])["status"] == "cancelled"
+    finally:
+        store.close()
+
+    with client(tmp_path / "host", Runtime()) as http:
+        owner = project(http,tmp_path)
+        watch = post(http,"/watches",{"kind":"schedule","project_id":owner["id"],"cron":"0 8 * * 1","prompt":"Fixture"})
+        identifier = watch["id"]
+        lock = http.app.state.host.watches.locks.setdefault(identifier,asyncio.Lock())
+        with http.portal.wrap_async_context_manager(lock):
+            assert http.patch("/api/watches/"+identifier,json={"prompt":"Later"}).status_code == 409
+            assert http.delete("/api/watches/"+identifier).status_code == 409
+        assert http.delete("/api/watches/"+identifier).is_success

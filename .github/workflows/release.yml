@@ -1,0 +1,127 @@
+name: Release Chaathans
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-source-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.repository == 'adarshdigievo/chaathans' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      eligible: ${{ steps.release.outputs.eligible }}
+      version: ${{ steps.release.outputs.version }}
+      source_sha: ${{ steps.release.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        run: python3 .github/scripts/release.py candidate
+
+  checks:
+    needs: candidate
+    if: needs.candidate.outputs.eligible == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ needs.candidate.outputs.source_sha }}
+      upload_python: true
+
+  native:
+    needs: candidate
+    if: needs.candidate.outputs.eligible == 'true'
+    uses: ./.github/workflows/native-packages.yml
+    with:
+      source_sha: ${{ needs.candidate.outputs.source_sha }}
+      enable_github_updates: true
+
+  stage:
+    needs: [candidate, checks, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    concurrency:
+      group: release-stage-v${{ needs.candidate.outputs.version }}
+      queue: max
+    outputs:
+      pypi_needed: ${{ steps.stage.outputs.pypi_needed }}
+      release_id: ${{ steps.stage.outputs.release_id }}
+      checksums_sha256: ${{ steps.stage.outputs.checksums_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: chaathans-*
+          path: ${{ runner.temp }}/incoming
+      - id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
+          SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+        run: python3 .github/scripts/release.py stage
+      - if: steps.stage.outputs.pypi_needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaathans-pypi
+          path: ${{ runner.temp }}/pypi-dist/
+          if-no-files-found: error
+          overwrite: true
+
+  pypi:
+    needs: stage
+    if: needs.stage.outputs.pypi_needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/chaathans/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chaathans-pypi
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A failed upload can still have placed one file on PyPI. Both hashes are checked before promotion.
+          skip-existing: true
+
+  publish:
+    needs: [candidate, stage, pypi]
+    if: >-
+      ${{ !cancelled() && needs.stage.result == 'success' &&
+      (needs.pypi.result == 'success' || (needs.pypi.result == 'skipped' && needs.stage.outputs.pypi_needed == 'false')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-promotion
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.source_sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
+          SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+          RELEASE_ID: ${{ needs.stage.outputs.release_id }}
+          CHECKSUMS_SHA256: ${{ needs.stage.outputs.checksums_sha256 }}
+        run: python3 .github/scripts/release.py publish

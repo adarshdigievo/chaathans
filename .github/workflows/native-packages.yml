@@ -1,0 +1,193 @@
+name: Verify native packages
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Full commit SHA to package
+        required: true
+        type: string
+      enable_github_updates:
+        description: Enable update checks against the public Chaathans GitHub releases
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, target: macos-arm64}
+          - {os: macos-15-intel, target: macos-x64}
+          - {os: windows-2025, target: windows-x64}
+          - {os: ubuntu-24.04, target: linux-x64}
+          - {os: ubuntu-24.04-arm, target: linux-arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+      CHAATHANS_PUBLIC_BUILD: '0'
+      CHAATHANS_GITHUB_UPDATES: ${{ inputs.enable_github_updates && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.1'
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.11.2'
+          enable-cache: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap fakeroot dpkg-dev squashfs-tools desktop-file-utils zip xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+      - run: npm ci --prefix ui
+      - run: npm ci --prefix desktop
+      - if: runner.os != 'Windows'
+        run: npm ci --prefix agents --omit=optional --ignore-scripts
+      - run: npm run check:metadata --prefix desktop
+      - run: uv run --no-project --python 3.13 -m unittest discover -s desktop/test
+      - name: Exercise disposable experiment commands
+        if: runner.os != 'Windows'
+        env:
+          CHAATHANS_TEST_NATIVE_EXPERIMENT: '1'
+        run: >-
+          uv run --locked --python 3.13 pytest -q -rs
+          tests/test_experiment_shell.py tests/test_experiment_comparisons.py
+          tests/test_agent_runtime.py::test_agent_selected_make_check_compares_original_and_final_c_snapshots
+      - name: Verify overnight PR reviews
+        env:
+          CHAATHANS_TEST_NATIVE_EXPERIMENT: '1'
+        run: >-
+          uv run --locked --python 3.13 pytest -q -rs
+          tests/test_pr_native_checks.py tests/test_pr_verification.py tests/test_pr_ci.py
+          tests/test_core_pr_checks.py::test_project_review_selects_verification_after_inspecting_patch
+      - name: Verify Windows workspace reads, Git staging and terminal commands
+        if: runner.os == 'Windows'
+        run: >
+          uv run --locked --python 3.13 pytest -q
+          tests/test_core_copilot.py::test_windows_handle_resolves_current_file
+          tests/test_workspace_projection.py
+          tests/test_action_terminal.py
+      - name: Check the disposable PR workspace
+        if: runner.os == 'Linux'
+        env:
+          CHAATHANS_TEST_REVIEW_WORKER: '1'
+        run: uv run --frozen pytest -q tests/test_review_worker.py
+      - name: Test Apple review workspace selection and cleanup
+        if: runner.os == 'macOS'
+        run: uv run --locked --python 3.13 pytest -q -rs tests/test_review_worker.py
+      - run: npm test --prefix desktop
+      - run: npm run make --prefix desktop
+      - name: Install the Debian package and test the AppImage payload
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          deb=$(realpath desktop/out/make/deb/*/*.deb)
+          sudo apt-get install -y "$deb"
+          desktop-file-validate /usr/share/applications/chaathans.desktop
+          desktop-file-validate /usr/share/applications/dev.chaathans.Chaathans.desktop
+          cmp LICENSE /usr/share/doc/chaathans/copyright
+          binary=$(readlink -f /usr/bin/chaathans)
+          cmp LICENSE "$(dirname "$binary")/resources/LICENSE"
+          test -s "$(dirname "$binary")/resources/runtime/THIRD-PARTY-NOTICES.txt"
+          runtime="$(dirname "$binary")/resources/runtime"
+          "$runtime/chaathans-service" --version
+          (cd "$runtime/agents" && "$runtime/node" -e "require.resolve('@modelcontextprotocol/sdk/client/index.js')")
+          dbus-run-session -- xvfb-run -a node desktop/scripts/smoke.cjs "$binary"
+          dbus-run-session -- xvfb-run -a node desktop/scripts/smoke-shell.cjs "$binary"
+          image=$(realpath desktop/out/make/appimage/*/*.AppImage)
+          (cd "$RUNNER_TEMP" && "$image" --appimage-extract > /dev/null)
+          cmp "$binary" "$RUNNER_TEMP/squashfs-root/usr/lib/chaathans/Chaathans"
+          mkdir "$RUNNER_TEMP/installers"
+          cp "$deb" "$image" desktop/out/make/zip/linux/*/*.zip "$RUNNER_TEMP/installers/"
+      - name: Install the disk image and check the ad-hoc signature
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/Chaathans Installer"
+          installed="$RUNNER_TEMP/Installed Apps"
+          mkdir -p "$mount" "$installed"
+          image=$(find desktop/out/make -name '*.dmg' -print -quit)
+          hdiutil verify -quiet "$image"
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "$image"
+          ditto "$mount/Chaathans.app" "$installed/Chaathans.app"
+          hdiutil detach -quiet "$mount"
+          codesign --verify --deep --strict "$installed/Chaathans.app"
+          signature=$(codesign --display --verbose=4 "$installed/Chaathans.app" 2>&1)
+          grep -Fx 'Signature=adhoc' <<< "$signature"
+          for helper in src/chaathans/mac_vm/chaathans-vm "$installed/Chaathans.app/Contents/Resources/runtime/chaathans-vm"; do
+            lipo "$helper" -verify_arch arm64
+            lipo "$helper" -verify_arch x86_64
+            codesign --verify --strict --all-architectures "$helper"
+            codesign -d --entitlements - --xml "$helper" | python3 -c 'import plistlib, sys; assert plistlib.loads(sys.stdin.buffer.read())["com.apple.security.virtualization"] is True'
+            if ! output=$("$helper" check 2>&1); then
+              # Hosted Macs can lack nested virtualization. Still require a working signed executable.
+              test "$output" = "Apple virtualization is unavailable on this Mac." || { echo "$output"; exit 1; }
+              echo "::warning::Apple virtualization unavailable on this runner. Guest execution still requires a supported Mac."
+            fi
+          done
+          cmp LICENSE "$installed/Chaathans.app/Contents/Resources/LICENSE"
+          test -s "$installed/Chaathans.app/Contents/Resources/runtime/THIRD-PARTY-NOTICES.txt"
+          node desktop/scripts/smoke.cjs "$installed"
+          mkdir "$RUNNER_TEMP/installers"
+          cp "$image" desktop/out/make/zip/darwin/*/*.zip "$RUNNER_TEMP/installers/"
+      - name: Build and validate the unsigned MSIX with the Windows SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CHAATHANS_MSIX_IDENTITY_NAME: ${{ vars.CHAATHANS_MSIX_IDENTITY_NAME }}
+          CHAATHANS_MSIX_PUBLISHER: ${{ vars.CHAATHANS_MSIX_PUBLISHER }}
+          CHAATHANS_MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.CHAATHANS_MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $arguments = @()
+          if ($env:CHAATHANS_MSIX_IDENTITY_NAME -or $env:CHAATHANS_MSIX_PUBLISHER -or $env:CHAATHANS_MSIX_PUBLISHER_DISPLAY_NAME) {
+            $arguments += '--store'
+          }
+          uv run --no-project --python 3.13 desktop/scripts/windows-msix.py @arguments
+          exit $LASTEXITCODE
+      - name: Register and launch a disposable test-signed copy of the MSIX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem desktop/out/make/msix/x64/*.msix -File)
+          if ($packages.Count -ne 1) { throw 'Expected one verified MSIX' }
+          powershell.exe -NoProfile -NonInteractive -File desktop/scripts/smoke-msix.ps1 -Package $packages[0].FullName
+          exit $LASTEXITCODE
+      - name: Install the Windows desktop app and test the installed runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem desktop/out/make -Filter '*Setup.exe' -Recurse | Select-Object -First 1
+          if (!$setup) { throw 'Squirrel installer missing' }
+          $result = Start-Process -Wait -PassThru $setup.FullName -ArgumentList '--silent'
+          if ($result.ExitCode -ne 0) { throw "Installer exit code $($result.ExitCode)" }
+          $app = Get-ChildItem "$env:LOCALAPPDATA/Chaathans/app-*/Chaathans.exe" | Select-Object -First 1
+          if (!$app) { throw 'Installed app missing' }
+          if ($app.VersionInfo.ProductName -ne 'Chaathans' -or $app.VersionInfo.CompanyName -ne 'Chaathans contributors') { throw 'Unexpected Windows product identity' }
+          $resources = Join-Path $app.Directory.FullName resources
+          if ((Get-FileHash "$resources/LICENSE").Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Installed license differs' }
+          if ((Get-Item "$resources/runtime/THIRD-PARTY-NOTICES.txt").Length -le 0) { throw 'Missing bundled notices' }
+          node desktop/scripts/smoke.cjs $app.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node desktop/scripts/smoke-shell.cjs $app.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installers = New-Item -Type Directory "$env:RUNNER_TEMP/installers"
+          Copy-Item -LiteralPath $setup.FullName -Destination $installers.FullName
+          $msix = @(Get-ChildItem desktop/out/make/msix/x64/*.msix -File)
+          if ($msix.Count -ne 1) { throw 'Expected one verified MSIX' }
+          Copy-Item -LiteralPath $msix[0].FullName -Destination $installers.FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaathans-native-${{ matrix.target }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+          compression-level: 0
+          path: ${{ runner.temp }}/installers/*

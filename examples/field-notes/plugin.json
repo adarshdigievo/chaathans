@@ -1,0 +1,18 @@
+{
+  "name": "field-notes",
+  "version": "1.0.0",
+  "description": "Nested Markdown pages with space for scheduled reports.",
+  "chaathans": {
+    "view": {
+      "name": "Field Notes",
+      "layout": "document",
+      "html": "<style>\n.notebook {\n  --field-notes-blue: #527491;\n  --accent: var(--field-notes-blue);\n  accent-color: var(--field-notes-blue);\n}\n.page-title {\n  font-family: Georgia, \"Times New Roman\", serif;\n  border-bottom: 2px solid var(--field-notes-blue, #527491);\n}\n.markdown-preview blockquote {\n  border-inline-start: 3px solid var(--field-notes-blue, #527491);\n  padding-inline-start: 1em;\n}\n</style>",
+      "placements": [
+        "sidebar"
+      ],
+      "reads": [],
+      "pages": true,
+      "template": "notebook"
+    }
+  }
+}

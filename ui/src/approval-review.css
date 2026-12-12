@@ -1,0 +1,149 @@
+/* A decision belongs to the surrounding transcript or inbox row. */
+.action-card.approval-review {
+  background: transparent;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+  border-radius: 0;
+  margin: 8px 0;
+  padding: 10px 0 3px;
+  overflow-wrap: anywhere;
+}
+
+.approval-review-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  line-height: 1.4;
+}
+
+.approval-review-title > svg {
+  width: 15px;
+  height: 15px;
+  align-self: flex-start;
+  margin-top: 3px;
+  color: var(--muted);
+  flex: none;
+}
+
+.approval-review-title strong { min-width: 0; font-weight: 650; }
+.reply-decision p { margin: 0 0 .25em; overflow-wrap: anywhere; }
+.reply-before-decision > summary { width: fit-content; color: var(--muted); font-size: var(--text-small); cursor: pointer; }
+.reply-before-decision[open] > summary { margin-block-end: .5em; }
+.approval-review .approval-review-description { margin: 5px 0; }
+.pr-checkout-summary { color: var(--muted); font-size: var(--text-small); overflow-wrap: anywhere; }
+.pr-checkout-summary p { margin: 5px 0; }
+.appearance-proposal { margin: 6px 0; font-size: var(--text-ui); }
+.appearance-proposal > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; padding-block: 2px; }
+.appearance-proposal dt, .appearance-before, .appearance-arrow { color: var(--muted); }
+.appearance-proposal dd { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 5px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.appearance-proposal dd > span { min-width: 0; }
+.proposal-color { display: inline-block; inline-size: .75em; block-size: .75em; border: 1px solid var(--border); border-radius: 2px; margin-inline-end: 4px; }
+.approval-review .approval-path { font-size: var(--text-small); }
+.approval-review .approval-target-line { color: var(--muted); }
+.approval-review .approval-target-line code { color: var(--text); }
+.approval-review :is(.meta, .approval-path) { overflow-wrap: anywhere; }
+
+.approval-review-footer, .approval-review-actions, .approval-inbox-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+
+.approval-review-footer { margin-block-start: 7px; gap: 3px 16px; }
+.approval-review-actions { gap: 4px 6px; }
+.approval-review-actions button { min-height: 32px; max-width: 100%; white-space: normal; }
+.approval-review-actions .secondary, .approval-review-actions .approval-review-details {
+  background: transparent;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  color: var(--text);
+  font-weight: 500;
+}
+.approval-review-actions .approval-review-details { color: var(--muted); }
+.approval-review-actions :is(.secondary, .approval-review-details):hover { background: var(--hover); color: var(--text); }
+.approval-review-actions .approval-review-details svg { width: 14px; height: 14px; }
+.approval-review .meta { color: var(--muted); font-size: var(--text-small); }
+
+.tag.approval-status[data-status] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: var(--text-small);
+  line-height: 1.45;
+}
+.tag.approval-status[data-status] svg { width: 14px; height: 14px; color: inherit; flex: none; }
+.tag.approval-status:is([data-status="pending"], [data-status="unconfirmed"]) { color: var(--warning, light-dark(#805009, #edbd74)); }
+.tag.approval-status[data-status="approved"] { color: var(--ok); }
+.tag.approval-status:is([data-status="rejected"], [data-status="failed"]) { color: var(--danger); }
+.tag.approval-status:is([data-status="checking"], [data-status="applying"], [data-status="sending"]) { color: var(--accent); }
+
+.attention-list .approval-inbox-item .attention-icon { color: var(--muted); }
+.approval-inbox-item .attention-content > strong { font-weight: 600; }
+.approval-inbox-meta { gap: 3px 13px; }
+.approval-inbox-item .attention-form > .approval-review { border: 0; padding: 0; margin: 0; }
+.approval-inbox-item .attention-form { padding-block-start: 2px; }
+@media (pointer: coarse) {
+  .approval-review-actions button { min-height: 44px; }
+}
+
+/* Keep the decision in one line with optional evidence after the primary action. */
+.primary.approve-action {
+  border: 1px solid transparent;
+  font-size: var(--text-small);
+  padding: 4px 10px;
+}
+.primary.approve-action:not(:disabled) {
+  color: light-dark(var(--bg), var(--text));
+  background: light-dark(var(--text), color-mix(in srgb, var(--text) 7%, var(--surface)));
+  border-color: light-dark(var(--text), var(--control-edge));
+}
+.primary.approve-action:hover:not(:disabled) {
+  background: light-dark(color-mix(in srgb, var(--text) 88%, var(--bg)), color-mix(in srgb, var(--text) 13%, var(--surface)));
+  filter: none;
+}
+.approval-review-actions .approval-review-chat {
+  color:var(--muted); background:transparent; border:0; padding:4px 7px;
+}
+.approval-review-chat svg { width:15px; height:15px; vertical-align:middle; }
+.approval-review-actions .approval-review-details { font-size:var(--text-small); }
+.approval-review-actions .secondary { font-size:var(--text-small); }
+.approval-inbox-item > button.attention-row[aria-expanded="true"] { background:transparent; }
+.approval-inbox-item > button.attention-row:hover { background:var(--hover); }
+.attention-form:focus { outline:0; }
+.approval-inbox-item .attention-form { padding-block-end:1rem; }
+.approval-inbox-item .approval-review-description { margin:0 0 4px; color:var(--muted); }
+.approval-inbox-item .approval-path { display:block; }
+.approval-inbox-item .attention-action { grid-column:auto; }
+@media (max-width:650px) {
+  .attention-page .attention-row {grid-template-columns:1rem minmax(0,1fr) auto;}
+  .attention-page .attention-action { grid-column:auto; }
+}
+
+.approval-review code,.approval-inbox-item .attention-content code {white-space:pre-wrap;overflow-wrap:anywhere;}
+.github-comment-preview {
+  min-width: 0;
+  margin-block: 10px;
+  overflow-wrap: anywhere;
+}
+.github-comment-destination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 14px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: var(--text-small);
+}
+.github-comment-preview .markdown { line-height: 1.55; }
+.github-comment-raw { margin-block-start: 10px; }
+.github-comment-raw > summary { width: fit-content; color: var(--muted); font-size: var(--text-small); }
+.github-comment-raw > pre { max-block-size: 18rem; overflow: auto; }

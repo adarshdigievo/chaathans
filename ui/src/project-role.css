@@ -1,0 +1,17 @@
+.settings-row.project-role-row { display:grid; grid-template-columns:minmax(0,1fr) min(52%,15em); }
+.project-role-label { display:flex; gap:3px; align-items:center; }
+.project-role-label .icon { color:var(--muted); }
+.project-role-label .icon:hover,.project-role-label .icon[aria-expanded="true"] { color:var(--text); }
+.project-role-help { grid-column:1/-1; font-size:var(--text-small); }
+.project-role-help dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 12px; margin:8px 0 2px; }
+.project-role-help dt { font-weight:600; }
+.project-role-help dd { margin:0; color:var(--muted); }
+.project-role-help p { margin-block:8px 0; }
+.settings-row.project-role-row > select { justify-self:end; max-width:100%; }
+.project-role-field { display:grid; gap:6px; min-width:0; }
+.project-role-picker { position:relative; display:flex; align-items:center; }
+.project-role-picker > svg { position:absolute; inset-inline-end:10px; color:var(--muted); pointer-events:none; }
+.project-role-picker select { appearance:none; padding-inline-end:32px; text-overflow:ellipsis; cursor:pointer; }
+.settings-row .project-role-field :is(select,input:not([type="checkbox"])) { width:100%; min-width:0; max-width:100%; }
+.project-role-field form { display:grid; gap:6px; }
+.project-role-field form > div { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; }

@@ -1,0 +1,42 @@
+.suggestion-page .page-head { justify-content: space-between; gap: 10px; }
+.suggestion-page .page-head h1 { margin: 0; }
+.suggestion-page .suggestion-scope, .suggestion-meta, .suggestion-sources, .suggestion-prompt { color: var(--muted); font-size: var(--text-small); }
+.suggestion-scope { margin: 2px 0 0; }
+.suggestion-scope-link, .suggestion-meta, .suggestion-meta > span, .suggestion-actions, .suggestion-prompt summary {
+  display: flex; align-items: center; gap: 6px;
+}
+.suggestion-scope-link { color: var(--accent); }
+.suggestion-page svg { flex: none; }
+.suggestion-scope-link svg, .suggestion-meta svg, .suggestion-actions svg, .suggestion-prompt svg { width: 15px; height: 15px; }
+.suggestion-page .suggestion-list, .suggestion-sources ul { list-style: none; margin: 0; padding: 0; }
+.suggestion-list > li { border-top: 1px solid var(--border); padding: 18px 0; overflow-wrap: anywhere; }
+.suggestion-meta { flex-wrap: wrap; gap: 4px 12px; }
+.suggestion-meta > span { font-weight: 600; }
+.suggestion-meta svg { color: var(--accent); }
+.suggestion-meta small { font-size: inherit; }
+.suggestion-list h2 { font-size: 1.15rem; line-height: 1.4; margin: 5px 0; }
+.suggestion-reason { margin: 0 0 8px; }
+.suggestion-sources { color: var(--muted); font-size: var(--text-small); }
+.suggestion-sources, .suggestion-sources ul { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; }
+.suggestion-sources a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--muted); }
+.suggestion-prompt { margin: 4px 0; }
+.suggestion-prompt summary { cursor: pointer; width: fit-content; min-height: 30px; list-style: none; }
+.suggestion-prompt summary::-webkit-details-marker { display: none; }
+.suggestion-prompt[open] summary svg { transform: rotate(90deg); }
+.suggestion-prompt p { white-space: pre-wrap; color: var(--text); margin: 2px 0 10px; }
+.suggestion-actions { flex-wrap: wrap; }
+.suggestion-actions button { min-height: 32px; }
+.suggestion-actions button:last-child { color: var(--muted); }
+.suggestion-notice:empty { margin: 0; }
+.suggestion-feedback { display: grid; gap: 8px; margin-block: 8px 16px; max-width: 38rem; }
+.suggestion-feedback label { display: grid; gap: 6px; min-width: 0; }
+.suggestion-feedback textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+@media (pointer: coarse) {
+  .suggestion-actions button, .suggestion-prompt summary, .suggestion-scope-link { min-height: 44px; }
+}
+
+.suggestion-nav-count { margin-inline-start: auto; min-width: 1.3em; text-align: end; font-size: var(--text-small); color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.suggestion-release {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 9px;margin:0 0 7px;font-size:var(--text-small)}
+.suggestion-release a {color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.suggestion-release time {font-variant-numeric:tabular-nums;color:var(--muted)}

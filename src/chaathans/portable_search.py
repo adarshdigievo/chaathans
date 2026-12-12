@@ -1,0 +1,68 @@
+"""SQLite word index for runtimes built without FTS5."""
+
+import json
+import re
+import unicodedata
+
+
+def normalized(text):
+    decomposed = unicodedata.normalize("NFD", text.casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def index_words(body):
+    return json.dumps(sorted({word[:160] for word in re.findall(r"[^\W_]+", normalized(body or ""))}))
+
+
+def install(db):
+    db.create_function("chaathans_words", 1, index_words, deterministic=True)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='message_terms'").fetchone():
+        return
+    db.executescript("""
+        BEGIN IMMEDIATE;
+        DROP TRIGGER IF EXISTS index_message_insert;
+        DROP TRIGGER IF EXISTS index_message_delete;
+        DROP TRIGGER IF EXISTS index_message_update;
+        CREATE TABLE message_terms (term TEXT, message INTEGER, PRIMARY KEY(term,message)) WITHOUT ROWID;
+        CREATE INDEX terms_for_message ON message_terms(message);
+        INSERT INTO message_terms SELECT w.value,o.seq FROM objects o, json_each(chaathans_words(json_extract(o.data,'$.content'))) w
+            WHERE o.kind='message' AND json_extract(o.data,'$.role') IN ('user','assistant');
+        CREATE TRIGGER term_insert AFTER INSERT ON objects WHEN new.kind='message' AND json_extract(new.data,'$.role') IN ('user','assistant') BEGIN
+            INSERT INTO message_terms SELECT value,new.seq FROM json_each(chaathans_words(json_extract(new.data,'$.content')));
+        END;
+        CREATE TRIGGER term_delete AFTER DELETE ON objects WHEN old.kind='message' BEGIN
+            DELETE FROM message_terms WHERE message=old.seq;
+        END;
+        CREATE TRIGGER term_update AFTER UPDATE OF data ON objects WHEN new.kind='message'
+            AND (json_extract(old.data,'$.content') IS NOT json_extract(new.data,'$.content')
+                OR json_extract(old.data,'$.role') IS NOT json_extract(new.data,'$.role')) BEGIN
+            DELETE FROM message_terms WHERE message=old.seq;
+            INSERT INTO message_terms SELECT value,new.seq FROM json_each(chaathans_words(json_extract(new.data,'$.content')))
+                WHERE json_extract(new.data,'$.role') IN ('user','assistant');
+        END;
+        COMMIT;
+    """)
+
+
+def rows(db, tokens, scope="", scope_values=()):
+    terms = list(dict.fromkeys(normalized(t) for t in tokens))
+    prefixes = tuple(terms)
+    selection = "SELECT DISTINCT message FROM message_terms WHERE term >= ? AND term < ?"
+    candidates = " INTERSECT ".join(selection for _ in terms)
+    params = [bound for term in terms for bound in (term,term+"\U0010ffff")]
+    hits = db.execute(f"""
+        SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
+            json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
+            AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
+            json_extract(m.data,'$.content')
+        FROM ({candidates}) hits JOIN objects m ON m.seq=hits.message
+        JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
+        WHERE coalesce(json_extract(c.data,'$.archived'),0)=0 {scope} ORDER BY m.seq DESC LIMIT 12
+    """, (*params, *scope_values))
+    for *fields, body in hits:
+        if len(body) <= 320:
+            yield (*fields, body)
+            continue
+        start = next((m.start() for m in re.finditer(r"[^\W_]+",body) if normalized(m[0]).startswith(prefixes)), 0)
+        lo = max(0,start-60)
+        yield (*fields, ("… " if lo else "") + body[lo:lo+270] + (" …" if lo+270 < len(body) else ""))

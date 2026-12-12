@@ -1,0 +1,368 @@
+<style>
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; font: var(--text-ui,14px)/1.5 var(--font-ui, system-ui, sans-serif); color: var(--text, CanvasText); background: var(--bg, Canvas) }
+  .notebook { --paper-accent: var(--accent, LinkText); display: grid; grid-template-columns: minmax(150px, 25%) minmax(0, 1fr); height: 100dvh }
+  button, input, select, textarea { font: inherit; color: inherit }
+  button, select { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 4px 8px }
+  button { cursor: pointer }
+  button:hover, button[aria-current=page], button[aria-pressed=true] { background: color-mix(in srgb, currentColor 8%, transparent) }
+  :focus-visible { outline: 2px solid var(--focus, Highlight); outline-offset: 1px }
+  button:disabled { cursor: default; opacity: .5 }
+  .sidebar { padding: 8px 12px 12px 0; border-inline-end: 1px solid var(--border, GrayText); min-width: 0; overflow-y: auto }
+  .sidebar-head, .editor-bar, .actions, .mode { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+  .sidebar-head { justify-content: space-between; padding-bottom: 10px }
+  .sidebar-head strong { font-weight: 600 }
+  .standard { border-color: var(--border, GrayText) }
+  .page-search { width: 100%; border: 1px solid var(--border, GrayText); border-radius: 5px; padding: 5px 8px; background: transparent }
+  .page-list { margin: 9px 0 0 }
+  .page-list ul { list-style: none; padding: 0; margin: 0 }
+  .page-list ul ul { margin-inline-start: 13px }
+  .page-row { display: flex; align-items: center }
+  .page-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; min-width: 0; flex: 1; min-height: 30px }
+  .fold { flex: none; width: 21px; font-variant-numeric: tabular-nums; color: var(--muted, GrayText) }
+  .paper { min-width: 0; overflow: auto; padding: 6px clamp(14px,3vw,34px) 30px }
+  .editor-bar { justify-content: space-between; min-height: 34px }
+  .mode { gap: 2px }
+  .status { color: var(--muted, GrayText); font-size: 12px }
+  .page-title { display: block; width: 100%; padding: 0; margin: 18px 0 10px; background: transparent; border: 0;
+    font-size: clamp(24px, 4vw, 35px); font-weight: 650; letter-spacing: -.035em; line-height: 1.22; color: var(--paper-accent) }
+  .markdown-editor { display: block; width: 100%; min-height: 48vh; padding: 10px 0; border: 0; resize: vertical; background: transparent;
+    font: max(13px,var(--chat-size,14px))/1.65 var(--font-mono,ui-monospace,monospace) }
+  .markdown-preview { overflow-wrap: anywhere; padding: 2px 0; font-size: max(14px,var(--chat-size,14px)); line-height: 1.65 }
+  .markdown-preview table { display: block; overflow-x: auto; border-collapse: collapse }
+  .markdown-preview :is(td,th) { border: 1px solid var(--border, GrayText); padding: .3em .65em }
+  .markdown-preview pre { overflow-x: auto; padding: 12px; background: var(--surface, Field); border-radius: 5px }
+  .markdown-preview blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 2px solid var(--border, GrayText) }
+  .markdown-preview a { color: var(--paper-accent) }
+  .markdown-preview li:has(>input[type=checkbox]) { list-style: none }
+  .markdown-preview img { max-inline-size: 100% }
+  .actions { color: var(--muted, GrayText); margin: 10px 0 }
+  .message { margin: 8px 0; padding: 6px 0; color: var(--text, CanvasText) }
+  .conflict { border-block: 1px solid var(--border, GrayText); padding: 8px 0; margin: 8px 0 }
+  .conflict summary { cursor: pointer }
+  .conflict pre { max-height: 10rem; overflow: auto; white-space: pre-wrap }
+  .empty { display: grid; place-content:center; min-height: 65vh; justify-items:start; gap: 10px }
+  .empty h2 { font-size: 20px; margin: 0 }
+  .mobile-pages { display: none }
+  .screen-reader { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%) }
+  @media (max-width:560px) {
+    .notebook { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) }
+    .mobile-pages { display: inline-flex; justify-self:start; margin-bottom:4px }
+    .sidebar { border: 0; padding: 8px 0 }
+    .notebook[data-list=closed] .sidebar, .notebook[data-list=open] .paper { display: none }
+    .paper { padding-inline: 2px }
+  }
+</style>
+<div class="notebook" data-list="closed">
+  <button class="mobile-pages standard" type="button" aria-controls="notebook-sidebar" aria-expanded="false">Pages</button>
+  <aside class="sidebar" id="notebook-sidebar" aria-label="Notebook pages">
+    <div class="sidebar-head"><strong>Pages</strong><button class="standard" id="new-page" type="button">New page</button></div>
+    <input class="page-search" type="search" aria-label="Search page titles" placeholder="Search page titles">
+    <nav class="page-list" aria-label="Page list"></nav>
+  </aside>
+  <section class="paper" aria-label="Page editor">
+    <div id="problem" class="message" role="alert" hidden></div>
+    <div class="empty" id="empty" hidden><h2>No pages yet</h2><button class="standard" id="first-page" type="button">Create first page</button></div>
+    <div class="editor" id="editor" hidden>
+      <div class="editor-bar">
+        <div class="mode" aria-label="Page mode">
+          <button id="edit" type="button" aria-pressed="true">Write</button>
+          <button id="preview" type="button" aria-pressed="false">Preview</button>
+        </div>
+        <div class="actions"><span class="status" id="save-state" role="status"></span><button class="standard" id="save" type="button">Save</button></div>
+      </div>
+      <input type="text" class="page-title" aria-label="Page title" maxlength="240" placeholder="Untitled">
+      <div class="actions">
+        <label for="parent-page">Parent</label><select id="parent-page"></select>
+        <button type="button" id="subpage">Add subpage</button><button type="button" id="delete">Delete</button>
+      </div>
+      <div id="confirm-delete" hidden>
+        <span>Delete this page?</span> <button class="standard" id="cancel-delete" type="button">Keep page</button>
+        <button class="standard" id="remove-page" type="button">Delete page</button>
+      </div>
+      <div id="conflict" class="conflict" hidden>
+        <strong>Another edit was saved</strong>
+        <details><summary>Compare saved text</summary><pre id="saved-text"></pre></details>
+        <div class="actions"><button type="button" class="standard" id="save-copy">Save my draft as a new page</button>
+          <button type="button" class="standard" id="use-saved">Use saved version</button></div>
+      </div>
+      <textarea class="markdown-editor" aria-label="Page Markdown" spellcheck="true" placeholder="Write in Markdown…"></textarea>
+      <article class="markdown-preview" aria-label="Markdown preview" hidden></article>
+    </div>
+    <p id="loading" role="status">Loading pages…</p>
+    <button id="retry" class="standard" type="button" hidden>Try again</button>
+  </section>
+</div>
+<script>
+(() => {
+  const pages = window.chaathans.pages;
+  const $ = selector => document.querySelector(selector);
+  const notebook = $(".notebook"), title = $(".page-title"), body = $(".markdown-editor"), list = $(".page-list");
+  const treeFilter = $(".page-search"), parentSelect = $("#parent-page");
+  let entries = [], selected = null, dirty = false, conflict = false, remote = null;
+  let mode = "write", saveTimer, previewVersion = 0, busy = false, saving = null, refreshing = false;
+  let ready = false, navigation = 0;
+  const folded = new Set();
+
+  function notice(message) {
+    $("#problem").textContent = message;
+    $("#problem").hidden = !message;
+  }
+  function status(text) {
+    $("#save-state").textContent = window.chaathans.preview && text === "Saved" ? "Saved in preview only" : text;
+  }
+  function openList(open) {
+    notebook.dataset.list = open ? "open" : "closed";
+    $(".mobile-pages").setAttribute("aria-expanded", String(open));
+  }
+  function display() {
+    $("#loading").hidden = true;
+    $("#editor").hidden = !selected;
+    $("#editor").setAttribute("aria-busy",String(busy));
+    title.readOnly = busy; body.readOnly = busy;
+    $("#empty").hidden = !!selected;
+    $("#save").disabled = !dirty || conflict || busy;
+    $("#conflict").hidden = !conflict;
+    $("#saved-text").textContent = remote ? remote.title + "\n\n" + remote.markdown : "The saved page was deleted.";
+    parentSelect.disabled = conflict || !selected || busy;
+    $("#use-saved").textContent = remote ? "Use saved version" : "Discard my draft";
+  }
+  function childrenMap() {
+    const children = new Map();
+    for (const entry of entries) {
+      const parent = entry.parent_id || "";
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(entry);
+    }
+    for (const group of children.values()) group.sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    return children;
+  }
+  function drawTree() {
+    const children = childrenMap(), filter = treeFilter.value.trim().toLocaleLowerCase();
+    const tree = document.createElement("ul");
+    function render(row, collection, ancestors) {
+      const item = document.createElement("li"), line = document.createElement("div");
+      line.className = "page-row";
+      const subs = children.get(row.id) || [];
+      if (!filter && subs.length) {
+        const toggle = document.createElement("button");
+        toggle.className = "fold"; toggle.type = "button";
+        toggle.textContent = folded.has(row.id) ? "▸" : "▾";
+        toggle.setAttribute("aria-label", (folded.has(row.id) ? "Expand " : "Collapse ") + row.title);
+        toggle.setAttribute("aria-expanded", String(!folded.has(row.id)));
+        toggle.onclick = () => { if (folded.has(row.id)) folded.delete(row.id); else folded.add(row.id);
+          drawTree(); list.querySelector('[data-fold="' + row.id + '"]')?.focus(); };
+        toggle.dataset.fold = row.id; line.append(toggle);
+      }
+      const button = document.createElement("button");
+      button.className = "page-link"; button.type = "button"; button.textContent = row.title;
+      button.title = [...ancestors,row.title].join(" / ");
+      if (selected?.id === row.id) button.setAttribute("aria-current","page");
+      button.onclick = () => action(async () => { if (!await flush()) return; await loadPage(row.id); openList(false); title.focus(); });
+      line.append(button); item.append(line); collection.append(item);
+      if (!filter && subs.length && !folded.has(row.id)) {
+        const nested = document.createElement("ul");
+        for (const child of subs) render(child,nested,[...ancestors,row.title]);
+        item.append(nested);
+      }
+    }
+    if (filter) {
+      for (const entry of entries.filter(e => e.title.toLocaleLowerCase().includes(filter))) render(entry,tree,[]);
+    } else for (const entry of children.get("") || []) render(entry,tree,[]);
+    list.replaceChildren(tree);
+    if (filter && !tree.childElementCount) list.textContent = "No matching titles.";
+    parentSelect.replaceChildren(new Option("Top level",""));
+    if (selected) {
+      const exclude = new Set([selected.id]), visit = [selected.id];
+      while (visit.length) for (const child of children.get(visit.pop()) || []) {
+        if (!exclude.has(child.id)) { exclude.add(child.id); visit.push(child.id); }
+      }
+      const indexed = new Map(entries.map(row => [row.id,row]));
+      for (const row of entries) if (!exclude.has(row.id)) {
+        const path = [row.title];
+        let parent = indexed.get(row.parent_id);
+        while (parent) { path.unshift(parent.title); parent = indexed.get(parent.parent_id); }
+        parentSelect.add(new Option(path.join(" / "),row.id));
+      }
+      parentSelect.value = selected.parent_id || "";
+    }
+  }
+  function rememberDraft() {
+    const draft = selected && dirty ? {page_id:selected.id,revision:selected.revision,title:title.value,markdown:body.value} : null;
+    pages.setDraft(draft).catch(() => { if (dirty) status("Draft could not be retained. Save before leaving."); });
+  }
+  function assignPage(page) {
+    selected = page; dirty = false; conflict = false; remote = null;
+    pages.setSelection(page?.id || null).catch(() => {});
+    if (page) { title.value = page.title; body.value = page.markdown; status("Saved"); }
+    $("#confirm-delete").hidden = true;
+    display(); drawTree(); if (mode === "preview" && page) renderPreview();
+  }
+  async function loadPage(id) {
+    const request = ++navigation;
+    const {page} = await pages.get(id);
+    if (request === navigation) assignPage(page);
+  }
+  function updateEntry(page) {
+    entries = [page, ...entries.filter(entry => entry.id !== page.id)];
+  }
+  async function showConflict() {
+    conflict = true;
+    try { remote = (await pages.get(selected.id)).page; }
+    catch (e) { if (e.status !== 404) throw e; remote = null; }
+    status("Draft kept"); display();
+  }
+  async function flush() {
+    clearTimeout(saveTimer);
+    if (saving) { await saving; if (conflict) return false; }
+    if (conflict || !selected || !dirty) return !conflict;
+    const original = selected, fields = { title:title.value.trim(), markdown:body.value };
+    if (!fields.title) { notice("Enter a page title before saving."); title.focus(); return false; }
+    saving = (async () => {
+      status("Saving…");
+      try {
+        const {page} = await pages.update(original.id,original.revision,fields);
+        selected = page; updateEntry(page);
+        dirty = title.value.trim() !== fields.title || body.value !== fields.markdown;
+        status(dirty ? "Unsaved" : "Saved"); notice(""); rememberDraft(); drawTree();
+      } catch (e) {
+        if (e.status === 409 || e.status === 404) await showConflict();
+        else { notice(e.message); status("Could not save"); }
+        return false;
+      } finally { saving = null; display(); }
+      return true;
+    })();
+    const wrote = await saving;
+    return wrote && (dirty ? flush() : true);
+  }
+  function changed() {
+    dirty = true; clearTimeout(saveTimer); rememberDraft(); notice(""); status(conflict ? "Draft kept" : "Unsaved");
+    display(); if (!conflict) saveTimer = setTimeout(() => flush().catch(e => notice(e.message)),650);
+  }
+  async function action(fn) {
+    if (busy) return;
+    navigation++;
+    busy = true; notice(""); display();
+    try { await fn(); }
+    catch (e) { notice(e.message); }
+    finally { busy = false; display(); }
+  }
+  async function add(parent) {
+    if (!await flush()) return;
+    const {page} = await pages.create({title:"Untitled",markdown:"",parent_id:parent});
+    updateEntry(page); if (parent) folded.delete(parent);
+    treeFilter.value=""; setMode("write"); assignPage(page); openList(false); title.focus(); title.select();
+  }
+  async function renderPreview() {
+    const current = ++previewVersion;
+    try {
+      const html = await pages.renderMarkdown(body.value);
+      if (mode !== "preview" || previewVersion !== current) return;
+      $(".markdown-preview").innerHTML = html;
+    } catch (e) { if (previewVersion === current) notice(e.message); }
+  }
+  function setMode(value) {
+    mode = value;
+    $("#edit").setAttribute("aria-pressed",String(mode === "write"));
+    $("#preview").setAttribute("aria-pressed",String(mode === "preview"));
+    body.hidden = mode !== "write"; $(".markdown-preview").hidden = mode === "write";
+    if (mode === "preview") renderPreview();
+  }
+  async function refresh() {
+    if (!ready || busy || refreshing || saving || document.hidden) return;
+    refreshing = true;
+    const current = selected?.id, at = navigation;
+    try {
+      const {pages:items} = await pages.list();
+      if (busy || saving || selected?.id !== current || navigation !== at) return;
+      const latest = items.find(item => item.id === current);
+      const known = new Map(entries.map(entry => [entry.id,entry.revision]));
+      const changedList = entries.length !== items.length || items.some(item => known.get(item.id) !== item.revision);
+      if (changedList) { entries = items; drawTree(); }
+      if (selected && (!latest || latest.revision !== selected.revision)) {
+        if (dirty) { if (!conflict || remote?.revision !== latest?.revision) await showConflict(); }
+        else if (latest) {
+          const {page} = await pages.get(current);
+          if (!busy && !saving && !dirty && selected?.id === current && navigation === at) assignPage(page);
+        } else if (!busy && !dirty) {
+          if (entries.length) await loadPage(entries[0].id); else assignPage(null);
+        }
+      } else if (!selected && entries.length) await loadPage(entries[0].id);
+    } catch (e) { notice(e.message); }
+    finally { refreshing = false; }
+  }
+  async function start() {
+    ready = false;
+    $("#retry").hidden = true; $("#loading").hidden = false; $("#empty").hidden = true; notice("");
+    try {
+      const [{pages:items}, draft, previous] = await Promise.all([pages.list(), pages.getDraft(), pages.getSelection().catch(()=>null)]);
+      entries = items; const target = entries.find(item=>item.id === (draft?.page_id || previous)) || entries[0];
+      if (draft && !entries.some(item=>item.id===draft.page_id)) {
+        assignPage({ id:draft.page_id, revision:draft.revision, title:draft.title, markdown:draft.markdown, parent_id:null });
+        dirty=true; await showConflict();
+      } else if (target) {
+        await loadPage(target.id);
+        if (draft && (selected.title !== draft.title || selected.markdown !== draft.markdown)) {
+          title.value=draft.title; body.value=draft.markdown; dirty=true;
+          if (selected.revision !== draft.revision) { selected={...selected,revision:draft.revision}; await showConflict(); }
+          else changed();
+        } else if (draft) await pages.setDraft(null);
+      } else assignPage(null);
+      ready = true;
+    } catch (e) { $("#loading").hidden = true; notice(e.message); $("#retry").hidden = false; }
+  }
+  $(".mobile-pages").onclick=()=>{const open=notebook.dataset.list !== "open";openList(open);if(open) treeFilter.focus();};
+  $("#first-page").onclick=$("#new-page").onclick=()=>action(()=>add(null));
+  $("#subpage").onclick=()=>action(()=>add(selected.id));
+  treeFilter.oninput=drawTree;
+  treeFilter.onkeydown=event=>{
+    const first = list.querySelector(".page-link");
+    if (!first) return;
+    if (event.key === "ArrowDown") { event.preventDefault(); first.focus(); }
+    else if (event.key === "Enter" && treeFilter.value.trim()) { event.preventDefault(); first.click(); }
+  };
+  title.oninput=body.oninput=changed;
+  $("#edit").onclick=()=>{setMode("write");body.focus();}; $("#preview").onclick=()=>setMode("preview");
+  $("#save").onclick=()=>action(flush);
+  $("#delete").onclick=()=>{$("#confirm-delete").hidden=false;$("#cancel-delete").focus();};
+  $("#cancel-delete").onclick=()=>{$("#confirm-delete").hidden=true;$("#delete").focus();};
+  $("#remove-page").onclick=()=>action(async()=>{
+    if (!await flush()) return;
+    await pages.delete(selected.id,selected.revision);
+    entries=entries.filter(item=>item.id!==selected.id);
+    await pages.setDraft(null); if (entries.length) await loadPage(entries[0].id); else assignPage(null);
+  });
+  parentSelect.onchange=()=>{const parent=parentSelect.value||null;action(async()=>{
+    if (!await flush()) return; const {page}=await pages.update(selected.id,selected.revision,{parent_id:parent});
+    updateEntry(page);assignPage(page);
+  });};
+  $("#save-copy").onclick=()=>action(async()=>{
+    const {page}=await pages.create({title:((title.value.trim()||"Untitled").slice(0,180))+" (draft)",markdown:body.value,
+      parent_id:remote?.parent_id || null});
+    updateEntry(page);assignPage(page);await pages.setDraft(null);body.focus();
+  });
+  $("#use-saved").onclick=()=>action(async()=>{
+    if (remote) await loadPage(remote.id); else {selected=null;await startAfterDiscard();}
+    await pages.setDraft(null);notice("");
+  });
+  async function startAfterDiscard() { entries=(await pages.list()).pages;if(entries.length)await loadPage(entries[0].id);else assignPage(null); }
+  $("#retry").onclick=start;
+  document.addEventListener("keydown",event=>{
+    if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==="s"){event.preventDefault();action(flush);}
+    if(event.key==="Escape" && notebook.dataset.list==="open"){openList(false);$(".mobile-pages").focus();}
+  });
+  $(".markdown-preview").addEventListener("click",event=>{
+    const link=event.target.closest("a");
+    if(!link)return;
+    event.preventDefault();
+    if (link.hash && link.getAttribute("href")?.startsWith("#")) document.getElementById(link.hash.slice(1))?.scrollIntoView();
+    else pages.requestLink(link.getAttribute("href")).catch(e=>notice(e.message));
+  });
+  document.addEventListener("visibilitychange",()=>{ if(!document.hidden) refresh(); });
+  window.addEventListener("focus",refresh);
+  const timer = setInterval(refresh,5000);
+  window.addEventListener("pagehide",()=>clearInterval(timer),{once:true});
+  start();
+})();
+</script>

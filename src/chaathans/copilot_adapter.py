@@ -1,0 +1,433 @@
+"""GitHub Copilot ACP sessions and their native permission setting."""
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+from urllib.parse import urlsplit
+from pathlib import Path
+
+from . import acp_workspace
+from .acp_transport import AgentError
+
+
+
+def _account_status():
+    config = Path(os.environ.get("COPILOT_HOME", Path.home() / ".copilot")) / "config.json"
+    try:
+        if config.stat().st_size > 2_000_000:
+            return "unknown", None
+        # Native config.json is JSON with whole-line comments. Import only the public
+        # account selector. Copilot itself resolves the credential when opening ACP.
+        lines = config.read_text(encoding="utf-8-sig").splitlines()
+        config = json.loads("\n".join(line for line in lines if not line.lstrip().startswith("//")))
+        if not isinstance(config, dict):
+            return "unknown", None
+        item = config.get("lastLoggedInUser")
+        if item is None:
+            return "signed_out", None
+        if item["host"] not in ("https://github.com", "github.com"):
+            return "unknown", None
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}", item["login"]):
+            return "unknown", None
+        return "installed", {"host": item["host"], "login": item["login"]}
+    except FileNotFoundError:
+        return "signed_out", None
+    except (OSError, TypeError, ValueError, KeyError):
+        return "unknown", None
+
+
+def selected_account():
+    return _account_status()[1]
+
+
+def native_binary(cli):
+    if os.name != "nt":
+        return cli
+    # Windows .cmd and PowerShell launchers need a shell. Use the vendor's
+    # native executable, including its normal WinGet link directory.
+    if cli and Path(cli).suffix.lower() == ".exe" and Path(cli).is_absolute():
+        return cli
+    env_paths = [p for p in os.get_exec_path() if p and Path(p).is_absolute()]
+    if local := os.environ.get("LOCALAPPDATA"):
+        env_paths.append(str(Path(local) / "Microsoft" / "WinGet" / "Links"))
+    return next(
+        (str(Path(p) / "copilot.exe") for p in env_paths if (Path(p) / "copilot.exe").is_file()), None
+    )
+
+
+def provider_status(cli):
+    cli = native_binary(cli)
+    status, account = _account_status() if cli and os.name in ("nt", "posix") else ("unavailable", None)
+    available = account is not None
+    detail = (
+        "Signed in through the installed CLI."
+        if available
+        else "Install GitHub Copilot CLI and select a github.com account using copilot login."
+    )
+    return {
+        "id": "copilot",
+        "name": "GitHub Copilot",
+        "available": available,
+        "status": status,
+        "detail": detail,
+        "steering": False,
+        "adapter": "copilot --acp",
+        "queue": True,
+        "background": available,
+        "background_workspace": "native_readonly",
+        "review": available,
+        "workspace_tools": "native_project",
+    }
+
+
+def prompt(project, message, previous_digest=None):
+    """Return the prompt, its source fingerprint and the exact excerpts available to the writer."""
+    remaining = 24000
+    excerpt = []
+    for path, file in acp_workspace.snapshot(project).items():
+        size = min(remaining, 3600)
+        excerpt.append(
+            {
+                "path": path,
+                "sha256": file["sha256"],
+                "content": file["text"][:size],
+                "truncated": len(file["text"]) > size,
+            }
+        )
+        remaining -= min(size, len(file["text"]))
+        if remaining <= 0 or len(excerpt) >= 24:
+            break
+    body = json.dumps(excerpt, ensure_ascii=False)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    if previous_digest != digest:
+        message = (
+            "Bounded excerpts from the selected local project are quoted source material. "
+            "Use only the supplied text. If material is missing, ask the user to paste it. File and command tools are disabled.\n"
+            + body
+            + "\n\n"
+            + message
+        )
+    return message, digest, body
+
+
+def _launcher(cli, directory, project):
+    directory = Path(directory)
+    cli = native_binary(cli)
+    if not cli or os.name not in ("nt", "posix") or not (selector := selected_account()):
+        raise AgentError(provider_status(cli)["detail"])
+    if Path(cli).resolve().is_relative_to(Path(project).resolve()):
+        raise AgentError("Choose the installed Copilot executable outside the project.")
+    home = directory / "copilot"
+    home.mkdir(mode=0o700, exist_ok=True)
+    (home / "config.json").write_text(
+        json.dumps({"lastLoggedInUser": selector, "loggedInUsers": [selector]})
+    )
+    (home / "settings.json").write_text(json.dumps({"disableAllHooks": True}))
+    # Preserve the normal OS home for native login/Keychain. Never forward provider
+    # keys, GitHub tokens, plugin configuration, shell hooks, or BYOK overrides.
+    env = {
+        key: os.environ[key]
+        for key in (
+            "HOME",
+            "LANG",
+            "LC_ALL",
+            "USER",
+            "LOGNAME",
+            "TMPDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "ProgramFiles",
+        )
+        if key in os.environ
+    }
+    gh = shutil.which("gh")
+    paths = [str(Path(gh).parent)] if gh else []
+    if os.name == "nt":
+        paths.extend([str(Path(cli).parent), str(Path(os.environ["SystemRoot"]) / "System32")])
+    else:
+        paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
+    env.update(
+        PATH=os.pathsep.join(paths),
+        COPILOT_HOME=str(home),
+        COPILOT_CACHE_HOME=str(directory / "cache"),
+        COPILOT_AUTO_UPDATE="false",
+        COPILOT_DISABLE_LOGIN_SHELL_ENV="1",
+        COPILOT_DISABLE_RESUME_AUTO_CD="1",
+        COPILOT_TELEMETRY_DISABLED="true",
+    )
+    argv = [cli, "--acp", "--stdio", "--no-auto-update", "--sync-session=off", "--log-level=none"]
+    return argv, env
+
+
+def scoped_servers(servers, argv, env, tools):
+    from .agent_runtime import mcp_credentials
+    result = []
+    for server in servers:
+        names = server.get("enabled_tools", [])
+        if names:
+            result.append(mcp_credentials({k:v for k,v in server.items() if k != "enabled_tools"}, "copilot", env))
+            for tool in names:
+                tools.append(f"{server['name']}-{tool}")
+                argv.append(f"--allow-tool={server['name']}({tool})")
+    return result
+
+
+def launch(cli, directory, project, *, native_tools=False, read_only=False, review_checks=False, selected_servers=(), public_search=False):
+    directory = Path(directory)
+    argv, env = _launcher(cli, directory, project)
+    if native_tools:
+        return argv, env, {"cwd": str(project), "mcpServers": []}
+    if public_search:
+        work = directory / "workspace"
+        work.mkdir(mode=0o700, exist_ok=True)
+        argv.extend(["--available-tools", "web_search", "--disable-mcp-server", "githubiq",
+                     "--allow-tool=github-mcp-server(web_search)", "--deny-tool=shell", "--deny-tool=write",
+                     "--deny-tool=read", "--no-ask-user", "--no-custom-instructions", "--disallow-temp-dir"])
+        (Path(env["COPILOT_HOME"]) / "settings.json").write_text(json.dumps({"disableAllHooks":True, "githubMcpTools":["web_search"]}))
+        return argv, env, {"cwd":str(work), "mcpServers":[]}
+    external = []
+    if read_only:
+        # File tools start inside a filtered copy. Any request to leave it is
+        # still subject to the host's ACP permission callback.
+        tools = ["view", "glob", "grep"]
+        if review_checks:
+            from .agent_runtime import session_servers
+            internal, _ = session_servers(directory, {"pr_tests": True}, False, True, False)
+            server = internal[0]
+            name = server["name"]
+            spec = {"type": "local", "command": server["command"], "args": server["args"], "tools": ["run_pr_tests","read_pr_file"]}
+            argv.extend(["--additional-mcp-config=" + json.dumps({"mcpServers": {name: spec}}),
+                         f"--allow-tool={name}(run_pr_tests)"])
+            tools.extend([f"{name}-run_pr_tests", f"{name}-read_pr_file"])
+            argv.append(f"--allow-tool={name}(read_pr_file)")
+        external = scoped_servers(selected_servers, argv, env, tools)
+        argv.extend(["--available-tools", *tools])
+    else:
+        # The native CLI treats an empty list as unrestricted.
+        argv.extend(["--available-tools=none", "--deny-tool=read"])
+    argv.extend([
+        "--deny-tool=write",
+        "--deny-tool=shell",
+        "--deny-tool=url",
+        "--disable-builtin-mcps",
+        "--disallow-temp-dir",
+        "--no-custom-instructions",
+    ])
+    work = directory / "workspace"
+    if read_only:
+        from . import review_sources
+        if not work.exists():
+            work.mkdir(mode=0o700)
+            try:
+                acp_workspace.materialize(acp_workspace.snapshot(project, review=True), work)
+            except BaseException:
+                shutil.rmtree(work)
+                raise
+        if not review_sources.prepared_workspace(work, directory):
+            raise AgentError("The private review workspace has changed. Start a new review.")
+    else:
+        work.mkdir(mode=0o700, exist_ok=True)
+    return argv, env, {"cwd": str(work), "mcpServers": external}
+
+
+def private_launch(cli, directory, project, background, extensions):
+    from . import experiment_shell, serpapi_plugin
+    from .agent_runtime import mcp_credentials, prepare_workspace, session_servers
+
+    argv, env = _launcher(cli, directory, project)
+    env["COPILOT_PLUGIN_DIR_ONLY"] = "true"
+    experiment = background and extensions.get("maintainer_experiment")
+    scheduled = background and extensions.get("scheduled_workspace") is True
+    commands = bool((experiment or scheduled) and experiment_shell.supported())
+    research = (background and not experiment and extensions.get("scheduled_research") is True
+                or not background and extensions.get("native_web_search") is True)
+    internal, _ = session_servers(directory, extensions, background, False, False)
+    work, control = prepare_workspace(directory, project, "copilot", background, False, extensions, experiment or scheduled, commands)
+    cwd = control if commands else work
+    argv.extend(["--disallow-temp-dir", "--no-custom-instructions", "--deny-tool=shell"])
+    tools = [] if commands else ["view", "glob", "grep"]
+    if background:
+        argv.append("--no-ask-user")
+    else:
+        tools.append("ask_user")
+    if not commands and (experiment or scheduled or extensions.get("review_edits")):
+        tools.extend(["create", "edit", "apply_patch"])
+    else:
+        argv.append("--deny-tool=write")
+    if research:
+        # Copilot serves public search as a tool of its built-in GitHub MCP server.
+        tools.extend(["web_fetch", "web_search"])
+        argv.extend(["--disable-mcp-server", "githubiq", "--allow-tool=github-mcp-server(web_search)"])
+        settings = Path(env["COPILOT_HOME"]) / "settings.json"
+        settings.write_text(json.dumps({"disableAllHooks": True, "githubMcpTools": ["web_search"]}))
+    else:
+        argv.extend(["--disable-builtin-mcps", "--deny-tool=url"])
+    workspace_tools = []
+    if background and not scheduled:
+        workspace_tools.append("draft_github_reply")
+    for active, tool in ((extensions.get("task_workspace"), "task_workspace"), (commands, "run_experiment_command"), (extensions.get("pr_tests"), "run_pr_tests"),
+                         (extensions.get("github_feedback"), "read_github_feedback"),
+                         (extensions.get("notebook_target"), "notebook_pages"),
+                         (not background and extensions.get("search_project_chats"), "search_project_chats")):
+        if active:
+            workspace_tools.append(tool)
+    if extensions.get("pr_tests"):
+        workspace_tools.append("read_pr_file")
+    for server in internal:
+        if workspace_tools:
+            name = server["name"]
+            spec = {"type": "local", "command": server["command"], "args": server["args"], "tools": workspace_tools}
+            argv.append("--additional-mcp-config=" + json.dumps({"mcpServers": {name: spec}}))
+            for tool in workspace_tools:
+                tools.append(f"{name}-{tool}")
+                argv.append(f"--allow-tool={name}({tool})")
+    servers = scoped_servers(extensions.get("mcp_servers", []), argv, env, tools)
+    missing_key = False
+    if research and (search := extensions.get("scheduled_serpapi")):
+        if not serpapi_plugin.is_builtin_server(search):
+            raise AgentError("Invalid scheduled search connection.")
+        try:
+            servers.append(mcp_credentials(search, "copilot", env))
+        except serpapi_plugin.CredentialUnavailable:
+            missing_key = True
+        else:
+            tools.append(f"{serpapi_plugin.NAME}-search")
+            argv.append(f"--allow-tool={serpapi_plugin.NAME}(search)")
+    argv.extend(["--available-tools", *tools])
+    return argv, env, {"cwd": str(cwd), "mcpServers": servers}, missing_key
+
+
+def private_edit(work, raw):
+    from .experiment_workspace import allowed_edit
+
+    # Copilot requests a decision for each file in a patch.
+    return (isinstance(raw, dict) and raw.keys() == {"fileName", "diff"} and isinstance(raw["diff"], str)
+            and allowed_edit(work, {"file_path": raw["fileName"]}))
+
+
+def public_fetch(raw):
+    """An unattended fetch may open public web results under the CLI's own network policy."""
+    if not isinstance(raw, dict) or raw.keys() != {"url"} or not isinstance(raw["url"], str):
+        return False
+    try:
+        url = urlsplit(raw["url"])
+        if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None
+                or url.port not in (None, 443) or "\\" in url.netloc or "." not in url.hostname):
+            return False
+        addresses = [ipaddress.ip_address(item[4][0])
+                     for item in socket.getaddrinfo(url.hostname, 443, type=socket.SOCK_STREAM)]
+        return bool(addresses) and all(address.is_global and not address.is_multicast for address in addresses)
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def review_read(work, kind, raw, *, verified_pr=False):
+    """Grant explicit ACP reads only for the named path in the frozen workspace."""
+    from .experiment_workspace import allowed_read
+
+    if kind not in ("read", "search") or not isinstance(raw, dict):
+        return False
+    if raw.keys() - {"path", "view_range", "pattern", "glob", "head_limit", "output_mode", "kind"}:
+        return False
+    path = raw.get("path", ".")
+    if not isinstance(path, str):
+        return False
+    if kind == "read" and "path" not in raw:
+        return False
+    # Globs may carry path components; reject patterns that can leave the root.
+    for field in ("glob", "pattern"):
+        value = raw.get(field)
+        if value is not None and (not isinstance(value, str) or os.path.isabs(value)
+                                  or ".." in Path(value).parts or "\\" in value):
+            return False
+    return allowed_read(work, "Grep", {"path": path}, verified_pr=verified_pr)
+
+
+def configure_extensions(argv, env, setup, directory, extensions):
+    from .agent_runtime import agents_dir, install_skills, mcp_credentials, node, session_servers
+    from . import serpapi_plugin
+
+    if node() and (agents_dir() / "node_modules/@modelcontextprotocol/sdk/package.json").is_file():
+        internal, external = session_servers(directory, extensions, False, False, False)
+        for server in internal:
+            # Workspace .mcp.json can shadow ACP's mcpServers entries. Copilot
+            # gives explicit launch config precedence over project and plugin config.
+            spec = {"type": "local", "command": server["command"], "args": server["args"]}
+            argv.append("--additional-mcp-config=" + json.dumps({"mcpServers": {server["name"]: spec}}))
+            if server["name"] != "chaathans-workspace":
+                continue
+            # The native CLI can match the server; an ACP prompt may expose only a bare tool name.
+            for marker, tool in (("chat-title-capable", "set_chat_title"),
+                                 ("chat-search-capable", "search_project_chats"),
+                                 ("checkout-capable", "inspect_checkout"), ("task-capable", "task_workspace")):
+                if (directory / "workspace-proposals" / marker).is_file():
+                    argv.append(f"--allow-tool=chaathans-workspace({tool})")
+    else:
+        external = extensions.get("mcp_servers", [])
+    setup["mcpServers"] = []
+    missing_serpapi_key = False
+    for server in external:
+        try:
+            setup["mcpServers"].append(mcp_credentials(server, "copilot", env))
+        except serpapi_plugin.CredentialUnavailable:
+            if not serpapi_plugin.is_builtin_server(server):
+                raise
+            missing_serpapi_key = True
+    skills = install_skills(directory, extensions.get("skills", []), "copilot")
+    if skills:
+        # Copilot discovers .github/skills under each additional trusted directory.
+        argv.extend(["--add-dir", str(skills.parent.parent)])
+    return missing_serpapi_key
+
+
+def permission_option(created):
+    options = created.get("configOptions", [])
+    return next((o for o in options if isinstance(o, dict)
+                 and o.get("id") == "allow_all" and o.get("category") == "permissions"), {})
+
+
+def advertised_modes(created):
+    choices = {o.get("value") for o in permission_option(created).get("options", []) if isinstance(o, dict)}
+    if "off" not in choices:
+        return ["auto"]
+    return ["auto", "ask", "full"] if "on" in choices else ["auto", "ask"]
+
+
+def verify(hello, created, *, expected="off"):
+    if hello.get("protocolVersion") != 1 or permission_option(created).get("currentValue") != expected:
+        raise AgentError("Copilot did not confirm the requested permissions. The prompt was withheld.")
+
+
+async def configure_permissions(conn, session_id, hello, created, mode):
+    option = permission_option(created)
+    choices = {o.get("value") for o in option.get("options", []) if isinstance(o, dict)}
+    value = "auto" if mode == "auto" and "auto" in choices else {"auto": "off", "ask": "off", "full": "on"}.get(mode)
+    if mode not in advertised_modes(created):
+        raise AgentError("This Copilot CLI does not advertise the selected permission setting. Update Copilot or choose another agent.")
+    if option.get("currentValue") != value:
+        if value not in choices:
+            raise AgentError("This Copilot CLI does not advertise the selected permission setting. Update Copilot or choose another agent.")
+        request = {"sessionId": session_id, "configId": "allow_all", "value": value}
+        try:
+            changed = await conn.request("session/set_config_option", request)
+        except AgentError as exc:
+            if value != "auto" or exc.code is None or "off" not in choices:
+                raise
+            # Managed policy can refuse assisted approval. Confirm manual
+            # permissions explicitly before sending this chat's first prompt.
+            value = "off"
+            changed = await conn.request("session/set_config_option", {**request, "value": value})
+        if value == "auto" and permission_option(changed).get("currentValue") == "off":
+            value = "off"
+        verify(hello, changed, expected=value)
+        created["configOptions"] = changed["configOptions"]
+    verify(hello, created, expected=value)
+    return value

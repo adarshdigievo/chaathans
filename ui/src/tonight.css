@@ -1,0 +1,30 @@
+.availability-button { display:inline-flex; gap:5px; align-items:center; white-space:nowrap; font-size:var(--text-small); }
+.workbar .availability-button { flex:none; color:var(--muted); }
+.availability-button .availability-caret { width:12px; height:12px; }
+.availability-status,.availability-links,.tonight-inline,.tonight-history header,.tonight-history article > div {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+}
+.availability-status { justify-content:flex-end; }
+.availability-current { display:flex; align-items:center; gap:8px; margin:0; }
+.availability-current svg { flex:none; color:var(--muted); }
+.availability-links { margin-top:16px; padding-top:12px; border-top:1px solid var(--border); justify-content:space-between; }
+.tonight-times { display:grid; grid-template-columns:minmax(100px,2fr) minmax(0,3fr); gap:12px; }
+.tonight-times .field { margin-block:0; }
+.tonight-check { display:flex; align-items:center; gap:8px; padding-block:5px; }
+.tonight-preview { display:grid; gap:12px; }
+.tonight-preview > div { display:flex; align-items:flex-start; gap:8px; }
+.tonight-preview svg { color:var(--muted); flex-shrink:0; }
+.tonight-preview p { margin:0; }
+.tonight-task,.tonight-preview p,.tonight-result,.tonight-preview > div > span { white-space:pre-wrap; overflow-wrap:anywhere; }
+.tonight-history { margin-block:24px; }
+.tonight-history header { justify-content:space-between; }
+.tonight-history header h2 { margin:0; }
+.tonight-history article { border-top:1px solid var(--border); padding-block:12px; }
+.tonight-history article:first-of-type { margin-top:8px; }
+.tonight-history article small { display:block; margin-block:5px; color:var(--muted); }
+.tonight-history article strong { overflow-wrap:anywhere; }
+.tonight-result { display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
+.tonight-history-actions button { padding-inline:4px; font-size:var(--text-small); }
+@media (max-width:490px) {
+  .tonight-times { grid-template-columns:minmax(0,1fr); gap:8px; }
+}

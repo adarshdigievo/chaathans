@@ -1,0 +1,136 @@
+import asyncio
+import json
+
+import pytest
+from test_core_api import Runtime, client, eventually, post
+
+from chaathans import artifacts
+from chaathans.agent_runtime import Session
+
+
+@pytest.mark.parametrize(("chunks", "expected"), [
+    ([("first", "Checking."), ("second", "I"), ("second", " found it.")], ["Checking.", "I found it."]),
+    ([("first", "Checking.\n"), ("second", "\nFound it.")], ["Checking.\n", "\nFound it."]),
+    ([("one", "A"), ("two", "Reply"), ("one", "B")], ["AB", "Reply"]),
+    ([("same", "Don't split "), ("same", "a sentence.")], ["Don't split a sentence."]),
+    ([(None, "Hello"), (None, " there.")], ["Hello there."]),
+    ([(None, "No ID. "), ("one", "Same reply."), (None, " More.")], ["No ID. Same reply. More."]),
+    ([(None, "Checking."), ("tool", None), (None, "Found it.")], ["Checking.", "Found it."]),
+    ([(None, "Checking."), ("tool", None), ("answer", "Found it.")], ["Checking.", "Found it."]),
+    ([("one", "Checking."), ("tool", None), (None, "Found "), ("two", "it."), ("one", " Done.")],
+     ["Checking. Done.", "Found it."]),
+    ([("same", "Checking."), ("tool", None), ("same", "Found "), ("tool-update", None), ("same", "it.")],
+     ["Checking.", "Found it."]),
+    ([(None, "Checking."), ("reasoning", None), (None, "Found it.")], ["Checking.", "Found it."]),
+])
+def test_native_message_boundaries_in_chat_summary_and_review(tmp_path, chunks, expected):
+    class ChunkRuntime(Runtime):
+        async def run_agent(self, *, emit, **kwargs):
+            session = Session("codex", tmp_path, tmp_path, False, False, {})
+            session.id = "fixture"
+            session.emit = emit
+            for message_id, text in chunks:
+                if text is None:
+                    if message_id == "reasoning":
+                        activity = {"sessionUpdate":"agent_thought_chunk", "content":{"type":"text", "text":"Thinking"}}
+                    else:
+                        activity = {"sessionUpdate":"tool_call" if message_id == "tool" else "tool_call_update",
+                                    "toolCallId": "tool", "title": "Read file", "kind": "read"}
+                    await session.notify("session/update", {"sessionId": session.id, "update": activity})
+                    continue
+                update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+                if message_id is not None:
+                    update["messageId"] = message_id
+                await session.notify("session/update", {"sessionId": session.id, "update": update})
+            return {"text": "".join(session.text), "session_id": session.id, "stop_reason": "end_turn"}
+
+    with client(tmp_path, ChunkRuntime()) as http:
+        chat = post(http, "/chats")
+        run = post(http, f"/chats/{chat['id']}/messages", {"content": "Verify this change"})["run"]
+        done = eventually(lambda: (row if (row := http.get("/api/runs/" + run["id"]).json())["status"] == "completed" else None))
+        messages = http.get("/api/chats/" + chat["id"]).json()["messages"]
+        replies = [m for m in messages if m["role"] == "assistant"]
+        assert [m["content"] for m in replies] == expected
+        assert done["final_message_id"] == replies[-1]["id"]
+        starts = [m["first_event_seq"] for m in replies]
+        deltas = {e["seq"]: e["text"] for e in done["events"] if e["type"] == "delta"}
+        assert starts == sorted(set(starts))
+        assert all(message["content"].startswith(deltas[start]) for message, start in zip(replies, starts))
+        if any(text is None for _, text in chunks):
+            activity = next(e["seq"] for e in done["events"] if e["type"] in ("tool", "reasoning"))
+            assert starts[0] < activity < starts[-1]
+        assert done["summary"] == expected[-1]
+        assert json.loads(artifacts.read(tmp_path, done["review_digest"]))["answer"] == expected[-1]
+        assert [row["id"] for row in http.get("/api/responses/recent").json()] == [messages[-1]["id"]]
+
+
+def test_codex_setup_warning_is_an_inspector_notice_before_the_review(tmp_path):
+    session = Session("codex", tmp_path, tmp_path, True, True, {})
+    session.id = "fixture"
+    events = []
+
+    async def record(event):
+        events.append(event)
+
+    async def stream():
+        session.emit = record
+        for text in ["Warning: Code Mode is unavailable because code-mode host is disabled.\n\n",
+                     "I verified both figures."]:
+            await session.notify("session/update", {"sessionId":session.id, "update":{
+                "sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":text},
+            }})
+
+    asyncio.run(stream())
+    assert [event["type"] for event in events] == ["notice","delta"]
+    assert "".join(session.text) == "I verified both figures."
+
+
+@pytest.mark.parametrize("final", ["All checks passed.", "", "Checking."])
+def test_terminal_only_final_answer_preserves_the_intermediate_reply(tmp_path, final):
+    class TerminalResult(Runtime):
+        async def run_agent(self, *, emit, **kwargs):
+            await emit({"type": "delta", "text": "Checking."})
+            await emit({"type": "tool", "id": "check", "title": "Verify"})
+            return {"text": final, "session_id": "s", "stop_reason": "end_turn"}
+
+    with client(tmp_path, TerminalResult()) as http:
+        chat = post(http, "/chats")
+        run = post(http, f"/chats/{chat['id']}/messages", {"content":"Check"})["run"]
+        done = eventually(lambda: (r if (r := http.get("/api/runs/" + run["id"]).json())["status"] == "completed" else None))
+        replies = [m for m in http.get(f"/api/chats/{chat['id']}").json()["messages"] if m["role"] == "assistant"]
+        if final == "All checks passed.":
+            assert [m["content"] for m in replies] == ["Checking.", final]
+            assert not done.get("ended_with_activity")
+        else:
+            assert [m["content"] for m in replies] == ["Checking."]
+            assert done["ended_with_activity"] is True
+        assert replies[-1]["id"] == done["final_message_id"]
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named):
+    with client(tmp_path, Runtime()) as http:
+        store = http.app.state.host.store
+        chat = post(http, "/chats")
+        run = store.add("run", chat_id=chat["id"], status="completed", finished_at="2026-01-01T12:00:00Z")
+        def reply(text):
+            return store.add("message", role="assistant", chat_id=chat["id"], run_id=run["id"], content=text)["id"]
+        def delta(identifier, text):
+            return store.event(run["id"], {"type": "delta", "text": text, **({"message_id": identifier} if named else {})})
+        first = delta("a", "Go 🧪")
+        store.event(run["id"], {"type": "tool", "id":"1", "status":"pending"})
+        second = delta("b", "\n\nDone.")
+        store.event(run["id"], {"type": "tool", "id":"1", "status":"completed"})
+        delta("a" if named else "b", "!")
+        if named:
+            a, b = reply("Go 🧪!"), reply("\n\nDone.")
+            expected = {a: [{"seq":first, "offset":0}], b: [{"seq":second, "offset":0}]}
+        else:
+            a = reply("Go 🧪\n\nDone.!")
+            expected = {a: [{"seq":first, "offset":0}, {"seq":second, "offset":5}]}
+        url = "/api/runs/" + run["id"] + "/events"
+        assert http.get(url, params={"view":"activity"}).json()["message_parts"] == expected
+        assert "message_parts" not in http.get(url, params={"view":"tools"}).json()
+        assert "message_parts" not in http.get(url, params={"view":"activity", "after":first}).json()
+        store.update("message", a, content="Owner-corrected stored answer")
+        assert "message_parts" not in http.get(url, params={"view":"activity"}).json()

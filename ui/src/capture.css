@@ -1,0 +1,30 @@
+.capture-chooser, .website-browser { display: grid; gap: .7rem; align-content: start; min-width: 0; }
+.capture-chooser > button, .website-browser > button { justify-self: start; }
+.capture-chooser h3, .capture-checkbox, .website-controls, .website-nav, .website-profile { display:flex; align-items:center; gap:.45rem; }
+.capture-chooser h3 { margin:0; font-size:var(--text-ui); }
+.capture-chooser h3 svg { width:1rem; height:1rem; }
+.capture-chooser p, .website-browser p { margin:0; }
+.capture-checkbox { align-items:baseline; font-size:var(--text-small); }
+.capture-checkbox input { flex:none; width:auto; }
+.capture-sharing {margin-top:4px;padding-top:10px;border-top:1px solid var(--border);font-size:var(--text-small)}
+.capture-sharing > summary {cursor:pointer;color:var(--muted);margin-bottom:8px}
+.capture-thumb { display:block; width:100%; max-height:40dvh; object-fit:contain; border:1px solid var(--border); }
+.website-controls { justify-content:space-between; flex-wrap:wrap; }
+.website-profile { font-size:var(--text-small); }
+.website-profile select { width:auto; max-width:100%; }
+.website-surface { height:clamp(200px,48dvh,700px); background:var(--surface); border:1px solid var(--border); }
+.dialog:has(.appshot-dialog) {width:min(680px, calc(100vw - 24px));}
+.appshot-dialog {min-width:0;}
+.appshot-dialog .evidence-canvas {justify-self:center; max-width:100%;}
+.appshot-dialog .evidence-canvas img {width:auto; max-width:100%; max-height:46dvh;}
+.appshot-quick .evidence-canvas img {max-height:55dvh;}
+.appshot-quick .evidence-hit:disabled {pointer-events:none;opacity:1;background:transparent;}
+.appshot-footer, .appshot-edit-tools {display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.appshot-footer {justify-content:flex-end;margin-top:4px;}
+.appshot-edit-tools {margin-right:auto;}
+.appshot-edit-tools button {display:inline-flex;align-items:center;gap:6px;color:var(--muted);}
+.appshot-edit-tools button[aria-pressed="true"], .appshot-edit-tools button[aria-expanded="true"] {color:var(--text);background:var(--surface);}
+.appshot-edit-tools svg {width:15px;height:15px;}
+@media (max-width:420px) {
+  .appshot-edit-tools {flex-basis:100%;}
+}

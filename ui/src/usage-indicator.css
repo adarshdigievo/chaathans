@@ -1,0 +1,25 @@
+.quota-indicator {position:relative;min-width:0;font-size:var(--text-ui);color:var(--text)}
+.quota-trigger {width:100%;display:flex;align-items:center;gap:8px;min-height:var(--row-height);padding:0 10px;border:0;background:transparent;border-radius:var(--control-radius);text-align:left}
+.quota-trigger>svg {width:15px;height:15px;flex:none;color:var(--muted)}
+.quota-trigger[aria-expanded=true] {background:var(--hover)}
+.quota-summary {margin-left:auto;color:var(--muted);font-size:var(--text-small);white-space:nowrap;font-variant-numeric:tabular-nums}
+.quota-popover {position:absolute;bottom:calc(100% + 4px);left:0;z-index:15;width:min(304px,calc(100vw - 26px));max-height:min(420px,64dvh);overflow:auto;overscroll-behavior:contain;padding:12px 14px;color:var(--text);background:var(--surface);border:1px solid var(--panel-edge);border-radius:8px;box-shadow:0 5px 20px #0002}
+.quota-popover h2 {font-size:var(--text-body);font-weight:650;margin:0 0 2px}
+.quota-group {padding:9px 0}
+.quota-group+.quota-group {border-top:1px solid var(--border)}
+.quota-group:last-child {padding-bottom:1px}
+.quota-group-head,.quota-window {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.quota-group h3 {font-size:var(--text-ui);line-height:1.4;font-weight:600;margin:0}
+.quota-group small,.quota-group p {color:var(--muted);font-size:calc(var(--text-ui) - 2px);line-height:1.35}
+.quota-group-head small {text-align:right}
+.quota-group p {margin:4px 0 0}
+.quota-group ul {display:grid;gap:6px;list-style:none;padding:0;margin:6px 0 0}
+.quota-window {font-size:var(--text-small);line-height:1.4}
+.quota-window span {overflow-wrap:anywhere}
+.quota-window strong {font-size:var(--text-small);font-weight:550;font-variant-numeric:tabular-nums;white-space:nowrap}
+.quota-indicator.in-composer .quota-trigger {min-height:28px;padding:2px 4px;gap:5px;font-size:var(--text-small)}
+.quota-indicator.in-composer .quota-trigger>svg {width:14px;height:14px}
+@media(max-width:719px){
+  .side-footer .quota-popover {max-width:100%}
+  .quota-trigger,.quota-indicator.in-composer .quota-trigger {min-height:44px}
+}

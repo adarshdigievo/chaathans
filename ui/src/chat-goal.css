@@ -1,0 +1,32 @@
+.chat-goal {
+  flex: none;
+  min-width: 0;
+  max-height: 44%;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-small);
+}
+.chat-goal > summary, .goal-details {
+  max-width: 860px;
+  margin-inline: auto;
+  padding: 8px clamp(12px, 3vw, 24px);
+}
+.chat-goal > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.chat-goal > summary::-webkit-details-marker { display: none; }
+.chat-goal .goal-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-goal[open] > summary .disclosure-mark { transform: rotate(90deg); }
+.goal-state, .chat-goal > summary svg { color: var(--muted); flex: none; }
+.goal-details { padding-top: 0; overflow-wrap: anywhere; }
+.goal-details p { margin: 4px 0 8px; }
+.goal-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.goal-actions:empty { display: none; }
+.goal-actions button, .goal-actions a { display: inline-flex; gap: 6px; align-items: center; }
+.goal-actions a { color: var(--muted); padding: 4px;}
+.goal-actions a:hover, .goal-actions a:focus-visible { color: var(--text); }
+.goal-objective { white-space: pre-wrap; }
+.goal-actions svg { width: 14px; height: 14px; }
+.goal-form { display: grid; gap: 12px; }
+.goal-form textarea { min-height: 62px; }
+.goal-form p { margin: 0; }
+.goal-limits summary { cursor: pointer; }
+.goal-limits .field { margin-top: 10px; }

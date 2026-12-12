@@ -1,0 +1,24 @@
+.dialog:has(.agent-registry) {
+  width:min(640px,calc(100vw - 24px));
+  height:min(72dvh,600px);
+}
+.dialog[open]:has(.agent-registry) {display:flex; flex-direction:column;}
+.agent-registry {display:flex; flex-direction:column; flex:1; gap:12px; min-width:0; min-height:0;}
+.agent-registry > p, .registry-entry p {margin:0;}
+.registry-toolbar, .registry-name, .agent-discovery-actions {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+}
+.registry-toolbar .list-search {min-width:0; flex:1;}
+.registry-toolbar .list-search:focus-within {outline:2px solid var(--accent); outline-offset:1px;}
+.registry-name svg {width:14px; height:14px; color:var(--muted);}
+.registry-results {list-style:none; margin:0; padding:0; flex:1; min-height:3rem; overflow:auto; overscroll-behavior:contain;}
+.registry-results li {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:12px; padding:12px 2px;}
+.registry-results li + li {border-top:1px solid var(--border);}
+.registry-entry {min-width:0; overflow-wrap:anywhere;}
+.registry-name a {display:inline-flex; padding:3px;}
+.registry-entry p {margin-top:4px; font-size:var(--text-small);}
+.registry-source, .registry-status {color:var(--muted); font-size:var(--text-small);}
+.registry-source {display:block; margin-top:4px; overflow-wrap:anywhere;}
+.registry-status {align-self:start; padding:4px 0;}
+.registry-auth {flex-basis:100%; display:grid; gap:6px;}
+.registry-auth p {white-space:pre-line;}

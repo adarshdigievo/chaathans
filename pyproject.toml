@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chaathans"
+version = "0.1.0"
+description = "A local workspace for coding agents, project chats, and proactive watches"
+authors = [{ name = "Chaathans contributors" }]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["coding agents", "ACP", "developer tools", "automation"]
+classifiers = [
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development",
+]
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.34,<1",
+    "jsonschema>=4.23,<5",
+    "croniter>=6,<8",
+    "tzdata>=2025.1",
+    "pyyaml>=6.0.2,<7",
+    "ptyprocess>=0.7,<1 ; sys_platform != 'win32'",
+    "pywinpty>=3,<4 ; sys_platform == 'win32'",
+    "keyring>=25,<27 ; sys_platform == 'darwin' or sys_platform == 'win32'",
+    "icalendar>=6,<8",
+    "tinycss2>=1.4,<2",
+]
+
+[project.urls]
+Homepage = "https://github.com/adarshdigievo/chaathans"
+Repository = "https://github.com/adarshdigievo/chaathans"
+Issues = "https://github.com/adarshdigievo/chaathans/issues"
+Releases = "https://github.com/adarshdigievo/chaathans/releases"
+
+[project.scripts]
+chaathans = "chaathans.cli:main"
+
+[dependency-groups]
+dev = ["httpx>=0.28,<1", "pytest>=8.3,<10"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/chaathans"]
+artifacts = ["src/chaathans/web/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/chaathans", "/agents/package.json", "/agents/package-lock.json", "/uv.lock", "/tests", "/benchmarks/**/*.py", "/LICENSE", "/hatch_build.py", "/README.md", "/TESTING.md", "/examples/maintainer-lab", "/examples/field-notes", "/architecture-review.html"]
+# These tests exercise the design-review server and the Electron desktop launcher in the full checkout.
+exclude = ["/tests/test_review_playground.py", "/tests/test_portable_menu.py"]
+artifacts = ["src/chaathans/web/**"]
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel.force-include]
+"agents/package.json" = "chaathans/adapter-manifest/package.json"
+"agents/package-lock.json" = "chaathans/adapter-manifest/package-lock.json"

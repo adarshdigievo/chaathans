@@ -1,0 +1,25 @@
+.peer-assignments {
+  min-width: 0;
+  border-inline-start: 2px solid var(--border);
+  padding-inline-start: 12px;
+  margin: 4px 0 12px;
+}
+.peer-assignments h4, .peer-assignments summary {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: var(--text-small);
+}
+.peer-assignments h4 { color: var(--muted); margin: 0 0 3px; font-weight: 500; }
+.peer-assignments summary { min-height: 28px; cursor: pointer; list-style: none; }
+.peer-assignments summary::-webkit-details-marker { display: none; }
+.peer-assignments details[open] > summary .disclosure-mark { transform: rotate(90deg); }
+.peer-assignments .agent-mark { width: 14px; height: 14px; flex: none; }
+.peer-model, .peer-connector { min-width: 0; overflow-wrap: anywhere; }
+.peer-model { font-weight: 550; }
+.peer-connector, .peer-status { color: var(--muted); }
+.peer-status { margin-inline-start: auto; }
+.peer-status[data-state="failed"], .peer-status[data-state="blocked"] { color: var(--danger); }
+.peer-assignment-body { margin: 2px 0 10px 20px; overflow-wrap: anywhere; }
+.peer-assignment-body > p { margin: 4px 0; }
+.peer-assignment-body ul[aria-label] { display: flex; flex-wrap: wrap; padding: 0; list-style: none; gap: 6px; }

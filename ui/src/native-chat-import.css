@@ -1,0 +1,16 @@
+.native-import-list ul { list-style:none; padding:0; margin:8px 0; max-height:42vh; overflow:auto; }
+.native-import-list li { padding:9px 2px; border-block-end:1px solid var(--border); }
+.native-import-filter { display:flex; gap:8px; align-items:center; }
+.native-import-filter input { flex:1; min-width:0; }
+.native-import-row, .native-import-row label, .native-import-target { display:flex; align-items:center; gap:8px; }
+.native-import-row label { flex:1; min-width:0; }
+.native-import-row input { flex:none; width:16px; height:16px; min-height:0; accent-color:var(--accent); }
+.native-import-row label span { min-width:0; overflow-wrap:anywhere; }
+.native-import-row small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.native-import-row small,.native-import-row time,.native-import-target,.native-import-list [role=status] { font-size:var(--text-small); color:var(--muted); }
+.native-import-row button,.native-import-row time { flex:none; }
+.native-import-target { margin:6px 0 0 24px; }
+.native-import-target select { min-width:0; }
+.native-import-list .dialog-actions span { flex:1; }
+.native-import-folders { display:flex; align-items:center; gap:8px; margin:4px 0 10px; font-size:var(--text-small); }
+.native-import-folders select { flex:1; min-width:0; }

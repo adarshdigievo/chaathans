@@ -1,0 +1,345 @@
+"""Read account limits from signed-in provider CLIs without starting a model turn."""
+
+import asyncio
+import contextlib
+import json
+import math
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from . import __version__
+
+
+def event(provider, windows, source):
+    if not windows:
+        return None
+    return {
+        "type": "allowance",
+        "provider": provider,
+        "observed_at": time.time(),
+        "windows": windows,
+        "source": source,
+    }
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def window(name, used, resets, duration=None):
+    item = {"name": str(name)}
+    if number(used) and 0 <= used <= 100:
+        item.update(
+            remaining_percent=100 - used,
+            status="exhausted" if used >= 100 else "allowed",
+        )
+    if isinstance(resets, str):
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            parsed = datetime.fromisoformat(resets)
+            if parsed.tzinfo:
+                resets = parsed.timestamp()
+    if number(resets) and resets > 0:
+        item["resets_at"] = int(resets)
+    if number(duration) and duration > 0:
+        item["duration_minutes"] = duration
+    return item if "remaining_percent" in item or "resets_at" in item else None
+
+
+def codex_event(data):
+    by_id = data.get("rateLimitsByLimitId") or {"codex": data.get("rateLimits")}
+    windows = []
+    for key, limits in by_id.items():
+        if not isinstance(limits, dict):
+            continue
+        for tier in ("primary", "secondary"):
+            raw = limits.get(tier)
+            if isinstance(raw, dict) and (
+                item := window(
+                    f"{key}/{tier}",
+                    raw.get("usedPercent"),
+                    raw.get("resetsAt"),
+                    raw.get("windowDurationMins"),
+                )
+            ):
+                windows.append(item)
+    return event("codex", windows, "Codex account/rateLimits/read")
+
+
+def claude_event(data):
+    windows = []
+    for key, raw in data.items():
+        if (
+            key
+            in {
+                "five_hour",
+                "seven_day",
+                "seven_day_oauth_apps",
+                "seven_day_opus",
+                "seven_day_sonnet",
+            }
+            and isinstance(raw, dict)
+            and (item := window(key, raw.get("utilization"), raw.get("resets_at")))
+        ):
+            windows.append(item)
+        if key == "model_scoped" and isinstance(raw, list):
+            for model in raw:
+                if isinstance(model, dict) and (
+                    item := window(
+                        model.get("display_name", "model"),
+                        model.get("utilization"),
+                        model.get("resets_at"),
+                    )
+                ):
+                    windows.append(item)
+    return event("claude", windows, "Claude Code /usage")
+
+
+def claude_rate_update(raw):
+    if not isinstance(raw, dict) or raw.get("status") not in {
+        "allowed_warning",
+        "allowed",
+        "rejected",
+    }:
+        return None
+    # This event and the structured /usage response have different units. Only
+    # the latter's documented percentage is exposed as remaining_percent.
+    name = raw.get("rateLimitType")
+    if not name:
+        return None
+    item = {
+        "name": name,
+        "status": {
+            "rejected": "exhausted",
+            "allowed_warning": "warning",
+            "allowed": "allowed",
+        }[raw["status"]],
+    }
+    if number(raw.get("resetsAt")):
+        item["resets_at"] = int(raw["resetsAt"])
+    return event("claude", [item], "Claude ACP rate-limit event")
+
+
+def copilot_event(data):
+    snapshots = data.get("quotaSnapshots")
+    if not isinstance(snapshots, dict):
+        return None
+    windows = []
+    # Put the plan entitlement first, ahead of chat/completion entitlements.
+    order = sorted(snapshots, key=lambda key: (key != "premium_interactions", key))
+    for name in order:
+        raw = snapshots[name]
+        if not isinstance(raw, dict):
+            continue
+        unlimited = raw.get("isUnlimitedEntitlement") is True or raw.get("entitlementRequests") == -1
+        remaining = raw.get("remainingPercentage")
+        used = 100 - remaining if number(remaining) and not unlimited else None
+        label = "ai_credits" if name == "premium_interactions" and raw.get("tokenBasedBilling") else name
+        item = window(label, used, raw.get("resetDate"))
+        if unlimited:
+            item = {**(item or {"name": label}), "status": "unlimited"}
+            # Some CLI versions use the instant of retrieval as a placeholder.
+            if item.get("resets_at", 0) <= time.time():
+                item.pop("resets_at", None)
+        elif item and "remaining_percent" in item:
+            item["remaining_percent"] = remaining
+        if item:
+            windows.append(item)
+    return event("copilot", windows, "Copilot account.getQuota")
+
+
+def copilot_subscription(data, login):
+    if not isinstance(data, dict) or str(data.get("login", "")).casefold() != login.casefold():
+        return None
+    snapshots = data.get("quota_snapshots")
+    if not isinstance(snapshots, dict):
+        return None
+    period_end = data.get("quota_reset_date_utc")
+    if not period_end and isinstance(data.get("quota_reset_date"), str):
+        with contextlib.suppress(ValueError):
+            period_end = datetime.combine(date.fromisoformat(data["quota_reset_date"]), datetime.min.time(), UTC).timestamp()
+    windows = []
+    for name in sorted(snapshots, key=lambda key: (key != "premium_interactions", key)):
+        raw = snapshots[name]
+        if not isinstance(raw, dict):
+            continue
+        unlimited = raw.get("unlimited") is True or raw.get("entitlement") == -1
+        remaining = raw.get("percent_remaining")
+        reset = raw.get("quota_reset_at") or period_end
+        used = 100 - remaining if number(remaining) and not unlimited else None
+        item = window(name, used, reset) or {"name": name}
+        if unlimited:
+            item["status"] = "unlimited"
+        elif "remaining_percent" in item:
+            item["remaining_percent"] = remaining
+        if name == "premium_interactions" and raw.get("token_based_billing", data.get("token_based_billing")) is True:
+            item["name"] = "ai_credits"
+            credits = raw.get("credits_used")
+            if number(credits) and credits >= 0:
+                item["credits_used"] = credits
+        if "status" in item or "credits_used" in item:
+            windows.append(item)
+    return event("copilot", windows, "GitHub Copilot subscription")
+
+
+def github_subscription(gh, login, directory, env):
+    # gh retains ownership of its credential. Keep only subscription fields and
+    # bind the response login before exposing any account data.
+    fields = "{login, quota_reset_date, quota_reset_date_utc, token_based_billing, quota_snapshots}"
+    try:
+        result = subprocess.run(
+            [gh, "api", "--hostname", "github.com", "/copilot_internal/user", "--jq", fields],
+            cwd=directory, env={**env, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=4, check=True,
+        )
+        return copilot_subscription(json.loads(result.stdout), login)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+async def copilot_quota(cli, directory):
+    from . import copilot_adapter
+    from .agent_runtime import executable
+    from .acp_transport import process_group
+
+    argv, env, opts = copilot_adapter.launch(cli, directory, directory)
+    argv[argv.index("--acp")] = "--headless"
+    selected = copilot_adapter.selected_account()
+    if not selected:
+        return None
+    if gh := executable("gh"):
+        gh_env = {**env, **{k: os.environ[k] for k in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME") if k in os.environ}}
+        report = await asyncio.to_thread(github_subscription, gh, selected["login"], directory, gh_env)
+        if report:
+            return report
+    # With no matching gh subscription, ask the Copilot CLI itself. Its SDK
+    # reports entitlements but can omit credit use on token-based plans.
+    process = await asyncio.create_subprocess_exec(
+        *argv, cwd=opts["cwd"], env=env, stdin=-1, stdout=-1, stderr=-3, **process_group()
+    )
+    async def rpc(identifier, method):
+        body = json.dumps({"jsonrpc": "2.0", "id": identifier, "method": method, "params": {}}).encode()
+        process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        await process.stdin.drain()
+        for _ in range(12):
+            header = await process.stdout.readuntil(b"\r\n\r\n")
+            headers = dict(line.split(b":", 1) for line in header.lower().splitlines() if b":" in line)
+            size = int(headers.get(b"content-length", b"0"))
+            if not 0 < size <= 262144:
+                return {}
+            reply = json.loads(await process.stdout.readexactly(size))
+            if reply.get("id") == identifier:
+                return reply.get("result") or {}
+        return {}
+
+    try:
+        auth = await rpc(1, "auth.getStatus")
+        host = str(auth.get("host", "")).lower().removeprefix("https://").rstrip("/")
+        if (not auth.get("isAuthenticated") or host != "github.com"
+                or str(auth.get("login", "")).casefold() != selected["login"].casefold()):
+            return None
+        return copilot_event(await rpc(2, "account.getQuota"))
+    finally:
+        process.stdin.close()
+        try:
+            await asyncio.wait_for(process.wait(), 1)
+        except TimeoutError:
+            # This restricted CLI performs only two account RPCs, with no tool sessions or children.
+            if os.name == "posix":
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            else:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+            await process.wait()
+
+
+async def inspect(provider, cli, node, agents, env, auth_file):
+    if provider == "copilot":
+        with tempfile.TemporaryDirectory(prefix="chaathans-quota-") as tmp:
+            try:
+                async with asyncio.timeout(12):
+                    return await copilot_quota(cli, Path(tmp))
+            except (OSError, ValueError, KeyError, RuntimeError, EOFError, asyncio.LimitOverrunError, TimeoutError):
+                return None
+    if not cli or provider not in ("claude", "codex") or os.name != "posix":
+        return None
+    with tempfile.TemporaryDirectory(prefix="chaathans-allowance-") as tmp:
+        if provider == "codex":
+            if not auth_file.is_file():
+                return None
+            (Path(tmp) / "auth.json").symlink_to(auth_file.absolute())
+            env.update(CODEX_HOME=tmp, HOME=tmp)
+            argv = [cli, "app-server", "--listen", "stdio://"]
+        else:
+            env.update(CLAUDE_CODE_SAFE_MODE="1", DISABLE_AUTOUPDATER="1")
+            argv = [
+                node,
+                str(Path(__file__).with_name("claude_usage.cjs")),
+                str(agents),
+                cli,
+            ]
+        process = None
+        try:
+            async with asyncio.timeout(12):
+                process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=tmp,
+                    env=env,
+                    stdin=-1,
+                    stdout=-1,
+                    stderr=-3,
+                    start_new_session=True,
+                )
+                if provider == "claude":
+                    process.stdin.close()
+                    stdout = bytearray()
+                    while chunk := await process.stdout.read(8192):
+                        stdout.extend(chunk)
+                        if len(stdout) > 262144:
+                            return None
+                    raw = json.loads(stdout)
+                    return claude_event(raw) if isinstance(raw, dict) else None
+
+                async def rpc(identifier, method, params):
+                    process.stdin.write(
+                        json.dumps(
+                            {"id": identifier, "method": method, "params": params}
+                        ).encode()
+                        + b"\n"
+                    )
+                    await process.stdin.drain()
+                    for _ in range(16):
+                        line = await process.stdout.readline()
+                        if not line:
+                            break
+                        msg = json.loads(line)
+                        if msg.get("id") == identifier:
+                            return msg.get("result", {})
+                    return {}
+
+                await rpc(
+                    1,
+                    "initialize",
+                    {
+                        "clientInfo": {"name": "chaathans", "version": __version__},
+                        "capabilities": {"experimentalApi": True},
+                    },
+                )
+                process.stdin.write(b'{"method":"initialized"}\n')
+                account = (await rpc(2, "account/read", {"refreshToken": False})).get("account")
+                if not isinstance(account, dict) or account.get("type") != "chatgpt":
+                    return None
+                return codex_event(await rpc(3, "account/rateLimits/read", {}))
+        except (OSError, ValueError, TypeError, TimeoutError, KeyError):
+            return None
+        finally:
+            if process and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()

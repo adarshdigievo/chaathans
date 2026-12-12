@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|purge|disappear)
+        name=dev.chaathans.Chaathans.desktop
+        link="/usr/share/applications/$name"
+        if [ -L "$link" ] && [ "$(readlink "$link")" = "/usr/lib/chaathans/$name" ]; then
+            rm "$link"
+        fi
+        ;;
+esac

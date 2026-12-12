@@ -1,0 +1,120 @@
+import subprocess
+import threading
+from datetime import datetime, timedelta, timezone
+
+from chaathans import agent_updates
+from test_core_api import Runtime, client, eventually
+
+
+def test_probes_version_only_for_installed_agents_and_follows_vendor_channels(tmp_path, monkeypatch):
+    commands = []
+    outputs = {"codex":b"codex-cli 0.166.0\n", "claude":b"2.1.330 (Claude Code)\n",
+               "copilot":b"GitHub Copilot CLI 1.0.115-2.\nRun 'copilot update' to check for updates."}
+    def run(argv, **options):
+        cli, flag = argv
+        assert flag == "--version" and options["stdin"] == subprocess.DEVNULL
+        commands.append(tuple(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=outputs[cli])
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text('{"autoUpdatesChannel":"stable"}')
+    tags = {"@openai%2Fcodex":{"latest":"0.171.0","alpha":"0.180.0-alpha.1"},
+            "@anthropic-ai%2Fclaude-code":{"latest":"2.1.340","stable":"2.1.329"},
+            "@github%2Fcopilot":{"latest":"1.0.114","prerelease":"1.0.115-10"}}
+    monkeypatch.setattr(agent_updates, "published_versions", tags.__getitem__)
+    assert agent_updates.inspect_release("codex", lambda _:None, {}) is None
+    assert not commands
+    check = lambda name: agent_updates.inspect_release(name, lambda _:name, {})
+    assert check("codex")["latest_version"] == "0.171.0"
+    assert check("claude")["status"] == "current"
+    report = check("copilot")
+    assert (report["installed_version"], report["channel"], report["status"]) == ("1.0.115-2","prerelease","update_available")
+    tags["@github%2Fcopilot"]["latest"] = "1.0.115"
+    assert check("copilot")["latest_version"] == "1.0.115"
+    tags["@openai%2Fcodex"]["latest"] = "not a version"
+    assert check("codex")["status"] == "unknown"
+    monkeypatch.setattr(agent_updates, "published_versions", lambda _: (_ for _ in ()).throw(OSError("offline")))
+    assert check("claude")["installed_version"] == "2.1.330" and check("claude")["latest_version"] is None
+
+
+class UpdateRuntime(Runtime):
+    def __init__(self):
+        super().__init__()
+        self.probes = []
+
+    def inspect_agent_release(self, provider):
+        self.probes.append(provider)
+        if provider == "claude":
+            return None
+        return {"provider":provider, "installed_version":"1.0.0","latest_version":"1.0.1","status":"update_available",
+                "channel":"latest","url":"https://example.invalid"}
+
+
+def test_daily_report_is_async_batched_and_notice_is_claimed_once_across_restart(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHAATHANS_AGENT_UPDATE_CHECKS", raising=False)
+    monkeypatch.setenv("CHAATHANS_DESKTOP_PROOF","test-proof")
+    runtime = UpdateRuntime()
+    today = datetime(2026,11,22,10,tzinfo=timezone.utc)
+    with client(tmp_path, runtime) as http:
+        host = http.app.state.host
+        host.agent_updates.clock = lambda: today
+        http.get("/api/state").raise_for_status()
+        eventually(lambda: http.get("/api/agents/updates").json()["checked_at"])
+        notice = http.get("/api/state").json()["agent_update_notice"]
+        assert notice == {"id":"agent-updates-2026-11-22","providers":["codex","copilot"]}
+        assert len(runtime.probes) == 3
+        http.patch("/api/preferences",json={"availability":"sleeping"}).raise_for_status()
+        claim = "/api/agents/updates/notice/seen"
+        assert not http.get("/api/state").json()["agent_update_notice"]
+        assert not http.post(claim,json={"id":notice["id"]}).json()["claimed"]
+        http.patch("/api/preferences",json={"availability":"available"}).raise_for_status()
+        assert http.post(claim,json={"id":notice["id"]}).json()["claimed"]
+        assert not http.post(claim,json={"id":notice["id"]}).json()["claimed"]
+        http.patch("/api/preferences",json={"desktop_notifications":True}).raise_for_status()
+        assert http.get("/api/desktop/activity").json()["notifications"] == []
+    with client(tmp_path, runtime) as http:
+        host = http.app.state.host
+        host.agent_updates.clock = lambda: today
+        assert not http.get("/api/state").json()["agent_update_notice"]
+        assert http.get("/api/desktop/activity").json()["notifications"] == []
+        assert len(runtime.probes) == 3
+        host.agent_updates.clock = lambda: today + timedelta(days=1)
+        activity = lambda: http.get("/api/desktop/activity").json()["notifications"]
+        eventually(lambda: any(n["kind"] == "agent_updates" for n in activity()))
+        [native] = activity()
+        assert native["id"] == "agent-updates-2026-11-23" and native["providers"] == ["codex","copilot"]
+        assert len(runtime.probes) == 6
+        payload = {"id":native["id"],"surface":"desktop"}
+        assert not http.post(claim,json=payload).json()["claimed"]
+        assert http.post(claim,json=payload,headers={"x-chaathans-desktop":"test-proof"}).json()["claimed"]
+        assert not http.post(claim,json=payload,headers={"x-chaathans-desktop":"test-proof"}).json()["claimed"]
+        assert activity() == [native]
+        http.patch("/api/preferences",json={"desktop_notifications":False}).raise_for_status()
+        assert not http.get("/api/state").json()["agent_update_notice"]
+
+
+def test_manual_refresh_joins_daily_check_and_headless_can_claim_with_os_alerts_enabled(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHAATHANS_AGENT_UPDATE_CHECKS", raising=False)
+    monkeypatch.delenv("CHAATHANS_DESKTOP_PROOF", raising=False)
+    runtime = UpdateRuntime()
+    release = threading.Event()
+    probe = runtime.inspect_agent_release
+    def slow(provider):
+        assert release.wait(5)
+        return probe(provider)
+    runtime.inspect_agent_release = slow
+    with client(tmp_path,runtime) as http:
+        updates = http.app.state.host.agent_updates
+        http.patch("/api/preferences",json={"desktop_notifications":True}).raise_for_status()
+        http.get("/api/state").raise_for_status()
+        async def verify_inflight():
+            assert updates.check(force=True) is updates.task
+            assert not updates.task.done()
+        http.portal.call(verify_inflight)
+        release.set()
+        eventually(lambda: http.get("/api/agents/updates").json()["checked_at"])
+        assert len(runtime.probes) == 3
+        assert http.post("/api/agents/updates/check",json={}).json()["agents"]
+        assert len(runtime.probes) == 6
+        notice = http.get("/api/state").json()["agent_update_notice"]
+        assert http.post("/api/agents/updates/notice/seen",json={"id":notice["id"]}).json()["claimed"]

@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/Checkout.ts"],
+  "sourcesContent": ["// Source-content marker for the preview privacy test.\nfunction calculateTotal(price: number): number {\n  if (price < 0) throw new Error(\"private diagnostic detail\");\n  return price;\n}\n\nfunction submitOrder(): void {\n  calculateTotal(-1);\n}\n\nsubmitOrder();\n"],
+  "mappings": "MACA,SAAS,eAAe,MAAuB,CAC7C,GAAI,MAAQ,EAAG,MAAM,IAAI,MAAM,2BAA2B,EAC1D,OAAO,KACT,CAEA,SAAS,aAAoB,CAC3B,eAAe,EAAE,CACnB,CAEA,YAAY",
+  "names": []
+}

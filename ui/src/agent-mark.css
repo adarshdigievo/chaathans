@@ -1,0 +1,14 @@
+.agent-mark {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex: none;
+  vertical-align: middle;
+}
+span.agent-mark {
+  background-color: currentColor;
+  mask: var(--agent-icon) center / contain no-repeat;
+}
+.agent-mark-claude { --agent-icon: url("./assets/provider-marks/claudecode.svg"); }
+.agent-mark-codex { --agent-icon: url("./assets/provider-marks/codex.svg"); }
+.agent-mark-copilot { --agent-icon: url("./assets/provider-marks/copilot-black.svg"); }

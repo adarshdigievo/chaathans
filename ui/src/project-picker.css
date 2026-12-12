@@ -1,0 +1,26 @@
+.picker-navigation,.picker-row,.picker-results li,.picker-unavailable {display:flex;align-items:center;gap:8px}
+.picker-navigation {margin:8px 0}
+.picker-navigation button {display:inline-flex;align-items:center;gap:4px}
+.project-picker svg,.picker-results svg {width:15px;height:15px;flex:none}
+.picker-entries,.picker-results {max-height:min(28vh,224px);overflow:auto;border:1px solid var(--control-edge);border-radius:6px}
+.picker-entries .meta,.picker-results p {margin:8px 10px}
+.picker-row,.picker-results li {width:100%;padding:8px 10px;text-align:left;background:transparent;color:var(--text);cursor:pointer}
+.picker-row {border:0;border-radius:0}
+.picker-row span,.picker-results li span {flex:1;min-width:0;overflow-wrap:anywhere}
+.picker-results ul {list-style:none;margin:0;padding:0}
+.picker-row:hover,.picker-results li:hover,.picker-results li[aria-selected=true] {background:var(--hover)}
+.picker-unavailable {padding-right:8px}
+.project-source-search { display:flex; align-items:center; gap:8px; padding:0 6px 10px; border-block-end:1px solid var(--border); }
+.project-source-search svg,.project-source-picker [role=option] svg,.project-source-back svg { width:16px;height:16px;flex:none; }
+.project-source-search input { flex:1;min-width:0; }
+.project-source-picker [role=listbox] { padding-block:8px; }
+.project-source-picker [role=option] { display:flex; gap:12px; align-items:flex-start; cursor:pointer; padding:10px 9px; border-radius:var(--control-radius); }
+.project-source-picker [role=option][aria-selected=true] { background:var(--selected); }
+.project-source-picker [role=option] svg { margin-top:2px; color:var(--muted); }
+.project-source-picker strong,.project-source-picker small { display:block; }
+.project-source-picker small { color:var(--muted); font-size:var(--text-small); }
+.project-source-picker strong { font-weight:550; }
+.project-source-hints { display:flex; border-block-start:1px solid var(--border); gap:12px; padding-block-start:10px; color:var(--muted); font-size:var(--text-small); }
+.project-source-hints kbd { font-size:calc(var(--text-ui) - 2px); }
+.project-source-back { color:var(--muted); margin-inline-start:-5px; }
+@media (pointer:coarse) { .project-source-hints { display:none; } }

@@ -1,0 +1,20 @@
+.registered-adapters, .registered-adapters form {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.registered-adapters .field {
+  min-width: 0;
+}
+.registered-adapters pre, .registered-adapters .meta, .registered-adapters li {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.registered-adapters input:not([type="checkbox"]), .registered-adapters textarea,
+.registered-adapters select {
+  max-width: 100%;
+  min-width: 0;
+}
+.registered-adapters form > button {
+  justify-self: start;
+}

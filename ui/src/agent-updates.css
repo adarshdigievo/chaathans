@@ -1,0 +1,13 @@
+.agent-update-banner {display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px 14px;border-bottom:1px solid var(--border);font-size:var(--text-small)}
+.agent-update-banner > svg {width:16px;height:16px;color:var(--accent)}
+.agent-update-banner > span {flex:1 1 12em}
+.agent-update-banner > button:not(.icon) {color:var(--accent)}
+.agent-version {border-bottom:1px solid var(--border);min-width:0}
+.agent-version > .settings-row {border:0}
+.agent-version > .command-step {margin-block:0 14px}
+.agent-version-numbers, .version-guide {display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}
+.settings-row .agent-version-numbers {display:flex;font-variant-numeric:tabular-nums;line-height:1.5}
+.agent-version-numbers strong {font-size:inherit;font-weight:550;color:var(--text)}
+.agent-version-numbers svg,.version-guide svg {width:13px;height:13px}
+.agent-version .version-guide {font-size:var(--text-small);text-decoration:none}
+.agent-version .version-guide:hover {text-decoration:underline}

@@ -1,0 +1,12 @@
+.command-step {display:grid;gap:8px;min-width:0;max-width:48rem}
+.command-step p.meta {margin:0;line-height:1.45}
+.command-line {display:flex;align-items:center;gap:8px;min-width:0;padding:4px 5px 4px 10px;border:1px solid var(--border);border-radius:var(--control-radius);background:var(--surface)}
+.command-line > svg {width:14px;height:14px;flex:none;color:var(--muted)}
+.command-line > code {flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--code-size)/1.5 var(--font-mono);user-select:all}
+.command-line .chat-action-hint {inset-inline:auto 0}
+.command-step-actions, .command-close {display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
+.command-step-actions button {font-size:var(--text-small)}
+.command-step-actions svg {width:14px;height:14px}
+.command-step-actions .command-launch {color:var(--text)}
+.command-close p {flex-basis:100%;margin:6px 0}
+.dialog:has(.project-shell[aria-label="Command terminal"]) {width:min(54rem,calc(100vw - 24px))}

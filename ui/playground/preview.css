@@ -1,0 +1,7 @@
+html, body.sb-show-main { height: 100%; }
+body.sb-show-main { overflow: auto; background: var(--bg); color: var(--text); }
+#storybook-root { min-height: 100%; }
+[data-story="workspace"] #storybook-root { height: 100%; }
+.imp-mark { mask-image: var(--preview-imp); }
+.button-sample{display:grid;gap:3px;justify-items:start}
+.button-sample small{color:var(--muted);font-size:11px}

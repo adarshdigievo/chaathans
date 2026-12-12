@@ -1,0 +1,99 @@
+"""Local full-text lookup of visible chat messages."""
+
+import json
+import re
+import sqlite3
+
+from . import elicitation, portable_search
+
+
+def has_fts5(db):
+    try:
+        db.execute("CREATE VIRTUAL TABLE temp.message_probe USING fts5(body)")
+        db.execute("DROP TABLE temp.message_probe")
+        return True
+    except sqlite3.OperationalError as exc:
+        if "no such module: fts5" in str(exc).lower():
+            return False
+        raise
+
+
+def install(db):
+    if not has_fts5(db):
+        portable_search.install(db)
+        return False
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='index_message_insert'").fetchone():
+        return True
+    try:
+        # External content stores the inverted index once, with the original JSON as the
+        # source for snippets. The initial build and all future edits are transactional.
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            DROP TRIGGER IF EXISTS term_insert;
+            DROP TRIGGER IF EXISTS term_update;
+            DROP TRIGGER IF EXISTS term_delete;
+            DROP TABLE IF EXISTS message_terms;
+            CREATE VIEW IF NOT EXISTS searchable_messages AS
+                SELECT seq AS rowid, json_extract(data, '$.content') AS body FROM objects
+                WHERE kind='message' AND json_extract(data, '$.role') IN ('user','assistant');
+            CREATE VIRTUAL TABLE IF NOT EXISTS message_index USING fts5(
+                body, content=searchable_messages, content_rowid=rowid,
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE TRIGGER index_message_insert AFTER INSERT ON objects WHEN new.kind='message'
+                AND json_extract(new.data, '$.role') IN ('user','assistant') BEGIN
+                INSERT INTO message_index(rowid,body) VALUES(new.seq,json_extract(new.data,'$.content'));
+            END;
+            CREATE TRIGGER index_message_delete AFTER DELETE ON objects WHEN old.kind='message'
+                AND json_extract(old.data, '$.role') IN ('user','assistant') BEGIN
+                INSERT INTO message_index(message_index,rowid,body) VALUES('delete',old.seq,json_extract(old.data,'$.content'));
+            END;
+            CREATE TRIGGER index_message_update AFTER UPDATE OF data ON objects WHEN new.kind='message'
+                AND (json_extract(old.data,'$.content') IS NOT json_extract(new.data,'$.content')
+                    OR json_extract(old.data,'$.role') IS NOT json_extract(new.data,'$.role')) BEGIN
+                INSERT INTO message_index(message_index,rowid,body)
+                    SELECT 'delete',old.seq,json_extract(old.data,'$.content')
+                    WHERE json_extract(old.data,'$.role') IN ('user','assistant');
+                INSERT INTO message_index(rowid,body)
+                    SELECT new.seq,json_extract(new.data,'$.content')
+                    WHERE json_extract(new.data,'$.role') IN ('user','assistant');
+            END;
+            INSERT INTO message_index(message_index) VALUES('rebuild');
+            COMMIT;
+        """)
+    except sqlite3.OperationalError:
+        db.rollback()
+        raise
+    return True
+
+
+def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None):
+    tokens = re.findall(r"[^\W_]+", query, re.UNICODE)
+    if len("".join(tokens)) < 2:
+        return []
+    # Never accept raw FTS operators, field names, wildcards or NEAR expressions.
+    match = " AND ".join(f'"{t}"*' for t in tokens)
+    scope = " AND json_extract(c.data,'$.project_id')=? AND c.id!=?" if project_id else ""
+    scope_values = (project_id, exclude_chat or "") if project_id else ()
+    if agent_chat:
+        # Side questions are private to their conversation unless the owner explicitly attaches them.
+        scope += " AND (json_extract(c.data,'$.parent_chat_id') IS NULL OR c.id=?)"
+        scope_values += (agent_chat,)
+    rows = store.db.execute("""
+        SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
+               json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
+               AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
+               CASE WHEN length(message_index.body) <= 320 THEN message_index.body
+                    ELSE snippet(message_index,0,'','',' … ',20) END
+        FROM message_index
+        JOIN objects m ON m.seq=message_index.rowid
+        JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
+        WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
+    """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
+        (match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+    return [
+        dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
+             snippet=" ".join(snippet.split())[:320])
+        for m, c, role, title, project, answer, snippet in rows
+        if not answer or not elicitation.answer_restriction(json.loads(answer))
+    ]

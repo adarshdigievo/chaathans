@@ -1,0 +1,9 @@
+.sidebar-pin-row {display:flex;align-items:center;min-width:0}
+.sidebar-pin-row > .side-row {flex:1;min-width:0}
+:is(.sidebar-pin-row, .project-row, .open-project) { -webkit-touch-callout:none; user-select:none; }
+@media (hover:none) {
+  .sidebar-pin-row > .side-row {min-height:44px}
+}
+.sidebar-pin-menu {position:fixed;inset:auto;margin:0;padding:4px;border:1px solid var(--border);border-radius:var(--control-radius);background:var(--surface);color:var(--text);box-shadow:0 5px 20px #0002}
+.sidebar-pin-menu button {display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%}
+.sidebar-pin-menu svg {width:15px;height:15px}

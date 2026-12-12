@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    name=dev.chaathans.Chaathans.desktop
+    link="/usr/share/applications/$name"
+    target="/usr/lib/chaathans/$name"
+    if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+        ln -s "$target" "$link"
+    fi
+fi

@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Juniper transport</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3ee;color:#182a23;font:16px system-ui,sans-serif}main{max-width:800px;margin:auto;padding:28px}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #b7cbbf;padding-bottom:13px;font-weight:650}
+h1{font:500 40px/1.1 Georgia,serif;margin:22px 0 14px}section{background:#fff;border:1px solid #b6c9bc;border-radius:8px;padding:0 15px}
+.row{display:flex;align-items:center;justify-content:space-between;padding:11px 0}.row+.row{border-top:1px solid #dae3dc}.status{color:#49645a}button{margin-top:14px;background:#205947;color:white;font:600 15px system-ui;border:0;border-radius:5px;padding:9px 18px}
+</style><main><header><span>Juniper SDK</span><span>Transport</span></header><h1>Request retries</h1>
+<section aria-label="Retry attempts"><div class="row"><span>Attempt 1</span><span class="status">Connection timeout</span></div>
+<div class="row"><span>Attempt 2</span><span class="status">Connection timeout</span></div>
+<div class="row"><span>Attempt 3</span><strong id="result">Ready</strong></div></section>
+<button onclick="document.querySelector('#result').textContent='Delivered';this.textContent='Run again'">Run retry</button></main></html>

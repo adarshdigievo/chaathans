@@ -1,0 +1,70 @@
+.response-actions {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px;
+  margin-block-start:6px;
+  color:var(--muted);
+}
+.response-inspect-slot {display:contents;}
+.chat-action {
+  position:relative;
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:28px;
+  height:28px;
+  min-height:28px;
+  padding:0;
+  color:var(--muted);
+}
+.chat-action > svg {width:15px;height:15px;}
+.chat-action:is(:hover,:focus-visible,[aria-expanded="true"]) {background:var(--hover);color:var(--text);}
+.chat-action-hint {
+  position:absolute;
+  z-index:2;
+  inset-inline-start:0;
+  bottom:calc(100% + 3px);
+  width:max-content;
+  padding:3px 7px;
+  border:1px solid var(--border);
+  border-radius:var(--control-radius);
+  background:var(--surface);
+  color:var(--text);
+  font:400 var(--text-small)/1.5 var(--font-ui);
+  white-space:nowrap;
+  visibility:hidden;
+  pointer-events:none;
+}
+.run-heading .chat-action-hint,.response-code-block .chat-action-hint,.byline .chat-action-hint {
+  inset-inline-start:auto;
+  inset-inline-end:0;
+  top:calc(100% + 3px);
+  bottom:auto;
+}
+@media (hover:hover) {
+  .chat-action:hover .chat-action-hint {visibility:visible;transition:visibility 0s 240ms;}
+}
+.chat-action:focus-visible .chat-action-hint {visibility:visible;transition:none;}
+@container chat-pane (max-width:30rem) {
+  .response-actions {position:relative;}
+  .response-actions .chat-action {position:static;}
+  .response-actions .chat-action-hint {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+}
+.clipboard-error {color:var(--danger);font-size:var(--text-small);}
+.clipboard-source {position:fixed;left:-10000px;top:0;}
+
+.response-code-block {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:start;
+  background:var(--sidebar);
+  border-radius:6px;
+  margin-block:1em;
+}
+.markdown .response-code-block pre {min-width:0;margin:0;background:transparent;}
+.response-code-block .copy-code {margin:4px;}
+.response-code-block .clipboard-error {grid-column:1 / -1;padding:0 10px 6px;}
+@media (pointer:coarse) {
+  .chat-action {min-height:44px;min-width:44px;}
+}
