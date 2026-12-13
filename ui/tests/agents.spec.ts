@@ -1890,21 +1890,50 @@ test("the composer attaches up to eight related chats and sends them with the tu
   expect(request.postDataJSON()).not.toHaveProperty("context_chat_ids");
 });
 
-test("a browser client explains how its headless host is updated", async ({
-  page,
-  workspace,
-}) => {
+test("a Python host checks PyPI, opens upgrade steps from the sidebar and handles offline retries", async ({page, workspace}) => {
+  const host: Json = {version:"0.1.0", installation:"uv-tool", command:"chaathans upgrade",
+    automatic:true, checked_at:null, latest:null, available:false};
+  await overlay(page, state => { state.host_update = host; });
+  await page.route("**/api/host/updates/automatic", route => {
+    host.automatic = route.request().postDataJSON().enabled;
+    return route.fulfill({json:host});
+  });
+  let attempts = 0;
+  await page.route("**/api/host/updates/check", route => {
+    host.checked_at = new Date().toISOString();
+    host.latest = ++attempts === 1 ? null : attempts === 2 ? "0.1.1" : "0.1.0";
+    host.available = attempts === 2;
+    return route.fulfill({json:host});
+  });
   await page.goto(workspace.url);
-  const health = await (
-    await page.request.get(origin(page) + "/api/health")
-  ).json();
-  await page.getByRole("button", { name: /^Settings/ }).click();
+  await page.getByRole("button", {name:/^Settings/}).click();
   await section(page, "Updates").click();
   await expect(page.getByText("Chaathans host")).toBeVisible();
-  await expect(page.getByText("Version " + health.version)).toBeVisible();
-  await expect(page.locator("pre.source")).toContainText("uv tool upgrade chaathans");
-  await expect(page.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
-  await expect(page.getByLabel("Check automatically")).toHaveCount(0);
+  const automatic = page.getByRole("switch", {name:"Check automatically"});
+  await automatic.uncheck();
+  await expect(automatic).not.toBeChecked();
+  const check = page.getByRole("button", {name:"Check for updates"});
+  await check.click();
+  await expect(page.getByRole("alert").filter({hasText:"PyPI"})).toBeVisible();
+  await page.getByRole("button", {name:"Try again", exact:true}).click();
+  const shortcut = page.getByRole("button", {name:"Update to 0.1.1"});
+  await expect(shortcut).toBeVisible();
+  await section(page, "Appearance").click();
+  await shortcut.click();
+  await expect(page.getByText("Version 0.1.1 is available on PyPI.")).toBeVisible();
+  await expect(page.getByRole("link", {name:"View release"})).toHaveAttribute("href", "https://github.com/adarshdigievo/chaathans/releases/tag/v0.1.1");
+  await expect(page.locator(".command-line code")).toHaveText("chaathans upgrade");
+  await expect(page.getByRole("button", {name:"Copy command"})).toBeVisible();
+  await expect(page.getByRole("button", {name:"Run in terminal"})).toHaveCount(0);
+  await page.setViewportSize({width:390, height:750});
+  expect(await fits(page)).toBeTruthy();
+  host.installation = "uv-wheel";
+  delete host.command;
+  host.instructions = "Install the newer wheel with uv tool install --force.";
+  await check.click();
+  await expect(page.getByText(/uv tool install --force/)).toBeVisible();
+  await expect(page.getByText("No newer stable release on PyPI.")).toBeVisible();
+  await expect(shortcut).toHaveCount(0);
 });
 
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
@@ -2066,6 +2095,7 @@ test("GitHub updates save an installer or open the release page when no installe
     };
     Object.assign(window, { chaathansDesktop: {
       platform: "darwin",
+      onUpdateAvailable: () => () => {},
       getUpdateState: async () => ({ ...state }),
       downloadUpdate: async () => {
         if (state.githubReleasePageOnly) {
@@ -2081,8 +2111,7 @@ test("GitHub updates save an installer or open the release page when no installe
     window.addEventListener("test-unmatched-platform", () => { state.githubReleasePageOnly = true; });
   });
   await page.goto(workspace.url);
-  await page.getByRole("button", { name: /^Settings/ }).click();
-  await section(page, "Updates").click();
+  await page.getByRole("button", {name:"Update to 0.2.0"}).click();
   await expect(page.getByRole("switch", { name: "Check automatically" })).toBeChecked();
   const installer = page.getByRole("button", { name: "Download installer" });
   await installer.click();

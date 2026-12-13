@@ -171,3 +171,46 @@ test('automatic checks respect saved preferences and interval and never trigger 
   assert.equal((await updates({ ...deps, channel: {} }).check()).status, 'local');
   assert.equal(requests.length, 1);
 });
+
+test('a pending patch survives restart and rechecks the installer before it can be saved', async t => {
+  const { deps, release, requests, files } = await fixture(t);
+  const notices = [];
+  deps.onAvailable = value => notices.push(value);
+  release.body = '<!-- chaathans-source ' + 'a'.repeat(40) + ' -->\n\nFaster startup.';
+  const up = updates(deps);
+  await up.tick({});
+  assert.equal(up.state().notes, 'Faster startup.');
+  assert.deepEqual(notices, [version]);
+  up.automatic(false);
+  const reopened = updates(deps);
+  await reopened.tick({});
+  assert.equal(reopened.state().availableVersion, version);
+  assert.equal(reopened.state().status, 'available');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(files, []);
+  release.assets[0].digest = 'sha256:' + 'a'.repeat(64);
+  const pending = reopened.download();
+  assert.equal(reopened.state().status, 'checking');
+  assert.equal(reopened.state().availableVersion, version);
+  await pending;
+  assert.equal(requests.length, 2);
+  assert.equal(files.pop().sha256, 'a'.repeat(64));
+  const installed = updates({ ...deps, version });
+  assert.equal(installed.state().availableVersion, null);
+  release.draft = true;
+  assert.equal((await reopened.check()).status, 'error');
+  assert.deepEqual(notices, [version, null]);
+  assert.equal(updates(deps).state().availableVersion, null);
+});
+
+test('a restored offer never opens a browser instead of saving the requested installer', async t => {
+  const { deps, release, files, opened } = await fixture(t);
+  await updates(deps).check();
+  release.assets = [];
+  const up = updates(deps);
+  assert.equal((await up.download()).githubReleasePageOnly, true);
+  assert.deepEqual(files, []);
+  assert.deepEqual(opened, []);
+  await up.download();
+  assert.deepEqual(opened, [release.html_url]);
+});

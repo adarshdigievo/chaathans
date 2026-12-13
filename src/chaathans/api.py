@@ -58,6 +58,9 @@ from .watches import deadline
 
 
 def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
+    from . import host_updates
+
+    python_host = not desktop_child and not getattr(sys, "frozen", False)
     token = token or secrets.token_urlsafe(40)
     desktop_proof = os.environ.get("CHAATHANS_DESKTOP_PROOF", "").encode()
     cookie_secret = secrets.token_urlsafe(40)
@@ -72,6 +75,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         store = Store(data_dir, wait_for_desktop_shutdown=desktop_child)
         host = Host(store, driver)
         app.state.host = host
+        if python_host:
+            app.state.host_updates = host_updates.HostUpdates(store)
         reap_workers = None
         from . import review_engine, review_worker
         worker_root = store.directory / "review-worker"
@@ -98,6 +103,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 await asyncio.gather(worker_setup, return_exceptions=True)
             if reap_workers:
                 await asyncio.gather(reap_workers, return_exceptions=True)
+            if python_host:
+                await app.state.host_updates.close()
             await host.stop()
             try:
                 if worker_shutdown and not worker_shutdown.done():
@@ -116,6 +123,10 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         openapi_url=None,
     )
     web_root = Path(__file__).with_name("web").resolve()
+    if python_host:
+        from . import adapter_install
+        adapter_install.register_routes(app)
+        host_updates.register_routes(app)
 
     @app.middleware("http")
     async def authenticate(request, next_handler):
@@ -318,6 +329,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.get("/api/state")
     async def state(request: Request):
         host().agent_updates.check()
+        if python_host:
+            app.state.host_updates.check()
         github_retry = role_watches.active_github_retry(db(), now())
         if request.headers.get("x-chaathans-view") == "summary":
             providers, pending = await host().summary_providers()
@@ -350,6 +363,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         data["removed_projects"] = project_lifecycle.removed_names(db())
         data["preferences"] = host().preferences()
         data["agent_update_notice"] = host().agent_updates.notice("app", bool(desktop_proof))
+        if python_host:
+            data["host_update"] = app.state.host_updates.report()
         data["visual_reminders"] = visual_attachments.notices(db())
         data["digest"] = host().morning_digest()
         data["providers"] = providers

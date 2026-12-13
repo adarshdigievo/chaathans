@@ -96,6 +96,11 @@ contextBridge.exposeInMainWorld('chaathansDesktop', Object.freeze({
   listEditors: () => ipcRenderer.invoke('editor:list'),
   openInEditor: (projectId, editor) => ipcRenderer.invoke('editor:project', projectId, editor),
   getUpdateState: () => ipcRenderer.invoke('updates:state'),
+  onUpdateAvailable: callback => {
+    const listener = (_event, version) => callback(version);
+    ipcRenderer.on('updates:available', listener);
+    return () => ipcRenderer.removeListener('updates:available', listener);
+  },
   setAutomaticUpdates: enabled => ipcRenderer.invoke('updates:automatic', enabled),
   checkForUpdates: () => ipcRenderer.invoke('updates:check'),
   downloadUpdate: () => ipcRenderer.invoke('updates:download'),

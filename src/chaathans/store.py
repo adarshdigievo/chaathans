@@ -48,6 +48,23 @@ def lock_workspace(handle):
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def backup_database(db, directory):
+    folder = directory / "backups"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    destination = folder / f"workspace-v1-{uuid4().hex}.sqlite3"
+    descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    os.close(descriptor)
+    target = sqlite3.connect(destination)
+    try:
+        db.backup(target)
+    except BaseException:
+        target.close()
+        destination.unlink(missing_ok=True)
+        raise
+    target.close()
+    return destination
+
+
 class Store:
     def __init__(self, directory, *, wait_for_desktop_shutdown=False):
         self.file_leases = Counter()
@@ -406,20 +423,7 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?)", (identifier, body))
 
     def backup(self):
-        folder = self.directory / "backups"
-        folder.mkdir(mode=0o700, exist_ok=True)
-        destination = folder / f"workspace-v1-{uuid4().hex}.sqlite3"
-        descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-        os.close(descriptor)
-        target = sqlite3.connect(destination)
-        try:
-            self.db.backup(target)
-        except BaseException:
-            target.close()
-            destination.unlink(missing_ok=True)
-            raise
-        target.close()
-        return destination
+        return backup_database(self.db, self.directory)
 
     def close(self):
         self.db.close()

@@ -42,7 +42,9 @@ async function latestGitHubRelease(target, fetcher) {
       asset = { name, url, bytes: file.size, sha256: file.digest.slice(7) };
     }
   }
-  return { version, page, asset, notes: typeof record.body === 'string' ? record.body.slice(0, 32000) : '' };
+  const notes = typeof record.body === 'string'
+    ? record.body.slice(0, 32000).replace(/^<!-- chaathans-source [a-f0-9]{40} -->\s*/, '') : '';
+  return { version, page, asset, notes };
 }
 
 module.exports = { latestGitHubRelease };

@@ -52,7 +52,9 @@ After editing the native helper, run `sh src/chaathans/mac_vm/build.sh` on a Mac
 | Windows, x64 (alpha) | A Setup executable for direct installation and an unsigned MSIX. Windows may warn about the unsigned Setup executable. Direct MSIX installation normally requires a signature trusted by the machine. |
 | Linux, x64 and ARM64 (alpha) | A Debian package, AppImage and portable ZIP for each architecture. |
 
-Desktop builds from the release workflow check GitHub’s latest public release. Under **Settings → Updates**, users can download the installer for their platform. Chaathans verifies GitHub’s SHA-256 digest and shows the file in the system file manager. Users choose when to install it. When the app cannot select a compatible file, it links to that version’s release page. A Microsoft Store installation gets its updates from the Store. Headless users can run `uv tool upgrade chaathans`.
+Desktop builds from the release workflow check GitHub’s latest public release. Under **Settings → Updates**, users can download the installer for their platform. Chaathans verifies GitHub’s SHA-256 digest and shows the file in the system file manager. Users choose when to install it. When the app cannot select a compatible file, it links to that version’s release page. A Microsoft Store installation gets its updates from the Store.
+
+Python hosts check the stable version on PyPI. After promotion, verify that `chaathans upgrade --check` and the desktop check agree on the version. See [upgrading a Python installation](FEATURES.md#upgrade-a-python-installation) for the first upgrade from 0.1.0.
 
 Publishing the GitHub Release makes its files available to these checks. The free workflow needs no separate update server or update signing key. [Desktop update channels](https://github.com/adarshdigievo/chaathans/blob/main/desktop/README.md#release-channels)
 
