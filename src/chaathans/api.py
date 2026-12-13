@@ -52,7 +52,7 @@ from .models import (
     WatchEdit,
 )
 from .paths import git_project
-from . import chat_files, project_picker, source_checkout, visual_attachments
+from . import chat_files, chat_visual, project_picker, source_checkout, visual_attachments
 from .store import Problem, Store, now
 from .watches import deadline
 
@@ -852,6 +852,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.post("/api/chats/{identifier}/messages")
     async def send_message(identifier: str, body: MessageCreate, request: Request):
         return await host().message(identifier, body, from_desktop(request), owner_submitted=True)
+
+    @app.get("/api/messages/{identifier}/visual")
+    async def visual(identifier: str, request: Request):
+        if request.headers.get("sec-fetch-dest") != "iframe" or not host().saved_preferences()["dynamic_chat_ui"]:
+            raise Problem(404, "Open a visual in a chat with Dynamic chat UI enabled.")
+        return chat_visual.document(db(), identifier)
 
     @app.post("/api/messages/{identifier}/undo-memory")
     async def undo_learned_preference(identifier: str, memory_id: str | None = None):

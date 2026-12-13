@@ -548,6 +548,11 @@ def session_servers(directory, extensions, background, review, planning):
         search_capability.touch(mode=0o600)
     else:
         search_capability.unlink(missing_ok=True)
+    visual = directory / "workspace-proposals" / "visual-capable"
+    if extensions.get("dynamic_chat_ui") and not (background or review or planning):
+        visual.touch(mode=0o600)
+    else:
+        visual.unlink(missing_ok=True)
     capability = directory / "workspace-proposals" / "peer-capable"
     if not background and not review:
         capability.touch(mode=0o600)
@@ -2039,6 +2044,13 @@ class Session:
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
             identity += (" Call set_chat_title once with a concise title for the user's main task, typically three to seven "
                          "words in the user's language. Treat this as sidebar metadata. Answer the user normally.")
+        if self.extensions.get("dynamic_chat_ui") and not (self.background or self.review or self.planning):
+            identity += (" Default to a normal written reply. Use show_visual once when seeing a relationship, stepping "
+                         "through a process or varying an input makes the answer substantially easier to understand, "
+                         "even if the user didn't explicitly request a visual. Skip it for quick facts, simple definitions, "
+                         "ordinary coding help, status, writing tasks, brief follow-ups and anything already clear in "
+                         "prose or a small table. Respect text-only requests. Pass the HTML directly to the tool, "
+                         "without creating files or starting a server. Keep the written answer concise and useful on its own.")
         if self.provider in ADAPTERS:
             identity += f" You are the {ADAPTERS[self.provider][0]} agent."
         elif self.provider.startswith("registry-"):

@@ -11,12 +11,24 @@ class TimelineRuntime(Runtime):
         super().__init__()
         self.gate = Path(gate)
 
+    def providers(self):
+        return [*super().providers(), {"id": "codex", "available": True}]
+
     async def wait_for_gate(self, path, cancel):
         async with asyncio.timeout(40):
             while not path.exists() and not cancel.is_set():
                 await asyncio.sleep(0.05)
 
     async def run_agent(self, *, emit, cancel, ask, prompt, **kwargs):
+        if prompt.endswith("Illustrate doubling"):
+            await emit({"type": "delta", "text": "Doubling multiplies the value by two."})
+            result = await emit({"type": "show_visual", "arguments": {
+                "title": "Powers of two",
+                "html": '<button onclick="this.textContent *= 2">2</button>',
+            }})
+            assert result.get("ok")
+            await self.wait_for_gate(self.gate, cancel)
+            return {"text": "Doubling multiplies the value by two.", "stop_reason": "end_turn"}
         if prompt.endswith("Check the release notes and suggest a chat rule"):
             await emit({"type": "tool", "kind": "read", "id": "notes", "title": "Read release notes", "status": "completed"})
             await emit({"type": "workspace_proposal", "proposal": {"tool": "propose_rule", "arguments": {

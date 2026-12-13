@@ -12,7 +12,7 @@ from .store import Problem
 
 ACTIVE = {"queued", "starting", "running", "waiting", "cancelling"}
 OUTSTANDING = {"pending", "checking", "applying", "sending", "unconfirmed"}
-CHILDREN = ("run", "message", "chat_event", "approval", "memory", "visual_reminder", "goal", "watch", "tonight", "preview", "github_feedback_source", "review_check", "github_ci_poll")
+CHILDREN = ("run", "message", "chat_visual", "chat_event", "approval", "memory", "visual_reminder", "goal", "watch", "tonight", "preview", "github_feedback_source", "review_check", "github_ci_poll")
 
 
 def activity_at(chat):

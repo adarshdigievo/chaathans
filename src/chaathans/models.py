@@ -258,6 +258,7 @@ class ProviderAvailability(Input):
 
 class Preferences(Input):
     chat_image_previews: bool | None = None
+    dynamic_chat_ui: bool = Field(default=False, strict=True)
     appshot_read_text: bool | None = None
     browser_profile: Literal["private", "saved"] | None = None
     suggest_rules: bool | None = None

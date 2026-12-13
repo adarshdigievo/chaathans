@@ -15,12 +15,14 @@ test('the handshake binds controls to the actual loopback service', () => {
   assert.equal(isTrusted('http://127.0.0.1:51114/', origin), false);
 });
 
-test('workspace frames open enabled documents and approval previews on this host', () => {
+test('workspace frames open enabled documents, approval previews and reply visuals on this host', () => {
   const origin = 'http://127.0.0.1:51113';
   const id = '0'.repeat(32);
   assert.equal(isWorkspaceDocument(origin + '/api/extensions/' + id + '/document?message=reply#bridge=key', origin), true);
   assert.equal(isWorkspaceDocument(origin + '/api/approvals/' + id + '/interface-preview#bridge=key', origin), true);
+  assert.equal(isWorkspaceDocument(origin + '/api/messages/' + id + '/visual', origin), true);
   for (const route of ['/api/state', '/api/extensions/' + id + '/interface-preview', '/api/approvals/' + id + '/approve',
+    '/api/messages/not-an-id/visual', '/api/messages/' + id + '/undo-memory', '/api/messages/' + id + '/visual/extra',
     '/api/approvals/not-an-id/interface-preview', '/api/approvals/' + id + '/interface-preview/extra']) {
     assert.equal(isWorkspaceDocument(origin + route, origin), false);
   }

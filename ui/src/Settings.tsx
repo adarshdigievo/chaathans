@@ -15,6 +15,7 @@ import { MemoryConditions } from "./RunMemory";
 import { MemoryMarkdown } from "./MemoryMarkdown";
 import { useMemoryResource } from "./useMemoryResource";
 import { useProviderOptions } from "./useProviderOptions";
+import { useSavedPreference } from "./useSavedPreference";
 import { ReviewProfiles } from "./ReviewProfiles";
 import { RoleHelpRow } from "./RoleWatchHelp";
 import { PreferredEditor } from "./ProjectEditor";
@@ -29,6 +30,7 @@ Info,
 Clock3,
 Download,
 ExternalLink,
+FlaskConical,
 Folder,
 Globe2,
 Layers,
@@ -604,6 +606,8 @@ export function Settings({
     }
   }
   const save = (v: object, onSaved?: () => void) => act(() => api("/preferences", "PATCH", v), onSaved);
+  const [dynamicChat, setDynamicChat] = useSavedPreference(pref.dynamic_chat_ui === true,
+    value => save({dynamic_chat_ui:value}));
   const groups = [
     ["Appearance", Palette],
     ["Agents", Layers],
@@ -612,6 +616,7 @@ export function Settings({
     ["Extensions", Box],
     ["Computer & browser", Monitor],
     ["Devices", CompanionsIcon],
+    ["Experimental", FlaskConical],
     ["Updates", Download],
     ["About", Info],
   ] as const;
@@ -935,6 +940,14 @@ export function Settings({
           {tab === "Computer & browser" && <ComputerBrowserSettings preferences={pref} save={save} busy={busy}
             configureTools={preset => { switchTab("Extensions"); setToolPreset(preset); }}/>}
           {tab === "Devices" && <CompanionSettings data={data} />}
+          {tab === "Experimental" && (
+            <Row title="Dynamic chat UI"
+              detail="Let agents add a diagram, chart or interactive example when it helps explain an answer. Most replies stay text only."
+              hint="Visuals can run agent-written JavaScript in an isolated frame. Turning this off hides existing visuals and stops agents from adding new ones.">
+              <input type="checkbox" role="switch" aria-label="Dynamic chat UI" disabled={busy}
+                checked={dynamicChat} onChange={e => setDynamicChat(e.target.checked)}/>
+            </Row>
+          )}
           {tab === "Updates" && <Updates data={data} />}
           {tab === "About" && <About/>}
           {error && (
