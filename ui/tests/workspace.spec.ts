@@ -3277,6 +3277,26 @@ test("recurring watch and digest links focus the exact run and return to their s
   await expect(assessment).toBeFocused();
 });
 
+test("large source previews keep line links bounded and open the cited page", async ({page,workspace}) => {
+  const folder = join(workspace.dir,"Long source");
+  await mkdir(folder);
+  await writeFile(join(folder,"rows.txt"),Array.from({length:20001},(_,i)=>"row "+(i+1)).join("\n"));
+  await page.goto(workspace.url);
+  const response = await page.request.post(new URL("/api/projects",page.url()).href,{data:{path:folder}});
+  expect(response.ok()).toBeTruthy();
+  const project = await response.json();
+  await page.goto(workspace.url+"#/files?project="+project.id+"&path=rows.txt&line=19345");
+  const source = page.getByLabel("File contents");
+  await expect(source.locator("mark")).toHaveText("row 19345");
+  expect(await source.locator("a").count()).toBeLessThanOrEqual(1000);
+  await page.getByRole("link",{name:"Next lines"}).click();
+  await expect(source.locator("mark")).toHaveText("row 20001");
+  await expect(page.getByRole("link",{name:"Next lines"})).toHaveCount(0);
+  await page.getByRole("link",{name:"Previous lines"}).click();
+  await expect(source.locator("mark")).toHaveText("row 19001");
+  await expect(source.locator("a").last()).toHaveAttribute("href",/line=20000$/);
+});
+
 test("project navigation keeps five full pages aligned and docks diffs on demand", async ({page,workspace},info) => {
   const folder = join(workspace.dir,"Juniper SDK");
   await mkdir(folder);

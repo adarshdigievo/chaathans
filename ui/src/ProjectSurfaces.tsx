@@ -71,25 +71,48 @@ function NoProject() {
 export function ProjectFilesSurface({ project, initialPath = "", initialLine }: SurfaceProps & {initialLine?:number}) {
   return project ? <FileBrowser key={JSON.stringify([project.id,initialPath,initialLine])} project={project} initialPath={initialPath} initialLine={initialLine}/> : <NoProject />;
 }
+const sourcePageSize = 1000;
+
+// Index page boundaries without allocating one string or DOM node per line of a large file.
+function sourcePage(content:string, line?:number) {
+  const offsets = [0];
+  let total = 1;
+  for (let i = content.indexOf("\n"); i !== -1; i = content.indexOf("\n", i+1)) {
+    if (total % sourcePageSize === 0) offsets.push(i+1);
+    total++;
+  }
+  const page = line && line <= total ? Math.floor((line-1)/sourcePageSize) : 0;
+  const end = offsets[page+1];
+  const lines = content.slice(offsets[page], end === undefined ? undefined : end-1).split("\n");
+  return {lines, start:page*sourcePageSize+1, total};
+}
+
 // Workspace polling shouldn't rebuild a link for every line of an unchanged preview.
 const CitedSource = memo(function CitedSource({content, line, project, path}: {content:string; line?:number; project:string; path:string}) {
   const target = useRef<HTMLElement>(null);
-  const lines = content.split("\n");
+  const {lines, start, total} = sourcePage(content, line);
+  const last = start + lines.length - 1;
+  const href = (n:number) => routeHash({view:"files",project,path,line:n});
   useLayoutEffect(() => {
     if (!target.current) return;
     target.current.focus({preventScroll:true});
     target.current.scrollIntoView({block:"nearest"});
   }, [line, content]);
-  const digits = String(lines.length).length;
+  const digits = String(total).length;
   return <>
-    {line && line > lines.length ? <p role="status">Line {line} is outside this preview.</p> : null}
+    {line && line > total ? <p role="status">Line {line} is outside this preview.</p> : null}
+    {total > sourcePageSize && <nav className="source-pages meta" aria-label="Source pages">
+      {start > 1 && <a href={href(start-sourcePageSize)}>Previous lines</a>}
+      <span>Lines {start}–{last} of {total}</span>
+      {last < total && <a href={href(last+1)}>Next lines</a>}
+    </nav>}
     <pre tabIndex={0} aria-label="File contents" className="numbered-source"><code>{lines.map((text,i) => {
-      const n = i+1;
+      const n = start+i;
       return <Fragment key={n}>
-        <a className="source-line" href={routeHash({view:"files",project,path,line:n})} tabIndex={-1}
+        <a className="source-line" href={href(n)} tabIndex={-1}
           data-line={n} style={{width:digits+"ch"}} aria-label={"Link to line "+n} title={"Line "+n+" · Copy link from the context menu"}/>
         {line === n ? <mark ref={target} tabIndex={-1} aria-label={"Line " + n}>{text || " "}</mark> : text}
-        {n < lines.length && "\n"}
+        {n < total && "\n"}
       </Fragment>;
     })}</code></pre>
   </>;
@@ -134,7 +157,7 @@ function FileBrowser({ project, initialPath, initialLine }: { project: Project; 
             a:({href,children}) => <PreviewLink href={href} projectId={project.id}>{children}</PreviewLink>,
           }}>{body.data.content}</Markdown>
         </article> : body.data.content ? <CitedSource content={body.data.content} line={file === initialPath ? initialLine : undefined} project={project.id} path={file}/> : <p className="meta">Empty file.</p>}
-        {body.data.truncated && <p className="meta">Showing the first 160 KB.</p>}
+        {body.data.truncated && <p className="meta">This preview contains only the beginning of the file.</p>}
       </> : <Loading error={body?.error} />}
     </section>}
   </section>;
