@@ -3,13 +3,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-function windowsDataDirectory(local) {
+function windowsDataDirectory(local, migrate) {
   // Squirrel can replace the entire Chaathans installation on reinstall.
-  // Keep a pre-existing workspace discoverable without moving a live database.
+  // The Python host owns the workspace lock and the SQLite snapshot.
   const current = path.join(local, 'ChaathansData');
   const legacy = path.join(local, 'Chaathans');
   if (!fs.existsSync(path.join(current, 'workspace.sqlite3')) && fs.existsSync(path.join(legacy, 'workspace.sqlite3'))) {
-    return legacy;
+    migrate(local);
+    if (!fs.existsSync(path.join(current, 'workspace.sqlite3'))) throw new Error('Workspace migration incomplete.');
   }
   return current;
 }

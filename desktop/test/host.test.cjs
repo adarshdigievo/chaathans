@@ -14,10 +14,16 @@ test('new Windows data survives installer directory replacement and existing dat
   fs.writeFileSync(path.join(legacy, 'Update.exe'), '');
   assert.equal(windowsDataDirectory(root), current);
   fs.writeFileSync(path.join(legacy, 'workspace.sqlite3'), 'existing');
-  assert.equal(windowsDataDirectory(root), legacy);
-  fs.mkdirSync(current);
+  assert.throws(() => windowsDataDirectory(root, () => { throw new Error('locked'); }), /locked/);
+  assert.throws(() => windowsDataDirectory(root, () => {}), /migration/i);
+  assert.equal(windowsDataDirectory(root, local => {
+    assert.equal(local, root);
+    fs.mkdirSync(current);
+    fs.copyFileSync(path.join(legacy, 'workspace.sqlite3'), path.join(current, 'workspace.sqlite3'));
+  }), current);
+  assert.equal(fs.readFileSync(path.join(current, 'workspace.sqlite3'), 'utf8'), 'existing');
   fs.writeFileSync(path.join(current, 'workspace.sqlite3'), 'new');
-  assert.equal(windowsDataDirectory(root), current);
+  assert.equal(windowsDataDirectory(root, () => assert.fail('already migrated')), current);
   fs.rmSync(legacy, {recursive:true});
   assert.equal(windowsDataDirectory(root), current);
   assert.equal(fs.readFileSync(path.join(current, 'workspace.sqlite3'), 'utf8'), 'new');

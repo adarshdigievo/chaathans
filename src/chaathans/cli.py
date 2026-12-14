@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import socket
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -120,7 +121,10 @@ def main():
     host = commands.add_parser("serve", help="Start a local workspace host")
     host.add_argument("--host", choices=("127.0.0.1", "::1", "localhost"), default="127.0.0.1")
     host.add_argument("--port", type=int, default=0)
-    host.add_argument("--data-dir", type=Path, default=default_directory())
+    host.add_argument("--data-dir", type=Path)
+    if sys.platform == "win32":
+        migration = commands.add_parser("_migrate-windows-data", help=argparse.SUPPRESS)
+        migration.add_argument("local", type=Path)
     agents = commands.add_parser("agents", help="Manage headless coding-agent adapters")
     agents.add_argument("action", choices=["install"])
     extensions = commands.add_parser("extensions", help="List or import workspace extensions")
@@ -154,6 +158,20 @@ def main():
             operation.add_argument("cols", type=int)
             operation.add_argument("rows", type=int)
     args = parser.parse_args()
+    default_host = args.command == "serve" and args.data_dir is None
+    if args.command == "_migrate-windows-data" or (
+        default_host and sys.platform == "win32" and not os.environ.get("CHAATHANS_DATA_DIR")
+    ):
+        from .windows_data import migrate
+
+        try:
+            migrate(default_directory().parent if default_host else args.local)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            parser.exit(1, f"Cannot copy the legacy Windows workspace: {exc}\n")
+        if not default_host:
+            return
+    if default_host:
+        args.data_dir = default_directory()
     if args.command in ("_desktop-agent-terminal", "_terminal-operation"):
         from . import sidebar_terminal
         values = (args.operation, args.directory, args.scope, args.key_name)

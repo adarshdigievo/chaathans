@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import functools
 import hashlib
 import hmac
 import json
@@ -61,7 +60,6 @@ def agents_dir():
     return installed_agents_directory()
 
 
-@functools.lru_cache(maxsize=1)
 def windows_desktop_codex():
     """Look up the current user's registered Codex desktop release without launching PowerShell."""
     import winreg

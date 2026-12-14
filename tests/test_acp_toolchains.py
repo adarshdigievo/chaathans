@@ -43,6 +43,23 @@ def test_codex_desktop_preferred_over_stale_launcher_only(monkeypatch, tmp_path)
     assert agent_runtime.executable("codex") == str(launcher)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex discovery")
+def test_codex_store_update_refreshes_registry_path(tmp_path, monkeypatch):
+    import winreg
+    from contextlib import nullcontext
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(winreg, "OpenKey", lambda *args: nullcontext("key"))
+    monkeypatch.setattr(winreg, "QueryInfoKey", lambda key: (1, 0, 0))
+    monkeypatch.setattr(winreg, "EnumKey", lambda *args: name)
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda *args: (str(tmp_path / name), winreg.REG_SZ))
+    for version in (1, 2):
+        name = f"OpenAI.Codex_{version}.0_x64__2p2nqsd0c76g0"
+        cli = executable(tmp_path / name / "app/resources/codex.exe")
+        assert agent_runtime.windows_desktop_codex() == str(cli)
+        cli.unlink()
+
+
 def executable(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"fixture")

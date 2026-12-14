@@ -238,11 +238,20 @@ def checkout_state(project, proposal, store):
     content = None if proposal.get("delete") else proposal["content"].encode()
     if proposal.get("binary_digest"):
         content = artifacts.read(store.directory, proposal["binary_digest"])
-    elif (proposal.get("feedback_target") and base != proposal["base_sha256"]
-          and windows_github_base(current, proposal["base_sha256"])):
-        # A PR can be checked out after the draft was prepared from its Git blob.
-        # Keep the raw bytes in current for the final race check before replacement.
-        base = proposal["base_sha256"]
+    else:
+        if (proposal.get("feedback_target") and base != proposal["base_sha256"]
+                and windows_github_base(current, proposal["base_sha256"])):
+            # A PR can be checked out after the draft was prepared from its Git blob.
+            # Keep the raw bytes in current for the final race check before replacement.
+            base = proposal["base_sha256"]
+        # Only adapt plain LF text to a uniformly CRLF checkout. A late PR
+        # checkout may not have been available when the draft was generated.
+        if (os.name == "nt" and current and content and b"\r\n" in current
+                and b"\n" not in current.replace(b"\r\n", b"") and b"\r" not in content
+                and b"\0" not in current and b"\0" not in content):
+            content = content.replace(b"\n", b"\r\n")
+            if len(content) > acp_workspace.MAX_FILE:
+                raise Problem(422, "The proposed file exceeds the size limit with Windows line endings.")
     if base != proposal["base_sha256"] and not (proposal.get("applying") and current == content):
         raise Problem(409, "The destination changed. Ask the agent for a fresh draft.")
     return target, current, base, content
@@ -289,6 +298,7 @@ def decide_draft(store, identifier, *, approve):
                 stale_reason = STALE_EVAL
                 raise Problem(409, stale_reason)
             store.update("approval", identifier, applying=True,
+                         result_sha256=digest(content) if content is not None else None,
                          **({"applied_checkout": project["path"]} if proposal.get("feedback_target") else {}))
             if proposal.get("delete"):
                 if (

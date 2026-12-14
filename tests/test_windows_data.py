@@ -1,0 +1,121 @@
+import os
+import sqlite3
+import sys
+from contextlib import closing
+
+import pytest
+
+from chaathans import cli
+from chaathans.store import Store
+
+
+def migrate(monkeypatch, local):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["chaathans", "_migrate-windows-data", str(local)])
+    cli.main()
+
+
+def test_serve_migrates_only_the_default_workspace(tmp_path, monkeypatch):
+    old, new = tmp_path / "Chaathans", tmp_path / "ChaathansData"
+    with closing(Store(old)):
+        pass
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    selected = []
+
+    async def serve(args):
+        selected.append(args.data_dir)
+        return 0
+
+    def launch(*options):
+        monkeypatch.setattr(sys, "argv", ["chaathans", "serve", *options])
+        with pytest.raises(SystemExit) as exit:
+            cli.main()
+        assert exit.value.code == 0
+
+    monkeypatch.setattr(cli, "serve", serve)
+    monkeypatch.setenv("CHAATHANS_DATA_DIR", str(tmp_path / "custom"))
+    launch()
+    monkeypatch.delenv("CHAATHANS_DATA_DIR")
+    launch("--data-dir", str(old))
+    assert not new.exists()
+    launch()
+    assert selected == [tmp_path / "custom", old, new]
+    assert (new / "workspace.sqlite3").is_file()
+
+
+def test_migration_copies_workspace_and_profile_once_without_installer_files(tmp_path, monkeypatch):
+    old, new = tmp_path / "Chaathans", tmp_path / "ChaathansData"
+    with closing(Store(old)) as store:
+        store.set_setting("test", "kept")
+    for name in ("artifacts/ab/file", "desktop/composer-drafts/draft", "chat-workspaces/id/file", "backups/db",
+                 "Update.exe", "app-1.0.0/Chaathans.exe", "packages/RELEASES"):
+        target = old / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_bytes(b"original")
+    migrate(monkeypatch, tmp_path)
+    assert not (new / "Update.exe").exists() and not (new / "app-1.0.0").exists() and not (new / "packages").exists()
+    assert (old / "workspace.sqlite3").exists() and (old / "Update.exe").is_file()
+    for name in ("artifacts/ab/file", "desktop/composer-drafts/draft", "chat-workspaces/id/file", "backups/db"):
+        assert (new / name).read_bytes() == b"original"
+    with closing(Store(new)) as store:
+        assert store.setting("test", None) == "kept"
+        store.set_setting("test", "new")
+    migrate(monkeypatch, tmp_path)
+    with closing(Store(new)) as store:
+        assert store.setting("test", None) == "new"
+
+
+def test_migration_stops_on_active_host_and_never_publishes_incomplete_data(tmp_path, monkeypatch):
+    old, new = tmp_path / "Chaathans", tmp_path / "ChaathansData"
+    with closing(Store(old)) as store:
+        store.set_setting("test", "kept")
+        with pytest.raises(SystemExit) as blocked:
+            migrate(monkeypatch, tmp_path)
+        assert blocked.value.code == 1
+        assert not new.exists()
+    import shutil
+    (old / "artifacts").mkdir()
+    (old / "artifacts/file").write_bytes(b"attachment")
+    with monkeypatch.context() as patch:
+        def interrupted(*args, **kwargs):
+            raise OSError("disk full")
+        patch.setattr(shutil, "copytree", interrupted)
+        with pytest.raises(SystemExit) as failure:
+            migrate(patch, tmp_path)
+        assert failure.value.code == 1
+    assert not new.exists() and (old / "artifacts/file").is_file()
+    new.mkdir()
+    (new / "unrelated").write_bytes(b"keep")
+    with pytest.raises(SystemExit):
+        migrate(monkeypatch, tmp_path)
+    assert (new / "unrelated").read_bytes() == b"keep" and not (new / "workspace.sqlite3").exists()
+
+
+def test_migration_keeps_committed_wal_rows_and_refuses_corrupt_input(tmp_path, monkeypatch):
+    old, new = tmp_path / "Chaathans", tmp_path / "ChaathansData"
+    old.mkdir()
+    db = old / "workspace.sqlite3"
+    db.write_bytes(b"damaged")
+    with pytest.raises(SystemExit) as failure:
+        migrate(monkeypatch, tmp_path)
+    assert failure.value.code == 1 and not new.exists()
+    db.unlink()
+    with closing(sqlite3.connect(db)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE saved AS SELECT 42 AS value")
+        writer.commit()
+        migrate(monkeypatch, tmp_path)
+    with closing(sqlite3.connect(new / "workspace.sqlite3")) as copy:
+        assert copy.execute("SELECT value FROM saved").fetchone() == (42,)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks may require Developer Mode")
+def test_migration_does_not_follow_links_outside_the_workspace(tmp_path, monkeypatch):
+    old = tmp_path / "Chaathans"
+    with closing(Store(old)):
+        pass
+    (old / "artifacts").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(SystemExit) as error:
+        migrate(monkeypatch, tmp_path)
+    assert error.value.code == 1 and not (tmp_path / "ChaathansData").exists()

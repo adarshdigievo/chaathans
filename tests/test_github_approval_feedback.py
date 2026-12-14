@@ -22,6 +22,37 @@ def test_github_checkout_line_endings_do_not_hide_other_changes():
     assert not windows_github_base(None, expected)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows checkout line endings")
+@pytest.mark.parametrize("source", ["local", "github", "feedback"])
+def test_windows_draft_keeps_crlf_and_records_actual_digest(tmp_path, monkeypatch, source):
+    from contextlib import closing
+    from chaathans import drafts
+
+    root = tmp_path / "project"
+    root.mkdir()
+    target = root / "run.cmd"
+    target.write_bytes(b"@echo off\r\necho old\r\n")
+    original = target.read_bytes()
+    expected = b"@echo off\r\necho new\r\n"
+    monkeypatch.setattr(drafts, "matches_github_project", lambda *args: True)
+    with closing(Store(tmp_path / "data")) as store:
+        project = store.add("project", path=str(root.resolve()), name="test")
+        run = store.add("run", project_id=project["id"], chat_id="chat", status="completed",
+                        github_work={"local": None, "github": "issue", "feedback": "feedback_fix"}[source])
+        base = original if source == "local" else original.replace(b"\r\n", b"\n")
+        if source == "feedback":
+            monkeypatch.setattr(drafts.github_drafts, "original", lambda *args: (base, {"ref": "test"}))
+            monkeypatch.setattr(drafts.github_drafts, "checkout_hint", lambda _: "Ready")
+            monkeypatch.setattr(drafts.github_drafts, "require_checkout", lambda *args: root)
+        proposal = drafts.create_draft(store, run, {"path": "run.cmd", "base_sha256": digest(base),
+                                                   "content": "@echo off\necho new\n"})
+        assert proposal["status"] != "stale"
+        store.update("approval", proposal["id"], status="pending")
+        receipt = drafts.apply_draft(store, proposal["id"])
+        assert target.read_bytes() == expected
+        assert receipt["result_sha256"] == digest(expected)
+
+
 def seed(store, project, chat, value, **writer_fields):
     writer = store.add("run", chat_id=chat["id"], project_id=project["id"], status="completed",
                        title="Review the issue", summary="Proposed a response.", evidence=[],

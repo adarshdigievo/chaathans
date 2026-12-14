@@ -1,5 +1,6 @@
 const { app, autoUpdater, BrowserWindow, desktopCapturer, globalShortcut, nativeImage, systemPreferences, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, session, shell, Tray, WebContentsView } = require('electron');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
@@ -43,19 +44,38 @@ if (process.platform === 'win32' && !process.windowsStore) {
   app.setAppUserModelId(squirrel ? 'com.squirrel.Chaathans.Chaathans' : 'dev.chaathans.desktop');
 }
 app.enableSandbox();
-const dataDir = process.env.CHAATHANS_DATA_DIR || (
-  process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support', packaged ? 'Chaathans' : 'Chaathans Development') :
-  process.platform === 'win32' ? windowsDataDirectory(process.env.LOCALAPPDATA || app.getPath('appData')) :
-  path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'chaathans')
-);
+const root = path.resolve(__dirname, '../..');
+const resources = process.resourcesPath;
+const embeddedPython = path.join(resources, 'runtime/python/python.exe');
+const portable = packaged && process.platform === 'win32' && fs.existsSync(embeddedPython);
+const executable = portable ? embeddedPython : packaged
+  ? path.join(resources, 'runtime', process.platform === 'win32' ? 'chaathans-service.exe' : 'chaathans-service')
+  : path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+const serviceArgs = portable ? ['-I', '-m', 'chaathans.cli'] : packaged ? [] : ['-m', 'chaathans.cli'];
+
+function windowsWorkspace() {
+  const local = process.env.LOCALAPPDATA || app.getPath('appData');
+  // Squirrel lifecycle events must not open the workspace or delay an install.
+  if (process.argv[1]?.startsWith('--squirrel-')) return path.join(local, 'Chaathans');
+  return windowsDataDirectory(local, folder => {
+    execFileSync(executable, [...serviceArgs, '_migrate-windows-data', folder], { windowsHide: true, stdio: 'pipe' });
+  });
+}
+
+let dataDir;
 try {
+  dataDir = process.env.CHAATHANS_DATA_DIR || (
+    process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support', packaged ? 'Chaathans' : 'Chaathans Development') :
+    process.platform === 'win32' ? windowsWorkspace() :
+    path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'chaathans')
+  );
   // Create the chat database's parent privately before Chromium creates its profile.
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   app.setPath('userData', path.join(dataDir, 'desktop'));
 } catch {
   if (offscreenTest || backgroundLaunch) console.error('Chaathans could not open the workspace.');
-  else dialog.showErrorBox('Chaathans could not open the workspace', `Check that you can write to this folder:
-${dataDir}`);
+  else dialog.showErrorBox('Chaathans could not open the workspace', dataDir ? `Check that you can write to this folder:
+${dataDir}` : 'Could not copy the existing workspace to ChaathansData. Close other Chaathans hosts, check disk space and make sure the destination is empty. The original workspace was kept.');
   app.exit(1);
 }
 let win, trustedSession, origin, initialUrl, host, updater, timer, tray;
@@ -216,15 +236,7 @@ async function setup() {
   if (process.platform === 'darwin' && process.defaultApp) {
     app.dock.setIcon(nativeImage.createFromPath(path.join(__dirname, '../assets/chaathans.png')));
   }
-  const root = path.resolve(__dirname, '../..');
   trustedHandler('notifications:preview-sound', kind => chimes.play(kind));
-  const resources = process.resourcesPath;
-  const embeddedPython = path.join(resources, 'runtime/python/python.exe');
-  const portable = packaged && process.platform === 'win32' && fs.existsSync(embeddedPython);
-  const executable = portable ? embeddedPython : packaged
-    ? path.join(resources, 'runtime', process.platform === 'win32' ? 'chaathans-service.exe' : 'chaathans-service')
-    : path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
-  const serviceArgs = portable ? ['-I', '-m', 'chaathans.cli'] : packaged ? [] : ['-m', 'chaathans.cli'];
   const node = process.platform === 'win32' ? 'node.exe' : 'node';
   const env = hostEnv(packaged ? path.join(resources, 'runtime/agents') : path.join(root, 'agents'),
     packaged ? path.join(resources, 'runtime', node) : path.join(root, 'desktop/node_modules/node/bin', node), dataDir);

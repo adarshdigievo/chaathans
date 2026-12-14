@@ -18,7 +18,9 @@ On Windows the native minimize, maximize and close controls share the workspace 
 
 The default host data directory is `~/Library/Application Support/Chaathans` on macOS, `%LOCALAPPDATA%\ChaathansData` on Windows and `$XDG_DATA_HOME/chaathans` on Linux. Linux defaults to `~/.local/share/chaathans`. For a disposable workspace, set `CHAATHANS_DATA_DIR` when launching the app or CLI. Each data directory has one active host.
 
-Windows Setup can replace the entire `%LOCALAPPDATA%\Chaathans` installation directory. If that legacy folder contains `workspace.sqlite3` and the new location has no database, the app continues to use the legacy location. Before reinstalling or uninstalling an older release, quit all hosts and back up the legacy workspace outside the installation folder. Use `CHAATHANS_DATA_DIR` to select a restored workspace.
+Windows Setup can replace the entire `%LOCALAPPDATA%\Chaathans` installation directory. On the first ordinary launch, the desktop app or `chaathans serve` copies an existing default workspace to `%LOCALAPPDATA%\ChaathansData` and verifies the database. The original stays in place. Close other hosts first and allow enough disk space for a second copy. An existing destination database takes priority. If the destination contains other files without a database, back them up and clear the conflict before retrying.
+
+Back up the legacy folder outside the installation directory **before** reinstalling or uninstalling an older release that has never run this migration. Explicit `--data-dir` and `CHAATHANS_DATA_DIR` selections skip migration.
 
 ## Build and test
 
