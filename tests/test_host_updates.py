@@ -75,17 +75,33 @@ def test_automatic_checks_are_batched_cached_and_opt_out_survives_restart(tmp_pa
     with client(tmp_path) as http:
         assert not http.get("/api/state").json()["host_update"]["automatic"]
         assert len(calls) == 2
-        monkeypatch.setattr(host_updates, "latest_release", lambda: "0.1.0")
-        report = post(http, "/host/updates/check")
-        assert not report["available"] and report["latest"] == "0.1.0"
 
         def offline():
             raise RuntimeError("private networking details")
 
         monkeypatch.setattr(host_updates, "latest_release", offline)
         report = post(http, "/host/updates/check")
-        assert report["checked_at"] and report["latest"] is None and not report["available"]
+        assert report["checked_at"] and report["latest"] == "0.1.1" and report["available"]
+        assert report["check_failed"]
         assert "private networking details" not in str(report)
+    with client(tmp_path) as http:
+        assert http.get("/api/state").json()["host_update"]["available"]
+        monkeypatch.setattr(host_updates, "latest_release", lambda: "0.1.0")
+        report = post(http, "/host/updates/check")
+        assert not report["available"] and report["latest"] == "0.1.0" and not report["check_failed"]
+
+
+def test_checkout_without_installed_metadata(tmp_path, monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(host_updates, "distribution", missing)
+    with client(tmp_path) as http:
+        update = http.get("/api/state").json()["host_update"]
+        assert update["installation"] == "source" and not update["automatic"]
+        assert "command" not in update
 
 
 def test_python_checks_require_authentication_and_are_disabled_for_desktop(tmp_path):
@@ -204,7 +220,8 @@ def test_custom_workspace_upgrade_steps_keep_the_path_as_one_argument(tmp_path, 
     with client(folder) as http:
         command = http.get("/api/state").json()["host_update"]["command"]
         if sys.platform == "win32":
-            assert command == "chaathans upgrade --data-dir '" + str(folder.resolve()).replace("'", "''") + "'"
+            assert command == ("& '" + sys.executable.replace("'", "''") + "' -I -m chaathans upgrade --data-dir '"
+                               + str(folder.resolve()).replace("'", "''") + "'")
         else:
             assert shlex.split(command) == ["chaathans", "upgrade", "--data-dir", str(folder.resolve())]
 

@@ -50,6 +50,8 @@ Wait for active work to finish and stop every host using this installation. In t
 
 `chaathans upgrade` checks the workspace lock, backs up an existing database in the workspace’s `backups` folder and uses the original package manager. If you had the packaged adapters installed, the new version refreshes them. The database backup doesn’t include files stored outside SQLite.
 
+On Windows, copy the PowerShell command from **Settings → Updates** for a synchronous upgrade. It runs the installed interpreter directly so Windows can replace `chaathans.exe`. If you run `chaathans upgrade` instead, the launcher starts a separate process and returns before installation finishes. Keep the terminal open and wait for the restart instructions. Use the PowerShell command in scripts that need the final exit code.
+
 Restart `chaathans serve` with the same options and open the new sign-in URL.
 
 ## Connect an agent

@@ -341,7 +341,7 @@ function HostUpdates({data, busy, act}: {
     enabled => act(() => api("/host/updates/automatic", "POST", {enabled})));
   if (!host) return <p className="meta">Open Settings → Updates in the desktop app that runs this workspace.</p>;
   const {checked_at, latest, available} = host;
-  const failed = checked_at && !latest;
+  const failed = host.check_failed || (checked_at && !latest);
   const when = relative(checked_at);
   return <>
     <Row title="Chaathans host" detail={"Version " + host.version + (checked_at
@@ -351,7 +351,8 @@ function HostUpdates({data, busy, act}: {
         {busy ? "Checking…" : failed ? "Try again" : "Check for updates"}
       </button>
     </Row>
-    {failed ? <p className="inline-error" role="alert">Could not verify the latest stable release on PyPI.</p> :
+    {failed ? <p className="inline-error" role="alert">Could not verify the latest stable release on PyPI.
+      {available && " The last successful check found version " + latest + "."}</p> :
       <p className="meta update-status" role="status">{available ? "Version " + latest + " is available on PyPI."
         : latest ? "No newer stable release on PyPI." : "Check PyPI for a stable release."}</p>}
     <Row title="Check automatically" detail="Check PyPI every six hours while the workspace is open.">

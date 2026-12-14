@@ -59,11 +59,6 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   let announced = status.availableVersion;
   function once(action) {
     if (!work) work = action().catch(error => {
-      if (github && status.status === 'checking') {
-        status.availableVersion = null;
-        delete saved.githubOffer;
-        try { save(); } catch { /* Preserve the original check error. */ }
-      }
       set('error', error.message || 'The update failed. Try again.');
       return state();
     }).finally(() => {
@@ -83,8 +78,8 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       if (github) {
         githubRelease = null;
         // A window opening during a refresh should still see the last known version.
-        Object.assign(status, { notes: '', progress: null, githubReleasePageOnly: false });
         const latest = await latestGitHubRelease({ platform, arch, appImage, executablePath }, fetcher);
+        Object.assign(status, { notes: '', progress: null, githubReleasePageOnly: false });
         if (latest && compareVersions(latest.version, version) > 0) {
           githubRelease = latest;
           Object.assign(status, { availableVersion: latest.version, notes: latest.notes, githubReleasePageOnly: !latest.asset });
@@ -104,7 +99,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     });
   }
   async function download() {
-    if (github && !githubRelease && status.status === 'available') {
+    if (github && !githubRelease && status.availableVersion && ['available', 'error'].includes(status.status)) {
       const { availableVersion, githubReleasePageOnly } = status;
       const refreshed = await check();
       // A changed version or action needs a new click.

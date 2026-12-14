@@ -7,7 +7,7 @@ import shlex
 import sys
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
-from importlib.metadata import distribution
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -26,7 +26,10 @@ MANUAL_UPGRADE = {
 
 
 def installation():
-    package = distribution("chaathans")
+    try:
+        package = distribution("chaathans")
+    except PackageNotFoundError:
+        return "source"
     prefix = Path(sys.prefix).resolve()
     tool = (prefix / "uv-receipt.toml").is_file()
     if tool and prefix.name != "chaathans":
@@ -60,6 +63,9 @@ def upgrade_steps(kind, directory):
     if kind in MANUAL_UPGRADE:
         return {"instructions": MANUAL_UPGRADE[kind]}
     command = "chaathans upgrade"
+    if sys.platform == "win32":
+        # Bypass the locked console launcher and wait for the installer's exit code.
+        command = "& '" + sys.executable.replace("'", "''") + "' -I -m chaathans upgrade"
     if directory != default_directory().resolve():
         # Quote the custom workspace for the user's terminal, including PowerShell on Windows.
         path = str(directory)
@@ -108,6 +114,7 @@ class HostUpdates:
         return {
             "version": __version__, "installation": self.kind, **self.steps,
             "automatic": enabled, "checked_at": saved.get("checked_at"),
+            "check_failed": saved.get("check_failed", False),
             "latest": latest, "available": newer(latest),
         }
 
@@ -129,8 +136,10 @@ class HostUpdates:
         try:
             latest = await asyncio.to_thread(latest_release)
         except RuntimeError:
-            latest = None
-        self.store.set_setting("host-release", {"checked_at": now(), "latest": latest})
+            latest = self.store.setting("host-release", {}).get("latest")
+            self.store.set_setting("host-release", {"checked_at": now(), "latest": latest, "check_failed": True})
+        else:
+            self.store.set_setting("host-release", {"checked_at": now(), "latest": latest})
 
     async def close(self):
         if self.task:

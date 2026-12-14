@@ -660,6 +660,7 @@ export interface HostUpdate {
   command?: string;
   instructions?: string;
   checked_at: string | null;
+  check_failed: boolean;
   automatic: boolean;
   latest: string | null;
   available: boolean;

@@ -10,8 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .models import DEFAULT_PROJECT_ROLE
-
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -231,6 +229,8 @@ class Store:
 
     def add(self, collection, *, identifier=None, created_at=None, updated_at=None, **fields):
         if collection == "project":
+            from .models import DEFAULT_PROJECT_ROLE
+
             fields["role_source"] = "explicit" if fields.get("role") else "default"
             fields["role"] = fields.get("role") or DEFAULT_PROJECT_ROLE
         stamp = created_at or now()

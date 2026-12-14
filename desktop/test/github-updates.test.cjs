@@ -107,7 +107,7 @@ test('a failed or untrusted check cannot reuse a previously offered installer', 
     change(release);
     const invalid = await up.check();
     assert.equal(invalid.status, 'error');
-    assert.equal(invalid.availableVersion, null);
+    assert.equal(invalid.availableVersion, version);
     await up.download();
   }
   assert.deepEqual(files, []);
@@ -199,7 +199,24 @@ test('a pending patch survives restart and rechecks the installer before it can 
   assert.equal(installed.state().availableVersion, null);
   release.draft = true;
   assert.equal((await reopened.check()).status, 'error');
-  assert.deepEqual(notices, [version, null]);
+  assert.deepEqual(notices, [version]);
+  assert.equal(updates(deps).state().availableVersion, version);
+  assert.deepEqual(files, []);
+});
+
+test('an offline refresh retains the last offer, never the installer, until a successful check', async t => {
+  const { deps, release, files, opened } = await fixture(t);
+  release.assets = [];
+  const up = updates(deps);
+  await up.check();
+  const offline = updates({ ...deps, fetcher: async () => new Response(null, { status: 503 }) });
+  assert.equal((await offline.download()).status, 'error');
+  assert.equal(offline.state().availableVersion, version);
+  assert.equal(offline.state().githubReleasePageOnly, true);
+  assert.equal(updates(deps).state().availableVersion, version);
+  assert.deepEqual(files, []);
+  assert.deepEqual(opened, []);
+  await updates({ ...deps, fetcher: async () => new Response(null, { status: 404 }) }).check();
   assert.equal(updates(deps).state().availableVersion, null);
 });
 

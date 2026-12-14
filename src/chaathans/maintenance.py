@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -59,6 +60,26 @@ def upgrade_command(kind):
     raise RuntimeError("Could not identify this installation. Use your original package manager.")
 
 
+def resume_windows_upgrade():
+    """Run in the installed interpreter after the console launcher lets go of its file."""
+    from .cli import main
+
+    launcher = Path(sys.argv.pop(1))
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            # Opening without truncating fails while Windows still maps the executable.
+            with launcher.open("r+b"):
+                break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                sys.exit(f"Close other Chaathans processes before upgrading. Windows still locks {launcher}.")
+            time.sleep(0.1)
+        except OSError as exc:
+            sys.exit(str(exc))
+    main()
+
+
 def upgrade(args):
     if args.check:
         latest = host_updates.latest_release()
@@ -75,6 +96,15 @@ def upgrade(args):
             lock_workspace(lock)
         except OSError as exc:
             raise RuntimeError("Another Chaathans host owns this data directory. Stop it before upgrading.") from exc
+        # pip and uv strip .exe from argv[0]. The original launcher waits for
+        # this process, so waiting here for the installer would deadlock.
+        if sys.platform == "win32" and Path(sys.argv[0]).name.lower() in {"chaathans", "chaathans.exe"}:
+            launcher = Path(sys.argv[0]).absolute().with_suffix(".exe")
+            print("Finishing the upgrade in a separate process. Wait for the restart instructions.", flush=True)
+            subprocess.Popen([sys.executable, "-I", "-c",
+                              "from chaathans.maintenance import resume_windows_upgrade; resume_windows_upgrade()",
+                              str(launcher), "upgrade", "--data-dir", str(folder)])
+            return
         database = folder / "workspace.sqlite3"
         if database.is_file():
             # Opening a Store here would migrate the workspace before taking the snapshot.
@@ -90,5 +120,5 @@ def upgrade(args):
         if version == __version__:
             print(f"Chaathans is still at {version}. Check your package index and version constraints if you expected an update.")
         else:
-            print(f"Chaathans {__version__} → {version}")
+            print(f"Chaathans {__version__} -> {version}")
         print("Restart chaathans serve with your usual options.")
