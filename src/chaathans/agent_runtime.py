@@ -65,20 +65,25 @@ def windows_desktop_codex():
     import winreg
 
     packages = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    candidates = []
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, packages) as key:
             for index in range(winreg.QueryInfoKey(key)[0]):
-                name = winreg.EnumKey(key, index)
-                if not re.fullmatch(r"OpenAI\.Codex_[\d.]+_(?:x64|arm64)__2p2nqsd0c76g0", name):
+                try:
+                    name = winreg.EnumKey(key, index)
+                    match = re.fullmatch(r"OpenAI\.Codex_(\d+(?:\.\d+){1,3})_(?:x64|arm64)__2p2nqsd0c76g0", name)
+                    if not match:
+                        continue
+                    with winreg.OpenKey(key, name) as package:
+                        root = Path(winreg.QueryValueEx(package, "PackageRootFolder")[0])
+                except OSError:
                     continue
-                with winreg.OpenKey(key, name) as package:
-                    root = Path(winreg.QueryValueEx(package, "PackageRootFolder")[0])
                 cli = root / "app/resources/codex.exe"
                 if root.is_absolute() and root.name == name and cli.is_file():
-                    return str(cli)
+                    candidates.append((tuple(map(int, match[1].split("."))), str(cli)))
     except OSError:
         pass
-    return None
+    return max(candidates)[1] if candidates else None
 
 
 def executable(name):

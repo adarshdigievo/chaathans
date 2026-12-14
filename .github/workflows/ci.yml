@@ -100,8 +100,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: '0.13.9'
+      - run: npm ci --prefix agents --omit=optional --ignore-scripts
       - run: >-
           uv run --locked pytest -q tests/test_windows_data.py tests/test_acp_toolchains.py
           tests/test_github_approval_feedback.py tests/test_action_terminal.py
-          -k "migration or windows or codex_store or desktop_parent or github_checkout_line_endings or codex_desktop"
+          tests/test_sidebar_terminal.py tests/test_desktop_terminal.py tests/test_experiment_file_batch.py
+          tests/test_experiment_checkout_decisions.py tests/test_github_watch_drafts.py
       - run: node --test desktop/test/host.test.cjs desktop/test/preview.test.cjs

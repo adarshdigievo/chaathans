@@ -47,10 +47,31 @@ def test_windows_draft_keeps_crlf_and_records_actual_digest(tmp_path, monkeypatc
         proposal = drafts.create_draft(store, run, {"path": "run.cmd", "base_sha256": digest(base),
                                                    "content": "@echo off\necho new\n"})
         assert proposal["status"] != "stale"
+        assert "-@echo off" not in proposal["diff"]
+        if source == "local":
+            assert proposal["content"].encode() == expected
         store.update("approval", proposal["id"], status="pending")
         receipt = drafts.apply_draft(store, proposal["id"])
         assert target.read_bytes() == expected
         assert receipt["result_sha256"] == digest(expected)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows checkout line endings")
+def test_windows_preserves_requested_lf_for_shell_scripts(tmp_path):
+    from contextlib import closing
+    from chaathans import drafts
+
+    project = tmp_path / "project"
+    project.mkdir()
+    target = project / "run.sh"
+    target.write_bytes(b"#!/bin/sh\r\ntrue\r\n")
+    with closing(Store(tmp_path / "data")) as store:
+        item = store.add("project", path=str(project.resolve()), name="test")
+        run = store.add("run", project_id=item["id"], chat_id="chat", status="completed")
+        proposal = drafts.create_draft(store, run, {"path": "run.sh", "base_sha256": digest(target.read_bytes()),
+                                                   "content": "#!/bin/sh\ntrue\n"})
+        drafts.apply_draft(store, proposal["id"])
+        assert target.read_bytes() == b"#!/bin/sh\ntrue\n"
 
 
 def seed(store, project, chat, value, **writer_fields):

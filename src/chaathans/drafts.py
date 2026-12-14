@@ -74,6 +74,19 @@ def windows_github_base(body, expected):
     return digest(body.replace(b"\r\n", b"\n")) == expected
 
 
+def checkout_text(path, current, data):
+    """Preserve uniform Windows endings while allowing LF shell scripts."""
+    if (os.name == "nt" and current and data and b"\r\n" in current
+            and b"\n" not in current.replace(b"\r\n", b"") and b"\r" not in data
+            and b"\0" not in current and b"\0" not in data
+            and Path(path).suffix.lower() not in {".sh", ".bash", ".zsh", ".fish", ".ksh"}
+            and not data.startswith(b"#!")):
+        data = data.replace(b"\n", b"\r\n")
+        if len(data) > acp_workspace.MAX_FILE:
+            raise Problem(422, "The proposed file exceeds the size limit with Windows line endings.")
+    return data
+
+
 def create_draft(store, run, event):
     project = github_drafts.followup_project(store, run)
     path, content = event.get("path"), event.get("content")
@@ -114,7 +127,6 @@ def create_draft(store, run, event):
             if not matches and run.get("github_work") and not binary and windows_github_base(body, event["base_sha256"]):
                 # Bind approval to the actual checkout bytes from this point on.
                 event = {**event, "base_sha256": digest(body)}
-                body = body.replace(b"\r\n", b"\n")
                 matches = True
         except (Problem, OSError, RuntimeError):
             if not (run.get("experiment") or run.get("github_work")):
@@ -126,6 +138,9 @@ def create_draft(store, run, event):
             old = body.decode() if body is not None else ""
         except UnicodeDecodeError:
             old, binary = "", True
+        if not binary and not event.get("delete") and not feedback_target:
+            data = checkout_text(path, body, data)
+            content = data.decode()
         patch = file_patch(old, content, path if base is not None else "/dev/null",
                            "/dev/null" if event.get("delete") else path)
     elif run.get("experiment") or run.get("github_work"):
@@ -244,14 +259,8 @@ def checkout_state(project, proposal, store):
             # A PR can be checked out after the draft was prepared from its Git blob.
             # Keep the raw bytes in current for the final race check before replacement.
             base = proposal["base_sha256"]
-        # Only adapt plain LF text to a uniformly CRLF checkout. A late PR
-        # checkout may not have been available when the draft was generated.
-        if (os.name == "nt" and current and content and b"\r\n" in current
-                and b"\n" not in current.replace(b"\r\n", b"") and b"\r" not in content
-                and b"\0" not in current and b"\0" not in content):
-            content = content.replace(b"\n", b"\r\n")
-            if len(content) > acp_workspace.MAX_FILE:
-                raise Problem(422, "The proposed file exceeds the size limit with Windows line endings.")
+        # A feedback checkout may only become available at approval time.
+        content = checkout_text(proposal["path"], current, content)
     if base != proposal["base_sha256"] and not (proposal.get("applying") and current == content):
         raise Problem(409, "The destination changed. Ask the agent for a fresh draft.")
     return target, current, base, content

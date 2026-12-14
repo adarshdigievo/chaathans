@@ -49,15 +49,18 @@ def test_codex_store_update_refreshes_registry_path(tmp_path, monkeypatch):
     from contextlib import nullcontext
     from chaathans import agent_runtime
 
-    monkeypatch.setattr(winreg, "OpenKey", lambda *args: nullcontext("key"))
-    monkeypatch.setattr(winreg, "QueryInfoKey", lambda key: (1, 0, 0))
-    monkeypatch.setattr(winreg, "EnumKey", lambda *args: name)
-    monkeypatch.setattr(winreg, "QueryValueEx", lambda *args: (str(tmp_path / name), winreg.REG_SZ))
-    for version in (1, 2):
+    names = []
+    monkeypatch.setattr(winreg, "OpenKey", lambda key, name: nullcontext(name))
+    monkeypatch.setattr(winreg, "QueryInfoKey", lambda key: (len(names), 0, 0))
+    monkeypatch.setattr(winreg, "EnumKey", lambda key, index: names[index])
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, value: (str(tmp_path / key), winreg.REG_SZ))
+    for version in (9, 10):
         name = f"OpenAI.Codex_{version}.0_x64__2p2nqsd0c76g0"
+        names.append(name)
         cli = executable(tmp_path / name / "app/resources/codex.exe")
         assert agent_runtime.windows_desktop_codex() == str(cli)
-        cli.unlink()
+    cli.unlink()
+    assert agent_runtime.windows_desktop_codex() == str(tmp_path / names[0] / "app/resources/codex.exe")
 
 
 def executable(path):

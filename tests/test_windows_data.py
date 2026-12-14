@@ -9,6 +9,58 @@ from chaathans import cli
 from chaathans.store import Store
 
 
+def test_migration_waits_for_a_closing_host_and_reclaims_interrupted_copy(tmp_path, monkeypatch):
+    from chaathans import windows_data
+    old = tmp_path / "Chaathans"
+    with closing(Store(old)):
+        pass
+    abandoned = tmp_path / ".ChaathansData-migration"
+    abandoned.mkdir()
+    (abandoned / "owner").write_bytes(b"Chaathans workspace migration v1")
+    (abandoned / "workspace").mkdir()
+    (abandoned / "workspace/Cookies").write_bytes(b"stale")
+    attempts = []
+    acquire = windows_data.lock_workspace
+
+    def closing_host(handle):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise PermissionError("closing")
+        acquire(handle)
+
+    monkeypatch.setattr(windows_data, "lock_workspace", closing_host)
+    migrate(monkeypatch, tmp_path)
+    assert len(attempts) == 2 and not abandoned.exists()
+    assert not (tmp_path / "ChaathansData/Cookies").exists()
+
+
+def test_migration_never_clears_unknown_staging_data(tmp_path, monkeypatch):
+    with closing(Store(tmp_path / "Chaathans")):
+        pass
+    stage = tmp_path / ".ChaathansData-migration/workspace"
+    stage.mkdir(parents=True)
+    (stage / "unrelated").write_bytes(b"keep")
+    with pytest.raises(SystemExit):
+        migrate(monkeypatch, tmp_path)
+    assert (stage / "unrelated").read_bytes() == b"keep"
+
+
+def test_migration_status_stops_on_error_and_is_opt_in(monkeypatch):
+    from chaathans import windows_data
+    stopped = []
+
+    def status(done):
+        stopped.append(done.wait(2))
+
+    monkeypatch.setattr(windows_data, "show_status", status)
+    with windows_data.migration_status(False):
+        pass
+    assert not stopped
+    with pytest.raises(OSError), windows_data.migration_status(True):
+        raise OSError("out of space")
+    assert stopped == [True]
+
+
 def migrate(monkeypatch, local):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "argv", ["chaathans", "_migrate-windows-data", str(local)])

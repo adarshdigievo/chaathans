@@ -3,9 +3,10 @@
 import shutil
 import sqlite3
 import stat
-import tempfile
-from contextlib import closing
+import time
+from contextlib import closing, contextmanager
 from pathlib import Path
+from threading import Event, Thread
 
 from .store import lock_workspace
 
@@ -16,7 +17,84 @@ def check_path(path):
         raise RuntimeError(f"Cannot migrate a linked workspace path: {path}")
 
 
-def migrate(local):
+@contextmanager
+def staging_directory(local):
+    """Recover an interrupted copy while holding the old host lock."""
+    root = local / ".ChaathansData-migration"
+    root.mkdir(mode=0o700, exist_ok=True)
+    check_path(root)
+    marker = root / "owner"
+    signature = b"Chaathans workspace migration v1"
+    stage = root / "workspace"
+    entries = {item.name for item in root.iterdir()}
+    if entries:
+        if "owner" not in entries or entries - {"owner", "workspace"}:
+            raise RuntimeError(f"Unexpected migration files in {root}.")
+        check_path(marker)
+        if marker.stat().st_size != len(signature) or marker.read_bytes() != signature:
+            raise RuntimeError(f"Unknown migration marker in {root}.")
+        if "workspace" in entries:
+            check_path(stage)
+            shutil.rmtree(stage)
+    else:
+        with marker.open("xb") as stream:
+            stream.write(signature)
+    try:
+        yield stage
+    finally:
+        if stage.exists():
+            check_path(stage)
+            shutil.rmtree(stage)
+        marker.unlink()
+        root.rmdir()
+
+
+def show_status(done):
+    # The profile must be in place before Electron can open any windows.
+    # A native STATIC window can run independently of the blocked main process.
+    if done.wait(1):
+        return
+    import ctypes
+    from ctypes import wintypes as wt
+
+    ui = ctypes.WinDLL("user32")
+    ui.CreateWindowExW.restype = wt.HWND
+    ui.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, *([ctypes.c_int] * 4),
+                                   wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+    width, height = 420, 88
+    x = (ui.GetSystemMetrics(0) - width) // 2
+    y = (ui.GetSystemMetrics(1) - height) // 2
+    # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, WS_POPUP | WS_VISIBLE | WS_BORDER |
+    # SS_CENTERIMAGE | SS_CENTER. Never take focus away from the active app.
+    handle = ui.CreateWindowExW(0x08000080, "STATIC", "Chaathans is copying your workspace…",
+                                0x90800201, x, y, width, height, None, None, None, None)
+    if not handle:
+        return
+    message = wt.MSG()
+    try:
+        while not done.wait(0.05):
+            while ui.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                ui.DispatchMessageW(ctypes.byref(message))
+    finally:
+        ui.DestroyWindow(wt.HWND(handle))
+
+
+@contextmanager
+def migration_status(enabled):
+    if not enabled:
+        yield
+        return
+    done = Event()
+    worker = Thread(target=show_status, args=(done,), daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        done.set()
+        worker.join(timeout=1)
+
+
+def migrate(local, *, show_progress=False):
     legacy, current = local / "Chaathans", local / "ChaathansData"
     database = legacy / "workspace.sqlite3"
     if (current / database.name).exists() or not database.is_file():
@@ -40,11 +118,16 @@ def migrate(local):
                 check_path(Path(folder) / name)
         return excluded
 
-    with lock.open("a+b") as handle:
-        try:
-            lock_workspace(handle)
-        except OSError as exc:
-            raise RuntimeError("Close the other Chaathans host and try again.") from exc
+    with lock.open("a+b") as handle, migration_status(show_progress):
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                lock_workspace(handle)
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Close the other Chaathans host and try again.") from exc
+                time.sleep(0.1)
         if (current / database.name).exists():
             return
         if current.exists():
@@ -53,8 +136,7 @@ def migrate(local):
                 raise RuntimeError(f"Refusing to overwrite existing files in {current}.")
         # Stage on the same volume. Keep the original intact, including on
         # interruption, and publish the profile and database together.
-        with tempfile.TemporaryDirectory(dir=local, prefix=".chaathans-migration-") as temp:
-            stage = Path(temp) / "workspace"
+        with staging_directory(local) as stage:
             shutil.copytree(legacy, stage, ignore=ignore)
             with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
                     closing(sqlite3.connect(stage / database.name)) as target:

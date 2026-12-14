@@ -1,12 +1,11 @@
 const { app, autoUpdater, BrowserWindow, desktopCapturer, globalShortcut, nativeImage, systemPreferences, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, session, shell, Tray, WebContentsView } = require('electron');
 const fs = require('node:fs');
-const { execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { desktopNotices } = require('./notifications.cjs');
 const { chimePlayer, desktopSounds } = require('./notification-sounds.cjs');
-const { windowsDataDirectory, hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
+const { windowsDataDirectory, migrateWindowsData, hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
 const { projectShells, openSystemTerminal } = require('./project-shell.cjs');
 const { projectDevScript, startProjectDevShell } = require('./project-dev-script.cjs');
 const { websiteBrowser } = require('./website-browser.cjs');
@@ -55,11 +54,9 @@ const serviceArgs = portable ? ['-I', '-m', 'chaathans.cli'] : packaged ? [] : [
 
 function windowsWorkspace() {
   const local = process.env.LOCALAPPDATA || app.getPath('appData');
-  // Squirrel lifecycle events must not open the workspace or delay an install.
-  if (process.argv[1]?.startsWith('--squirrel-')) return path.join(local, 'Chaathans');
   return windowsDataDirectory(local, folder => {
-    execFileSync(executable, [...serviceArgs, '_migrate-windows-data', folder], { windowsHide: true, stdio: 'pipe' });
-  });
+    migrateWindowsData(executable, serviceArgs, folder, !offscreenTest && !backgroundLaunch);
+  }, process.windowsStore ? undefined : process.argv[1]);
 }
 
 let dataDir;

@@ -125,6 +125,7 @@ def main():
     if sys.platform == "win32":
         migration = commands.add_parser("_migrate-windows-data", help=argparse.SUPPRESS)
         migration.add_argument("local", type=Path)
+        migration.add_argument("--show-progress", action="store_true")
     agents = commands.add_parser("agents", help="Manage headless coding-agent adapters")
     agents.add_argument("action", choices=["install"])
     extensions = commands.add_parser("extensions", help="List or import workspace extensions")
@@ -165,7 +166,8 @@ def main():
         from .windows_data import migrate
 
         try:
-            migrate(default_directory().parent if default_host else args.local)
+            migrate(default_directory().parent if default_host else args.local,
+                    show_progress=not default_host and args.show_progress)
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             parser.exit(1, f"Cannot copy the legacy Windows workspace: {exc}\n")
         if not default_host:

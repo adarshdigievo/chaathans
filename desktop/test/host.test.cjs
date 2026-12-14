@@ -3,7 +3,38 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { migrateWindowsData } = require('../app/host.cjs');
+const { isInstallerEvent } = require('../app/installer.cjs');
 const { windowsDataDirectory, parseHandshake, isTrusted, isWorkspaceDocument, syncAwake, startService, workspaceService } = require('../app/host.cjs');
+
+test('only the four handled Squirrel events bypass normal workspace startup', () => {
+  for (const name of ['install', 'updated', 'uninstall', 'obsolete']) {
+    assert.equal(isInstallerEvent('--squirrel-' + name), true);
+  }
+  for (const arg of ['--squirrel-firstrun', '--squirrel-other', '--background', undefined]) {
+    assert.equal(isInstallerEvent(arg), false);
+  }
+});
+
+test('Squirrel first run uses the host to migrate the database and profile', {skip: process.platform !== 'win32'}, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'Chaathans first run '));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const python = path.resolve(__dirname, '../../.venv/Scripts/python.exe');
+  const legacy = path.join(root, 'Chaathans');
+  fs.mkdirSync(path.join(legacy, 'desktop'), {recursive:true});
+  fs.writeFileSync(path.join(legacy, 'desktop', 'draft'), 'keep');
+  const database = 'workspace.sqlite3';
+  execFileSync(python, ['-c', 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute("CREATE TABLE saved AS SELECT 42")',
+    path.join(legacy, database)]);
+  const current = windowsDataDirectory(root, folder => migrateWindowsData(python, ['-m', 'chaathans.cli'], folder),
+    '--squirrel-firstrun');
+  assert.equal(current, path.join(root, 'ChaathansData'));
+  assert.equal(fs.readFileSync(path.join(current, 'desktop', 'draft'), 'utf8'), 'keep');
+  const value = execFileSync(python, ['-c', 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT * FROM saved").fetchone()[0])',
+    path.join(current, database)]);
+  assert.equal(value.toString().trim(), '42');
+});
 
 test('new Windows data survives installer directory replacement and existing databases stay discoverable', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'Chaathans data '));
@@ -12,15 +43,16 @@ test('new Windows data survives installer directory replacement and existing dat
   const current = path.join(root, 'ChaathansData');
   fs.mkdirSync(legacy);
   fs.writeFileSync(path.join(legacy, 'Update.exe'), '');
-  assert.equal(windowsDataDirectory(root), current);
+  assert.equal(windowsDataDirectory(root, undefined, '--squirrel-firstrun'), current);
   fs.writeFileSync(path.join(legacy, 'workspace.sqlite3'), 'existing');
+  assert.equal(windowsDataDirectory(root, () => assert.fail('installer'), '--squirrel-updated'), legacy);
   assert.throws(() => windowsDataDirectory(root, () => { throw new Error('locked'); }), /locked/);
   assert.throws(() => windowsDataDirectory(root, () => {}), /migration/i);
   assert.equal(windowsDataDirectory(root, local => {
     assert.equal(local, root);
     fs.mkdirSync(current);
     fs.copyFileSync(path.join(legacy, 'workspace.sqlite3'), path.join(current, 'workspace.sqlite3'));
-  }), current);
+  }, '--squirrel-firstrun'), current);
   assert.equal(fs.readFileSync(path.join(current, 'workspace.sqlite3'), 'utf8'), 'existing');
   fs.writeFileSync(path.join(current, 'workspace.sqlite3'), 'new');
   assert.equal(windowsDataDirectory(root, () => assert.fail('already migrated')), current);
