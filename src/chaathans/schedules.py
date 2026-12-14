@@ -124,7 +124,7 @@ NETWORK_RETRY_MINUTES = (1, 2, 4, 8) + (15,) * 7
 
 def defer_offline(store, run):
     if (run.get("provider") != "copilot" or run.get("watch_kind") != "schedule"
-            or not run.get("source_run_id") or run.get("manual_trigger")
+            or not run.get("source_run_id") or run.get("manual_trigger") or run.get("owner_retried")
             or run.get("requested_schedule") or run.get("revision_of") or run.get("tonight_id")):
         return False
     attempt = run.get("network_retries", 0)

@@ -444,7 +444,7 @@ def test_manual_retry_does_not_restart_unattended_backoff(tmp_path):
         url = "/runs/" + run["id"]
         post(http, url + "/cancel")
         retried = post(http, url + "/retry")["run"]
-        assert retried["manual_trigger"] and not retried.get("network_retry_at")
+        assert not retried.get("manual_trigger") and not retried.get("network_retry_at")
         eventually(lambda: http.get("/api" + url).json()["status"] == "failed")
         assert runtime.attempts == 2
 
