@@ -4353,6 +4353,13 @@ test.describe("suggested next prompts", () => {
 test.describe("touch prompt suggestions", () => {
   test.use({hasTouch:true, viewport:{width:390,height:844}});
   test("next prompts follow the last imported answer and never suggest quoted examples", async ({page, workspace}, info) => {
+    // A passive setup hint must not hide a draft suggestion on a fresh install.
+    await page.route("**/api/state", async route => {
+      const response = await route.fetch({headers:{...route.request().headers(), "if-none-match":""}});
+      const state = await response.json();
+      state.providers = [{id:"codex", name:"Codex", available:false, status:"unavailable"}];
+      await route.fulfill({response, headers:{...response.headers(), etag:""}, json:state});
+    });
     await page.goto(workspace.url);
     const host = new URL(page.url()).origin;
     const chat = await (await page.request.post(host+"/api/chats", {data:{title:"Queue isolation"}})).json();
@@ -4378,6 +4385,7 @@ test.describe("touch prompt suggestions", () => {
     const accept = page.getByRole("button", {name:"Use suggested prompt"});
     const editor = page.getByRole("textbox", {name:"Message",exact:true});
     const prompt = "Exercise the job_queue cancellation race.";
+    await expect(page.getByText("Connect an agent to send. Your draft stays here.")).toBeVisible();
     await expect(editor).toHaveAttribute("placeholder", prompt);
     await expect(accept).toHaveCount(1);
     await expect(accept).toHaveText("Use");

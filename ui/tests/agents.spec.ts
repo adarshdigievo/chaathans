@@ -5219,7 +5219,7 @@ for (const [scope,width,height,placement] of [
     const last=picker.getByRole("button",{name:"Antigravity model 17",exact:true});
     await last.click();
     await picker.getByRole("radio",{name:"High",exact:true}).check();
-    if (width===375) {
+    if (width===375 || width===360) {
       // Additional effort controls must leave at least one full model row usable.
       const list=picker.locator(".model-results");
       const rowHeight=await last.evaluate(el=>el.getBoundingClientRect().height);

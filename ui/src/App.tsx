@@ -1245,6 +1245,7 @@ export function App() {
               busy={sending}
               loadingChat={route.view === "chat" && detail?.id !== route.id}
               promptHistory={route.view === "chat" && detail?.id === route.id && data.preferences.next_prompt_suggestions !== false
+                && !disabledAgent && !allAgentsDisabled && !reconnect
                 && !data.approvals.some(item => item.chat_id === route.id && actionableApproval(item))
                 ? detail?.messages : undefined}
               chatRuns={detail?.id === route.id ? detail?.runs : undefined}

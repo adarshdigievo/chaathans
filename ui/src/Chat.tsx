@@ -1777,7 +1777,7 @@ export function Composer({
   const [dismissedPrompt, dismissPrompt] = useState<string>();
   const replyId = promptHistory?.at(-1)?.id;
   const followup = useMemo(() => suggestedPrompt(promptHistory, chatRuns), [promptHistory, chatRuns]);
-  const ghost = replyId && replyId !== dismissedPrompt && !busy && !posting && !running && !signInNotice
+  const ghost = replyId && replyId !== dismissedPrompt && !busy && !posting && !running
     && draft.ready && !draftText && !attached.length && !draft.files.length ? followup : undefined;
   function acceptPrompt() {
     if (!ghost || latestText.current) return;

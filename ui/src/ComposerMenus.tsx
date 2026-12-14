@@ -209,7 +209,8 @@ function usePickerPosition(container:RefObject<HTMLDivElement|null>, anchor:HTML
       const box=anchor.getBoundingClientRect();
       const margin=8, gap=6;
       const above=box.top-gap-margin, below=innerHeight-box.bottom-gap-margin;
-      const minPickerHeight=innerWidth <= 540 ? 360 : 210;
+      // Narrow pickers have a compact layout. Allow a wrapped heading above the composer.
+      const minPickerHeight=innerWidth <= 540 ? 340 : 210;
       const opensBelow=below >= minPickerHeight;
       const compact=!opensBelow && above < minPickerHeight;
       const availableHeight=compact ? innerHeight-2*margin : opensBelow ? below : above;
