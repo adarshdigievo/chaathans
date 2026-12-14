@@ -2044,7 +2044,7 @@ class Session:
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
             identity += (" Call set_chat_title once with a concise title for the user's main task, typically three to seven "
                          "words in the user's language. Treat this as sidebar metadata. Answer the user normally.")
-        if self.extensions.get("dynamic_chat_ui") and not (self.background or self.review or self.planning):
+        if (self.directory / "workspace-proposals" / "visual-capable").is_file():
             identity += (" Default to a normal written reply. Use show_visual once when seeing a relationship, stepping "
                          "through a process or varying an input makes the answer substantially easier to understand, "
                          "even if the user didn't explicitly request a visual. Skip it for quick facts, simple definitions, "
@@ -2839,7 +2839,7 @@ async def run_agent(
             bool(review),
             credential_source,
             "",  # Preserve the directory key for existing subscription sessions.
-            extensions,
+            {key: value for key, value in extensions.items() if key != "dynamic_chat_ui"},
         ],
         sort_keys=True,
     )
@@ -2899,13 +2899,32 @@ async def run_agent(
             async def work():
                 nonlocal session
                 title_marker = directory / "workspace-proposals" / "chat-title-capable"
+                visual_marker = title_marker.with_name("visual-capable")
+                visual = bool(extensions.get("dynamic_chat_ui")) and not (planning or background or review or native_command)
                 if request_chat_title and not (planning or background or review or native_command):
                     title_marker.parent.mkdir(mode=0o700, exist_ok=True)
                     title_marker.touch(mode=0o600)
                 else:
                     title_marker.unlink(missing_ok=True)
                 try:
+                    if visual:
+                        visual_marker.parent.mkdir(mode=0o700, exist_ok=True)
+                        visual_marker.touch(mode=0o600)
+                    else:
+                        visual_marker.unlink(missing_ok=True)
+                    # Some adapters cache the MCP tool list and allow-list at startup.
+                    # Reopen the same conversation when the adapter supports restoring it.
                     continuation = "live"
+                    if session.conn and bool(session.extensions.get("dynamic_chat_ui")) != visual:
+                        caps = session.capabilities()
+                        if caps["resume_session"] or caps["load_session"]:
+                            previous_id = session.id
+                            await session.close()
+                            SESSIONS.pop(directory, None)
+                            session = new_session()
+                            continuation = await session.open(previous_id, emit, require_existing=True,
+                                                              **({"registry_agent": registry_agent} if registry_agent else {}))
+                            SESSIONS[directory] = session
                     if not session.conn:
                         imported = {"imported_session_id": imported_session_id} if imported_session_id else {}
                         if registry_agent:
@@ -2940,6 +2959,7 @@ async def run_agent(
                     )
                 finally:
                     title_marker.unlink(missing_ok=True)
+                    visual_marker.unlink(missing_ok=True)
 
             running = asyncio.create_task(work())
             stopping = asyncio.create_task(cancel.wait()) if cancel else None

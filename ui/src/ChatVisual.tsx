@@ -8,7 +8,22 @@ function VisualFrame({messageId, title}: {messageId: string; title: string}) {
   const [height, setHeight] = useState<number>();
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [theme, setTheme] = useState(document.documentElement.dataset.theme);
+  const firstLoad = useRef(true);
+
+  function sendTheme() {
+    const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    frame.current?.contentWindow?.postMessage({type:"chaathans.visual.theme", theme}, "*");
+  }
+
+  function onLoad() {
+    if (!firstLoad.current) {
+      setFailed(true);
+      return;
+    }
+    firstLoad.current = false;
+    setLoaded(true);
+    sendTheme();
+  }
 
   useLayoutEffect(() => {
     // Only accept size and failure signals from this opaque frame. It has no workspace bridge.
@@ -21,7 +36,7 @@ function VisualFrame({messageId, title}: {messageId: string; title: string}) {
     }
     window.addEventListener("message", receive);
     const root = document.documentElement;
-    const observer = new MutationObserver(() => setTheme(root.dataset.theme));
+    const observer = new MutationObserver(sendTheme);
     observer.observe(root, {attributes:true, attributeFilter:["data-theme"]});
     return () => {
       observer.disconnect();
@@ -36,8 +51,8 @@ function VisualFrame({messageId, title}: {messageId: string; title: string}) {
   }, [loaded, height, failed]);
 
   return failed ? <p role="status">This visual couldn’t load. The written answer is still available.</p> :
-    <iframe ref={frame} title={title} src={"/api/messages/" + encodeURIComponent(messageId) + "/visual#" + theme}
-      sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" onLoad={() => setLoaded(true)}
+    <iframe ref={frame} title={title} src={"/api/messages/" + encodeURIComponent(messageId) + "/visual"}
+      sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" onLoad={onLoad}
       style={{height:height ?? 180}}/>;
 }
 

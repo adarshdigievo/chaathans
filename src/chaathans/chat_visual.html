@@ -25,13 +25,12 @@
 <script>
   (() => {
     // The workspace may override the operating system's color preference.
-    function theme() {
-      const mode = location.hash === "#dark" ? "dark" : "light";
+    addEventListener("message", event => {
+      if (event.source !== parent || event.data?.type !== "chaathans.visual.theme") return;
+      const mode = event.data.theme === "dark" ? "dark" : "light";
       document.documentElement.dataset.theme = mode;
       document.documentElement.style.colorScheme = mode;
-    }
-    theme();
-    addEventListener("hashchange", theme);
+    });
     const report = height => parent.postMessage({type:"chaathans.visual", height}, "*");
     addEventListener("error", () => report(null));
     addEventListener("unhandledrejection", () => report(null));

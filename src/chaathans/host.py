@@ -2015,10 +2015,6 @@ class Host:
                 extensions["native_web_search"] = True
             if owner_turn and not review_edits and (registry_agent or run["provider"] in {"claude", "codex", "copilot", "antigravity"}):
                 extensions["native_owner_tools"] = True
-            if (owner_turn and not run.get("native_command") and not run.get("revision_of")
-                    and (extensions.get("native_owner_tools") or run["provider"] in {"claude", "codex"})
-                    and self.saved_preferences()["dynamic_chat_ui"]):
-                extensions["dynamic_chat_ui"] = True
             if owner_turn and run.get("started_on_desktop") and (extensions.get("native_owner_tools") or
                     run["provider"] in {"claude", "codex"}):
                 extensions["workspace_browser"] = True
@@ -2069,6 +2065,11 @@ class Host:
                 if isinstance(packet, dict) and packet.get("writer_source", {}).get("digest"):
                     extensions["pr_tests"] = True
             binding, cwd, directory = orchestration.session_binding(store, run, extensions)
+            # Visuals are a per-turn preference. They must not fork the native chat binding.
+            if (owner_turn and not run.get("native_command") and not run.get("revision_of")
+                    and (extensions.get("native_owner_tools") or run["provider"] in {"claude", "codex"})
+                    and self.saved_preferences()["dynamic_chat_ui"]):
+                extensions["dynamic_chat_ui"] = True
             native = store.setting("native:" + binding, {})
             registered = run["provider"].startswith("custom-")
             provider_row = next(p for p in providers if p["id"] == run["provider"])

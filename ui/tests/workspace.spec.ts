@@ -227,9 +227,16 @@ test.describe("streamed chat chronology", () => {
     for (const colorScheme of ["dark","light"] as const) {
       await page.emulateMedia({colorScheme});
       await expect(frame.locator("html")).toHaveCSS("color-scheme",colorScheme);
+      if (colorScheme === "dark") await double.evaluate(() => { location.hash = "step2"; });
+      await expect.poll(() => double.evaluate(() => location.hash)).toBe("#step2");
+      await expect(frame.locator("html")).toHaveCSS("color-scheme",colorScheme);
       await expect(double).toHaveText("4");
     }
     const reset = visual.getByRole("button",{name:"Reset visual"});
+    await double.evaluate(() => { location.href = "about:blank"; });
+    await expect(visual.locator("iframe")).toHaveCount(0);
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    await expect(answer).toBeVisible();
     await page.route(/\/api\/messages\/[^/]+\/visual/, route=>route.fulfill({status:404,body:"Missing"}), {times:1});
     await reset.click();
     await expect(visual.getByRole("status")).toContainText("couldn’t load",{timeout:7000});

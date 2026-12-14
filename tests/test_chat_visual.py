@@ -51,11 +51,13 @@ def test_only_an_opted_in_completed_answer_can_render_one_isolated_visual(tmp_pa
         assert http.patch("/api/preferences", json={"dynamic_chat_ui": "yes"}).status_code == 422
         finished(http, send(http, chat))
         assert not agent.calls[-1].get("dynamic_chat_ui")
+        original = http.app.state.host.store.items("run", chat_id=chat)[0]["session_key"]
         assert all("error" in result for result in agent.results)
         http.patch("/api/preferences", json={"dynamic_chat_ui": True}).raise_for_status()
         run = send(http, chat)
         finished(http, run)
         assert agent.calls[-1]["dynamic_chat_ui"]
+        assert http.app.state.host.store.get("run", run)["session_key"] == original
         assert ["error" in result for result in agent.results[-5:]] == [True, True, True, False, True]
         response = http.get("/api/chats/" + chat)
         assert "<input" not in response.text

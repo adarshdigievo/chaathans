@@ -576,6 +576,31 @@ def test_restore_uses_advertised_capabilities(native, resume, load, error, metho
     asyncio.run(exercise())
 
 
+def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(native["session_dir"] / "fixture-codex"))
+    native["session_dir"].mkdir()
+    (native["session_dir"] / "restore.json").write_text('{"capabilities": {}}')
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            previous = None
+            for enabled in (False, True, True, False):
+                result = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit, resume_id=previous,
+                                                 extensions={"dynamic_chat_ui": True} if enabled else {})
+                assert ("show_visual" in json.loads(result["text"])[1]["text"]) == enabled
+                assert previous is None or result["session_id"] == previous
+                previous = result["session_id"]
+                assert not list(native["session_dir"].glob("*/workspace-proposals/visual-capable"))
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert (native["session_dir"] / "lifecycle").read_text().splitlines() == ["session/new", "session/load", "session/load"]
+
+
 @pytest.mark.parametrize(("provider", "name"), [("codex", "Codex"), ("claude", "Claude")])
 def test_native_turn_reaches_the_adapter_with_host_and_current_agent(native, provider, name):
     async def run():
