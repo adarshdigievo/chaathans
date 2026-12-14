@@ -1385,6 +1385,77 @@ test("one-off chats align with their heading and the welcome mark centers in bot
   await expect(page.getByRole("heading",{name:"No suggestions here"})).toBeVisible();
 });
 
+test("Appshot opens macOS settings only on request and lets the user retry capture", async ({page,workspace},info) => {
+  await page.addInitScript(() => {
+    let allowed = false;
+    (window as any).chaathansDesktop = {
+      platform:"darwin",
+      listWindows:async () => [],
+      captureWindow:async () => {
+        if (!allowed) throw Error("Error invoking remote method 'appshot:pick': Error: Screen Recording access is unavailable. Check Chaathans in System Settings, or choose a screenshot file.");
+        return {src:document.createElement("canvas").toDataURL(),title:"Fixture window",source:"Test capture"};
+      },
+      getAppshotSettings:async () => ({screenPermission:allowed ? "granted" : "denied"}),
+      openScreenRecordingSettings:async () => {
+        document.documentElement.dataset.settingsOpened="yes";
+        allowed=true;
+      },
+    };
+  });
+  await page.goto(workspace.url);
+  await page.getByLabel("Attach",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture a window…"}).click();
+  const dialog=page.getByRole("dialog",{name:"Appshot",exact:true});
+  const settings=dialog.getByRole("button",{name:"Open System Settings"});
+  await expect(dialog.getByRole("alert")).toContainText("Screen Recording");
+  await expect(dialog).not.toContainText("Error invoking remote method");
+  await expect(settings).toBeEnabled();
+  await expect(page.locator("html")).not.toHaveAttribute("data-settings-opened");
+  await dialog.screenshot({path:info.outputPath("screen-permission.png")});
+  await settings.click();
+  await expect(page.locator("html")).toHaveAttribute("data-settings-opened","yes");
+  await dialog.getByRole("button",{name:"Choose a window…"}).click();
+  await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
+  await expect(settings).toBeHidden();
+});
+
+test("Appshot distinguishes Mac picker cancellation from a restricted named capture and keeps file import available", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    let restricted=false;
+    (window as any).chaathansDesktop = {
+      platform:"darwin",
+      listWindows:async () => [{id:"sample",name:"Sample window"}],
+      captureWindow:async (_text:boolean,id?:string) => {
+        restricted=id==="sample";
+        throw Error("Error invoking remote method 'appshot:pick': Error: "+(restricted ? "Screen Recording access is unavailable." : "Window selection cancelled"));
+      },
+      getAppshotSettings:async () => ({screenPermission:restricted ? "restricted" : "granted"}),
+      openScreenRecordingSettings:async () => { throw Error("Error invoking remote method 'appshot:screen-settings': Error: Launch failed"); },
+    };
+  });
+  await page.goto(workspace.url);
+  await page.getByLabel("Attach",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture a window…"}).click();
+  const dialog=page.getByRole("dialog",{name:"Appshot",exact:true});
+  const settings=dialog.getByRole("button",{name:"Open System Settings"});
+  await expect(dialog.getByRole("alert")).toHaveText("Window selection cancelled");
+  await expect(settings).toBeHidden();
+  await dialog.getByRole("button",{name:"Select window by name…"}).click();
+  await dialog.getByRole("combobox",{name:"Window",exact:true}).selectOption("sample");
+  await dialog.getByRole("button",{name:"Capture selected window"}).click();
+  await expect(dialog.getByRole("alert")).toContainText(/restrict/i);
+  await expect(dialog.getByRole("button",{name:"Capture selected window"})).toBeHidden();
+  await settings.click();
+  await expect(dialog).toContainText("Privacy & Security");
+  await expect(dialog).not.toContainText("Error invoking remote method");
+  const chooser=page.waitForEvent("filechooser");
+  await dialog.getByRole("button",{name:"Choose screenshot file…"}).click();
+  const png=await page.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await chooser).setFiles({name:"sample.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+  await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
+  await expect(settings).toBeHidden();
+});
+
 test("Appshot attaches a reviewed image to an unsent draft without creating a chat", async ({page, workspace}) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "mediaDevices", {configurable:true,value:{getDisplayMedia: () => {
@@ -1400,6 +1471,7 @@ test("Appshot attaches a reviewed image to an unsent draft without creating a ch
   const capture = page.getByRole("dialog", {name:"Appshot",exact:true});
   await expect(page.locator("html")).toHaveAttribute("data-window-picker","called");
   await expect(capture.getByRole("alert")).toContainText("Window selection cancelled");
+  await expect(capture.getByRole("button",{name:"Open System Settings"})).toBeHidden();
   const bytes = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width=300;canvas.height=1200;

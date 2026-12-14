@@ -1,6 +1,6 @@
 import { DestinationField } from "./DestinationField";
 import { useEffect, useRef, useState } from "react";
-import { AppWindow, Camera, FileImage } from "lucide-react";
+import { AppWindow, Camera, FileImage, Settings } from "lucide-react";
 import { VisualAnnotation } from "./VisualAnnotation";
 import { Dialog } from "./controls";
 import { readSharedTab, SharedTabImport } from "./SharedTabImport";
@@ -102,6 +102,25 @@ function screenStream() {
   return navigator.mediaDevices.getDisplayMedia({video:{displaySurface:"window"}, audio:false});
 }
 
+function ScreenRecordingNotice({restricted,openSettings}:{restricted:boolean;openSettings?:()=>Promise<void>}) {
+  const [failed,setFailed] = useState(false);
+  return <div className="capture-permission">
+    <div role="alert">
+      <strong>Screen Recording access is unavailable</strong>
+      <p className="meta">{restricted
+        ? "This Mac restricts screen recording. Check System Settings or choose a screenshot file."
+        : "Turn on Screen Recording for Chaathans, then try again. If macOS asks, quit and reopen Chaathans."}</p>
+    </div>
+    {openSettings && <button type="button" className="primary" onClick={async () => {
+      setFailed(false);
+      try { await openSettings(); } catch { setFailed(true); }
+    }}><Settings/>Open System Settings</button>}
+    {(failed || !openSettings) && <p role="status" className="meta">
+      {failed && "Couldn’t open System Settings. "}Go to System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording.
+    </p>}
+  </div>;
+}
+
 export function AppshotLauncher({destination}: {destination:CaptureDestination}) {
   const bridge = window.chaathansDesktop;
   const macPicker = bridge?.platform === "darwin" && bridge.captureWindow;
@@ -115,6 +134,7 @@ export function AppshotLauncher({destination}: {destination:CaptureDestination})
   const [busy,setBusy] = useState(false);
   const [saving,setSaving] = useState(false);
   const [error,setError] = useState("");
+  const [permission,setPermission] = useState<"denied"|"restricted"|null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   function close() {
@@ -130,8 +150,20 @@ export function AppshotLauncher({destination}: {destination:CaptureDestination})
     if (!controller) return;
     setBusy(true);
     setError("");
+    setPermission(null);
     try { await task(controller.signal); }
-    catch (e) { if (!controller.signal.aborted) setError(asText(e)); }
+    catch (e) {
+      if (controller.signal.aborted) return;
+      const message = asText(e).replace(/^Error invoking remote method 'appshot:[^']+': (?:Error: )?/, "");
+      if (macPicker && message.startsWith("Screen Recording access is unavailable")) {
+        const settings = await bridge.getAppshotSettings?.().catch(()=>null);
+        if (controller.signal.aborted) return;
+        // macOS window choices are single-use, even when capture fails.
+        setWindows(null);
+        setWindowId("");
+        setPermission(settings?.screenPermission === "restricted" ? "restricted" : "denied");
+      } else setError(message);
+    }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
 
@@ -172,6 +204,7 @@ export function AppshotLauncher({destination}: {destination:CaptureDestination})
     setWindows(null);
     setWindowId("");
     setError("");
+    setPermission(null);
     setBusy(false);
     setSaving(false);
     setIncludeText(!!destination.readWindowText);
@@ -207,8 +240,9 @@ export function AppshotLauncher({destination}: {destination:CaptureDestination})
         : mode === "tab" ? <SharedTabImport onCapture={setImage}/>
         : <section className="capture-chooser">
           <p className="meta">{destinationName ? "Add a reviewed capture to “"+destinationName+"”." : "Add a reviewed capture to a new chat draft."}</p>
+          {permission && <ScreenRecordingNotice restricted={permission === "restricted"} openSettings={bridge?.openScreenRecordingSettings}/>}
           {macPicker && <label className="capture-checkbox"><input type="checkbox" checked={includeText} disabled={busy} onChange={e=>setIncludeText(e.target.checked)}/>Read visible text from the image</label>}
-          {hasPicker && (!windows || macPicker) && <button type="button" className="primary" disabled={busy} onClick={()=>chooseWindow(includeText)}><Camera/>Choose a window…</button>}
+          {hasPicker && (!windows || macPicker) && <button type="button" className={permission ? "secondary" : "primary"} disabled={busy} onClick={()=>chooseWindow(includeText)}><Camera/>Choose a window…</button>}
           {macPicker && bridge?.listWindows && <button type="button" disabled={busy} className="secondary" onClick={chooseByName}><AppWindow/>Select window by name…</button>}
           {windows && (windows.length ? <>
             <label className="field">Window<select value={windowId} disabled={busy} onChange={e=>setWindowId(e.target.value)}><option value="">Choose a window</option>
