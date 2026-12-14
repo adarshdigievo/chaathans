@@ -14,6 +14,8 @@ On Linux, saving a SerpApi key across restarts requires an unlocked Secret Servi
 
 Start with a chat or open a folder. Sign in to the coding client you want to use on that host. The app includes Python, Node, its web client and the locked provider adapters. Closing the last window leaves watches running. Reopen the workspace from the Dock on macOS or the tray on Windows or Linux. Quit Chaathans to stop its local service.
 
+On Windows the native minimize, maximize and close controls share the workspace header. Use the menu button in the sidebar or press F10 to open the application menu.
+
 The default host data directory is `~/Library/Application Support/Chaathans` on macOS, `%LOCALAPPDATA%\ChaathansData` on Windows and `$XDG_DATA_HOME/chaathans` on Linux. Linux defaults to `~/.local/share/chaathans`. For a disposable workspace, set `CHAATHANS_DATA_DIR` when launching the app or CLI. Each data directory has one active host.
 
 Windows Setup can replace the entire `%LOCALAPPDATA%\Chaathans` installation directory. If that legacy folder contains `workspace.sqlite3` and the new location has no database, the app continues to use the legacy location. Before reinstalling or uninstalling an older release, quit all hosts and back up the legacy workspace outside the installation folder. Use `CHAATHANS_DATA_DIR` to select a restored workspace.

@@ -154,6 +154,10 @@ async function openWindow({background = false} = {}) {
     show: false, ...(offscreenTest ? {focusable:false, skipTaskbar:true} : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#181715' : '#faf9f7',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 13 } } : {}),
+    ...(process.platform === 'win32' ? {
+      titleBarStyle: 'hidden', autoHideMenuBar: true,
+      titleBarOverlay: { height: 40, color: 'transparent', symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#000000' },
+    } : {}),
     icon: path.join(__dirname, '../assets/chaathans.png'),
     webPreferences: { session: trustedSession, preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false,
@@ -246,6 +250,15 @@ async function setup() {
   });
   trustedHandler('drafts:files', (scope, entries) => drafts.files(scope, entries));
   trustedHandler('workspace:reconnect', async () => { await host.reconnect(); });
+  if (process.platform === 'win32') {
+    trustedHandler('workspace:application-menu', () => {
+      Menu.getApplicationMenu()?.popup({ window: win, x: 8, y: 40 });
+    });
+    trustedHandler('workspace:caption-theme', (color, symbolColor) => {
+      const rgb = value => typeof value === 'string' && /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(value);
+      if (rgb(color) && rgb(symbolColor)) win.setTitleBarOverlay({ color, symbolColor });
+    });
+  }
   trustedHandler('workspace:toggle-maximized', () => {
     if (win.isFullScreen()) return;
     if (win.isMaximized()) win.unmaximize();
