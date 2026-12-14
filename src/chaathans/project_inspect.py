@@ -74,7 +74,8 @@ def list_files(root, path=""):
             if not _visible(relative):
                 continue
             try:
-                info = item.stat(follow_symlinks=False)
+                # Windows scandir caches a zero link count even for ordinary files.
+                info = os.lstat(item.path) if os.name == "nt" else item.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
             if windows_source.reparse(info):
@@ -154,16 +155,30 @@ def _git(repo, *args, limit=4_000_000):
                "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
                "-c", f"core.hooksPath={os.devnull}"]
 
-    def run(argv, maximum):
+    def run(argv, maximum, *, environment=env):
         try:
             with TemporaryFile() as output:
-                response = subprocess.run(argv, cwd=repo, env=env, stdout=output, stderr=subprocess.DEVNULL,
+                response = subprocess.run(argv, cwd=repo, env=environment, stdout=output, stderr=subprocess.DEVNULL,
                                           stdin=subprocess.DEVNULL, timeout=8)
                 output.seek(0)
                 data = output.read(maximum + 1)
                 return response.returncode, data[:maximum], len(data) > maximum
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
             raise ValueError("Git could not inspect this project in time.") from exc
+
+    if os.name == "nt":
+        # Keep Windows checkout line endings consistent with Git for Windows.
+        # Import only this scalar setting, never the user's external diff or filters.
+        config_env = {k: v for k, v in env.items() if k not in {"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"}}
+        for key in ("USERPROFILE", "HOME", "XDG_CONFIG_HOME"):
+            if key in os.environ:
+                config_env[key] = os.environ[key]
+        code, value, truncated = run(
+            [*command, "config", "--no-includes", "--get", "core.autocrlf"], 16, environment=config_env
+        )
+        setting = value.strip().lower()
+        if not code and not truncated and setting in (b"true", b"false", b"input"):
+            command.extend(["-c", "core.autocrlf=" + setting.decode("ascii")])
 
     # A status refresh can execute a repository's clean/process filters. Reading
     # raw bytes keeps browsing local changes independent of those executables.

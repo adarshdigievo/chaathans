@@ -26,7 +26,9 @@ def _read_remotes(project):
         result = subprocess.run(
             ["git", "-C", folder, "config", "--local", "--no-includes", "--get-regexp",
              r"^remote\..+\.url$"],
-            capture_output=True, text=True, errors="replace", timeout=3,
+            # The desktop service owns stdin for its lifetime. Git for Windows
+            # can block its launcher duplicating that pipe during a role refresh.
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=3,
             env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
         )
     except (OSError, subprocess.TimeoutExpired):

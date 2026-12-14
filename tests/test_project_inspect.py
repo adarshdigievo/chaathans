@@ -56,12 +56,26 @@ def test_diff_tracks_staged_and_unstaged_changes(tmp_path):
     assert "-answer = 1" in diff(tmp_path, "sample.py")["content"]
 
 
+def test_browser_lists_regular_files_but_omits_hard_links(tmp_path):
+    folder = tmp_path / "Café project"
+    folder.mkdir()
+    (folder / "sample notes.csv").write_bytes(b"item,count\n")
+    private = tmp_path / "private.txt"
+    private.write_text("outside")
+    (folder / "linked.txt").hardlink_to(private)
+    assert list_files(folder)["entries"] == [
+        {"name": "sample notes.csv", "path": "sample notes.csv", "kind": "file", "size": 11}
+    ]
+    with pytest.raises(ValueError):
+        read_file(folder, "linked.txt")
+
+
 def test_source_browser_limits_paths_to_visible_project_files(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     source = project / "source"
     source.mkdir()
-    (source / "main.py").write_text("answer = 1\n")
+    (source / "main.py").write_bytes(b"answer = 1\n")
     outside = tmp_path / "outside.py"
     outside.write_text("outside the project\n")
     (project / "link.py").symlink_to(outside)
@@ -94,7 +108,7 @@ def test_project_changes_api_keeps_index_worktree_and_new_files_separate(tmp_pat
     git("add", "--", name)
     (repo / name).write_text("on disk\nsecond line\n")
     (repo / "removed.txt").unlink()
-    (repo / "new file.csv").write_text("item,count\napple,3")
+    (repo / "new file.csv").write_bytes(b"item,count\napple,3")
     (repo / "empty.md").touch()
     (repo / "graphic.dat").write_bytes(b"abc\x00xyz")
     (repo / ".env").write_text("private value")
@@ -142,7 +156,7 @@ def test_text_browser_includes_source_config_metadata_and_bounded_unicode(tmp_pa
     project.mkdir()
     for name in [".env", "prod.env", "cert.pem", "vault.kdbx"]:
         (project / name).write_text("private")
-    (project / ".gitignore").write_text("cache/\n")
+    (project / ".gitignore").write_bytes(b"cache/\n")
     (project / "readings.csv").write_text("x,y\n1,2\n")
     (project / "binary.dat").write_bytes(b"\xff\x00\xfe")
     (project / "large.md").write_bytes(b"x" * (MAX_FILE - 1) + "é".encode())
@@ -161,7 +175,7 @@ def test_text_browser_includes_source_config_metadata_and_bounded_unicode(tmp_pa
     for path in ["linked-dir/outside.txt", "linked.txt", "../outside.txt"]:
         with pytest.raises(ValueError):
             read_file(project, path)
-    assert read_file(project,"unsafe.txt")["content"] == (project / "unsafe.txt").read_text()
+    assert read_file(project,"unsafe.txt")["content"] == (project / "unsafe.txt").read_bytes().decode()
     assert changes(project)["is_git"] is False
 
 

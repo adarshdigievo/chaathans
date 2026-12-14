@@ -36,7 +36,15 @@ async def serve():
         while not server.started:
             await asyncio.sleep(.01)
         print("http://127.0.0.1:"+str(sock.getsockname()[1]),flush=True)
-        await task
+        async def watch_parent():
+            await asyncio.to_thread(sys.stdin.buffer.read)
+            server.should_exit = True
+
+        stop = asyncio.create_task(watch_parent())
+        try:
+            await task
+        finally:
+            stop.cancel()
 
 
 if __name__=="__main__":

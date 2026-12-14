@@ -20,8 +20,26 @@ def default_directory():
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Chaathans"
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Chaathans"
+        # Keep in sync with windowsDataDirectory in desktop/app/host.cjs.
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        current, legacy = local / "ChaathansData", local / "Chaathans"
+        if not (current / "workspace.sqlite3").exists() and (legacy / "workspace.sqlite3").exists():
+            return legacy
+        return current
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "chaathans"
+
+
+def desktop_parent_stream():
+    stream = sys.stdin.buffer
+    if sys.platform != "win32":
+        return stream
+    # A pending Windows pipe read can block a child process that inherits
+    # the same stdin handle. Keep the parent heartbeat on a private descriptor.
+    fd = stream.fileno()
+    parent = os.fdopen(os.dup(fd), "rb", buffering=0)
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), fd)
+    return parent
 
 
 async def serve(args):
@@ -31,6 +49,8 @@ async def serve(args):
 
     token = secrets.token_urlsafe(40)
     desktop_child = os.environ.get("CHAATHANS_DESKTOP_CHILD") == "1"
+    if desktop_child:
+        parent = desktop_parent_stream()
     app = create_app(args.data_dir, token, desktop_child=desktop_child)
     config = uvicorn.Config(
         app,
@@ -80,9 +100,11 @@ async def serve(args):
 
             def watch_parent():
                 try:
-                    while sys.stdin.buffer.read(1):
+                    while parent.read(1):
                         pass
                 finally:
+                    if sys.platform == "win32":
+                        parent.close()
                     if not loop.is_closed():
                         loop.call_soon_threadsafe(stop_desktop)
 

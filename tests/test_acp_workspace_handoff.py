@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,8 +34,9 @@ def test_writer_edits_survive_the_handoff_with_their_base(tmp_path):
     assert not (peer / "source/gone.txt").exists()
     assert (peer / "base/assets/icon.bin").read_bytes() == (peer / "source/assets/changed.bin").read_bytes()
     assert (peer / "source/tools/check").read_bytes() == b"echo v2"
-    assert (peer / "source/tools/check").stat().st_mode & 0o100
-    assert not (peer / "base/tools/check").stat().st_mode & 0o100
+    if os.name != "nt":  # Windows chmod only changes the read-only flag.
+        assert (peer / "source/tools/check").stat().st_mode & 0o100
+        assert not (peer / "base/tools/check").stat().st_mode & 0o100
 
 
 def test_large_pinned_source_pages_validate_object_identity(monkeypatch):
@@ -136,3 +138,4 @@ def test_owner_attached_file_fallback_only_grants_that_file(tmp_path):
     assert authorized(directory / "outside.pdf") == "cancelled"
     session.clear_attachments()
     assert not target.exists() and not session.attachment_paths
+    assert not list(work.glob(".attached-*"))

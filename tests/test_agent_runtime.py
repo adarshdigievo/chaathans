@@ -1044,7 +1044,8 @@ def test_disposable_source_filters_links_private_files_and_credentials(tmp_path)
     outside.write_text("outside")
     (p / "linked.py").symlink_to(outside)
     os.link(outside, p / "hard.py")
-    os.mkfifo(p / "fifo.txt")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(p / "fifo.txt")
     (p / ".git").mkdir()
     (p / ".git" / "a.txt").write_text("hidden")
     (p / "config.json").write_text(

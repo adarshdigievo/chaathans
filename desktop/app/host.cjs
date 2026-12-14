@@ -3,6 +3,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+function windowsDataDirectory(local) {
+  // Squirrel can replace the entire Chaathans installation on reinstall.
+  // Keep a pre-existing workspace discoverable without moving a live database.
+  const current = path.join(local, 'ChaathansData');
+  const legacy = path.join(local, 'Chaathans');
+  if (!fs.existsSync(path.join(current, 'workspace.sqlite3')) && fs.existsSync(path.join(legacy, 'workspace.sqlite3'))) {
+    return legacy;
+  }
+  return current;
+}
+
 function parseHandshake(line) {
   const { url, port } = JSON.parse(line);
   const target = new URL(url);
@@ -184,4 +195,4 @@ function syncAwake(blocker, id, activity, onBattery, now = Date.now()) {
   return id;
 }
 
-module.exports = { hostEnv, isTrusted, isWorkspaceDocument, parseHandshake, startService, syncAwake, workspaceService };
+module.exports = { windowsDataDirectory, hostEnv, isTrusted, isWorkspaceDocument, parseHandshake, startService, syncAwake, workspaceService };

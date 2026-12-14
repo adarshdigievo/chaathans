@@ -67,6 +67,13 @@ def original(path):
     return body
 
 
+def windows_github_base(body, expected):
+    """Verify the full pinned LF version against a Git for Windows checkout."""
+    if os.name != "nt" or not body or not expected or b"\r\n" not in body or b"\0" in body:
+        return False
+    return digest(body.replace(b"\r\n", b"\n")) == expected
+
+
 def create_draft(store, run, event):
     project = github_drafts.followup_project(store, run)
     path, content = event.get("path"), event.get("content")
@@ -104,6 +111,11 @@ def create_draft(store, run, event):
         try:
             body = original(destination(project, path))
             matches = (digest(body) if body is not None else None) == event["base_sha256"]
+            if not matches and run.get("github_work") and not binary and windows_github_base(body, event["base_sha256"]):
+                # Bind approval to the actual checkout bytes from this point on.
+                event = {**event, "base_sha256": digest(body)}
+                body = body.replace(b"\r\n", b"\n")
+                matches = True
         except (Problem, OSError, RuntimeError):
             if not (run.get("experiment") or run.get("github_work")):
                 raise
@@ -226,6 +238,11 @@ def checkout_state(project, proposal, store):
     content = None if proposal.get("delete") else proposal["content"].encode()
     if proposal.get("binary_digest"):
         content = artifacts.read(store.directory, proposal["binary_digest"])
+    elif (proposal.get("feedback_target") and base != proposal["base_sha256"]
+          and windows_github_base(current, proposal["base_sha256"])):
+        # A PR can be checked out after the draft was prepared from its Git blob.
+        # Keep the raw bytes in current for the final race check before replacement.
+        base = proposal["base_sha256"]
     if base != proposal["base_sha256"] and not (proposal.get("applying") and current == content):
         raise Problem(409, "The destination changed. Ask the agent for a fresh draft.")
     return target, current, base, content

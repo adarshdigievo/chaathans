@@ -33,12 +33,24 @@ print(json.dumps(page["body"]))
 '''
 
 
-def fixture_gh(root):
+def fixture_gh(root, monkeypatch):
     root.mkdir()
     script = root / ("command.py" if os.name == "nt" else "gh")
     script.write_text("#!" + sys.executable + "\n" + CLI)
     if os.name == "nt":
-        (root / "gh.cmd").write_text(f'@"{sys.executable}" "{script}" %*\n')
+        # cmd.exe splits GitHub query strings at "&". Keep the argv boundary
+        # of the real gh.exe and run the fixture with the test interpreter.
+        import subprocess
+        launcher = root / "gh.exe"
+        launcher.touch()
+        run = subprocess.run
+
+        def run_fixture(argv, *args, **kwargs):
+            if os.path.normcase(argv[0]) == os.path.normcase(launcher):
+                argv = [sys.executable, str(script), *argv[1:]]
+            return run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", run_fixture)
     else:
         script.chmod(0o700)
 
@@ -90,7 +102,7 @@ class Inbox:
 
 def test_out_of_order_mentions_review_targets_and_stale_pr_approval(tmp_path, monkeypatch):
     binary = tmp_path / "bin"
-    fixture_gh(binary)
+    fixture_gh(binary, monkeypatch)
     monkeypatch.setenv("GH_CONFIG_DIR", str(binary))
     monkeypatch.setenv("PATH", str(binary) + os.pathsep + os.environ["PATH"])
     gh = Inbox(binary)

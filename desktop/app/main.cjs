@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { desktopNotices } = require('./notifications.cjs');
 const { chimePlayer, desktopSounds } = require('./notification-sounds.cjs');
-const { hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
+const { windowsDataDirectory, hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
 const { projectShells, openSystemTerminal } = require('./project-shell.cjs');
 const { projectDevScript, startProjectDevShell } = require('./project-dev-script.cjs');
 const { websiteBrowser } = require('./website-browser.cjs');
@@ -45,7 +45,7 @@ if (process.platform === 'win32' && !process.windowsStore) {
 app.enableSandbox();
 const dataDir = process.env.CHAATHANS_DATA_DIR || (
   process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support', packaged ? 'Chaathans' : 'Chaathans Development') :
-  process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'Chaathans') :
+  process.platform === 'win32' ? windowsDataDirectory(process.env.LOCALAPPDATA || app.getPath('appData')) :
   path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'chaathans')
 );
 try {

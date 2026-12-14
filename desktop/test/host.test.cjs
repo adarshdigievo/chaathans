@@ -1,7 +1,27 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('node:os');
-const { parseHandshake, isTrusted, isWorkspaceDocument, syncAwake, startService, workspaceService } = require('../app/host.cjs');
+const path = require('node:path');
+const fs = require('node:fs');
+const { windowsDataDirectory, parseHandshake, isTrusted, isWorkspaceDocument, syncAwake, startService, workspaceService } = require('../app/host.cjs');
+
+test('new Windows data survives installer directory replacement and existing databases stay discoverable', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'Chaathans data '));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const legacy = path.join(root, 'Chaathans');
+  const current = path.join(root, 'ChaathansData');
+  fs.mkdirSync(legacy);
+  fs.writeFileSync(path.join(legacy, 'Update.exe'), '');
+  assert.equal(windowsDataDirectory(root), current);
+  fs.writeFileSync(path.join(legacy, 'workspace.sqlite3'), 'existing');
+  assert.equal(windowsDataDirectory(root), legacy);
+  fs.mkdirSync(current);
+  fs.writeFileSync(path.join(current, 'workspace.sqlite3'), 'new');
+  assert.equal(windowsDataDirectory(root), current);
+  fs.rmSync(legacy, {recursive:true});
+  assert.equal(windowsDataDirectory(root), current);
+  assert.equal(fs.readFileSync(path.join(current, 'workspace.sqlite3'), 'utf8'), 'new');
+});
 
 test('the handshake binds controls to the actual loopback service', () => {
   const origin = 'http://127.0.0.1:51113';

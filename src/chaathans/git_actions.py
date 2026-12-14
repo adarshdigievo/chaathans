@@ -83,6 +83,7 @@ def git(root, *args, data=None, env=None, optional=False, timeout=12):
         result = subprocess.run(
             cmd,
             input=data,
+            stdin=subprocess.DEVNULL if data is None else None,
             capture_output=True,
             check=False,
             env=git_env,

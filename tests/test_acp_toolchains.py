@@ -9,6 +9,40 @@ import pytest
 from chaathans import acp_codex, acp_toolchains
 
 
+def test_codex_private_profile_uses_windows_sandbox_only_on_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(acp_codex, "probe", lambda *a, **kw: True)
+    monkeypatch.setenv("SystemDrive", "C:")
+    env = {}
+    acp_codex.configure(sys.executable, tmp_path, env, review=True)
+    profile = tomllib.loads((tmp_path / "config.toml").read_text(encoding="utf-8"))
+    if os.name == "nt":
+        assert profile["windows"]["sandbox"] == "mxc"
+        assert env["SystemDrive"] == "C:"
+    else:
+        assert "windows" not in profile
+        assert "SystemDrive" not in env
+    assert profile["permissions"][acp_codex.PROFILE]["network"]["enabled"] is False
+    assert profile["permissions"][acp_codex.PROFILE]["filesystem"][":workspace_roots"]["."] == "read"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex discovery")
+def test_codex_desktop_preferred_over_stale_launcher_only(monkeypatch, tmp_path):
+    from chaathans import agent_runtime
+
+    launcher = executable(tmp_path / "Programs/OpenAI/Codex/bin/codex.exe")
+    desktop = str(tmp_path / "desktop/codex.exe")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    monkeypatch.setattr(agent_runtime, "windows_desktop_codex", lambda: desktop)
+    assert agent_runtime.executable("codex") == desktop
+    custom = executable(tmp_path / "custom/codex.exe")
+    monkeypatch.setenv("PATH", str(custom.parent))
+    assert agent_runtime.executable("codex") == str(custom)
+    monkeypatch.setattr(agent_runtime, "windows_desktop_codex", lambda: None)
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    assert agent_runtime.executable("codex") == str(launcher)
+
+
 def executable(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"fixture")
@@ -167,8 +201,11 @@ def test_known_runtime_aliases_and_installed_dependencies_are_scoped(
     node = executable(node_root / "bin/node")
     npm = executable(node_root / "lib/node_modules/npm/bin/npm-cli.js")
     monkeypatch.setenv("PATH", str(node.parent))
+    if os.name == "nt":
+        # This macOS toolchain fixture uses extensionless commands.
+        monkeypatch.setattr(acp_toolchains.shutil, "which", lambda name: str(node) if name == "node" else None)
     settings, grants = acp_toolchains.foreground_tools(project, session, owner=owner)
-    assert settings["PATH"].split(":") == [
+    assert settings["PATH"].rsplit(":", 2) == [
         str(session / "tool-bin"),
         "/usr/bin",
         "/bin",
@@ -205,10 +242,11 @@ def test_foreground_tools_are_absent_in_review_and_background(
         foreground_project=tmp_path if foreground else None,
     )
     profile = tomllib.loads((tmp_path / "config.toml").read_text())
-    assert profile["shell_environment_policy"] == {
-        "inherit": "none",
-        "set": {"PATH": "/usr/bin:/bin"},
-    }
+    expected = {"PATH": "/usr/bin:/bin"}
+    if os.name == "nt":
+        root = os.environ["SystemRoot"]
+        expected = {"PATH": str(Path(root) / "System32"), "SystemRoot": root}
+    assert profile["shell_environment_policy"] == {"inherit": "none", "set": expected}
     assert profile["permissions"][acp_codex.PROFILE]["network"]["enabled"] is False
 
 

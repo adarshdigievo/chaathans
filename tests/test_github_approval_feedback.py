@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,17 @@ from chaathans.paths import digest
 from chaathans.store import Problem, Store
 from test_core_api import Runtime, client, eventually, post, recommend_review
 from test_git_actions import repo, run as git
+
+
+def test_github_checkout_line_endings_do_not_hide_other_changes():
+    from chaathans.drafts import windows_github_base
+
+    expected = digest(b"first\nsecond\n")
+    assert windows_github_base(b"first\r\nsecond\r\n", expected) == (os.name == "nt")
+    assert not windows_github_base(b"first\r\nsecond!\r\n", expected)
+    assert not windows_github_base(b"first\r\nsecond", expected)
+    assert not windows_github_base(b"binary\0\r\n", digest(b"binary\0\n"))
+    assert not windows_github_base(None, expected)
 
 
 def seed(store, project, chat, value, **writer_fields):

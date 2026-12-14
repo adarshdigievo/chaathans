@@ -77,6 +77,11 @@ test("paired touch browser steers only on tap, reviews the exact file, and reval
     await owner("DELETE","/companions/devices/"+devices.devices[0].id);
     await expect(page.getByRole("heading",{name:"Pair this browser"})).toBeVisible({timeout:9000});
   }finally{
-    await phone.close();lines.close();proc.kill();await exit;await rm(dir,{recursive:true,force:true});
+    await phone.close();
+    lines.close();
+    proc.stdin.end();
+    const stop = setTimeout(() => proc.kill(), 8000);
+    try { await exit; } finally { clearTimeout(stop); }
+    await rm(dir,{recursive:true,force:true,maxRetries:5});
   }
 });
