@@ -59,7 +59,7 @@ Open the URL printed in your terminal. Keep it private because it signs you in a
 
 Run `chaathans doctor` to check your setup. If the Codex or Claude adapters are missing, choose **Settings → Agents → Install adapters**.
 
-Check for a newer version in **Settings → Updates** or with `chaathans upgrade --check`. After work finishes, stop the host, run `chaathans upgrade`, then restart `chaathans serve`. If you’re upgrading from 0.1.0, use `uv tool upgrade chaathans` followed by `chaathans agents install` for that first upgrade. See [upgrading a Python installation](https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md#upgrade-a-python-installation) for other install methods and custom workspaces.
+Check for a newer version in **Settings → Updates** or with `chaathans upgrade --check`. On Windows, copy the PowerShell command from Updates before stopping the host. After work finishes, stop the host and run that command on Windows or `chaathans upgrade` on macOS and Linux. Restart `chaathans serve` only after the upgrade succeeds. If you’re upgrading from 0.1.0, use `uv tool upgrade chaathans` followed by `chaathans agents install` for that first upgrade. See [upgrading a Python installation](https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md#upgrade-a-python-installation) for other install methods and custom workspaces.
 
 ### Run from source
 

@@ -361,6 +361,7 @@ function HostUpdates({data, busy, act}: {
     </Row>
     <Row title="Upgrade the Python host" detail={data.runs.some(activeRun)
       ? "Work is running. Wait for it to finish before stopping the host."
+      : host.shell ? "Stop chaathans serve, then run the command below in " + host.shell + "."
       : "Stop chaathans serve before upgrading. Use the terminal where you installed Chaathans."}>
       {latest && <a className="version-guide" target="_blank" rel="noreferrer"
         href={"https://github.com/adarshdigievo/chaathans/releases/tag/v" + latest}>View release <ExternalLink/></a>}
@@ -368,7 +369,7 @@ function HostUpdates({data, busy, act}: {
     {host.command ? <CommandStep action={{id:"host.upgrade", runnable:false, command:host.command,
         detail:"This backs up the workspace database and refreshes installed adapters."}}/> :
       <p className="meta update-note">{host.instructions} Then run <code>chaathans agents install</code>.</p>}
-    <p className="meta update-note">Restart <code>chaathans serve</code> with your usual options and open the new sign-in link.</p>
+    <p className="meta update-note">After the upgrade succeeds, restart <code>chaathans serve</code> with your usual options and open the new sign-in link.</p>
     <p className="meta update-note">Run <code>chaathans doctor</code> to check Node.js, npm, coding clients and adapters.</p>
   </>;
 }

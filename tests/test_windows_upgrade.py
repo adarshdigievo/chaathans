@@ -68,8 +68,19 @@ def test_upgrade_running_launcher(tmp_path, installer):
         entry.touch()
     assert run(exe, "--version").strip() == "1.0.0"
     wheel(index, "1.1.0")
-    output = run(exe, "upgrade")
+    # A second holder prevents replacing the launcher. No package files may
+    # be uninstalled and no background upgrade may outlive the failed call.
+    module = [prefix / "Scripts/python.exe", "-I", "-m", "chaathans"]
+    with exe.open("rb"):
+        for command in ([exe], module):
+            blocked = subprocess.run([*command, "upgrade"], env=env, cwd=tmp_path, capture_output=True, timeout=60)
+            assert blocked.returncode != 0
+            assert b"chaathans.exe" in blocked.stderr
+    assert run(exe, "--version").strip() == "1.0.0"
+    direct = subprocess.run([exe, "upgrade"], env=env, cwd=tmp_path, capture_output=True, timeout=60)
+    assert direct.returncode != 0 and b"PowerShell" in direct.stderr and b"-I -m chaathans upgrade" in direct.stderr
+    output = run(*module, "upgrade")
     assert "Restart chaathans serve" in output and "Installed ACP adapters" in output
     assert run(exe, "--version").strip() == "1.1.0"
-    assert "still at 1.1.0" in run(exe, "upgrade")
+    assert "still at 1.1.0" in run(*module, "upgrade")
     assert run(exe, "--version").strip() == "1.1.0"

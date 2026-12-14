@@ -71,7 +71,7 @@ def upgrade_steps(kind, directory):
         path = str(directory)
         quoted = "'" + path.replace("'", "''") + "'" if sys.platform == "win32" else shlex.quote(path)
         command += " --data-dir " + quoted
-    return {"command": command}
+    return {"command": command, **({"shell": "PowerShell"} if sys.platform == "win32" else {})}
 
 
 def version_key(version):

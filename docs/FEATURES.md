@@ -44,13 +44,13 @@ Wait for active work to finish and stop every host using this installation. In t
 | Installation | Upgrade steps |
 | --- | --- |
 | Version 0.1.0 installed with `uv tool install chaathans` | Run `uv tool upgrade chaathans`, then `chaathans agents install`. Version 0.1.0 predates the upgrade command. |
-| Newer uv tool or a dedicated virtual environment installed with uv or pip | Run `chaathans upgrade`. If you started the host with `--data-dir`, pass the same option to the upgrade command. |
+| Newer uv tool or a dedicated virtual environment installed with uv or pip | On Windows, use the PowerShell command below. On macOS and Linux, run `chaathans upgrade`. If you started the host with `--data-dir`, pass the same option to the upgrade command. |
 | Downloaded wheel | Download the new wheel from [GitHub Releases](https://github.com/adarshdigievo/chaathans/releases). For a uv tool, run `uv tool install --force` with the path to that wheel, then `chaathans agents install`. |
 | Source checkout or managed project | Update the source or project dependency using your usual workflow. For a checkout, repeat the [build steps](../README.md#run-from-source). |
 
 `chaathans upgrade` checks the workspace lock, backs up an existing database in the workspace’s `backups` folder and uses the original package manager. If you had the packaged adapters installed, the new version refreshes them. The database backup doesn’t include files stored outside SQLite.
 
-On Windows, copy the PowerShell command from **Settings → Updates** for a synchronous upgrade. It runs the installed interpreter directly so Windows can replace `chaathans.exe`. If you run `chaathans upgrade` instead, the launcher starts a separate process and returns before installation finishes. Keep the terminal open and wait for the restart instructions. Use the PowerShell command in scripts that need the final exit code.
+On Windows, copy the command from **Settings → Updates** and run it in PowerShell after stopping the host. It uses the installed Python interpreter directly so Windows can replace `chaathans.exe`. With your dedicated environment activated you can also run `python -I -m chaathans upgrade`. If you run `chaathans upgrade` through the locked launcher, it exits with an error and prints the exact PowerShell command for your installation. The upgrade runs synchronously. Wait for the restart instructions before starting the host again.
 
 Restart `chaathans serve` with the same options and open the new sign-in URL.
 

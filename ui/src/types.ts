@@ -655,6 +655,7 @@ export type UpdateStatus =
   | "installing"
   | "error";
 export interface HostUpdate {
+  shell?: "PowerShell";
   version: string;
   installation: string;
   command?: string;

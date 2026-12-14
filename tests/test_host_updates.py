@@ -124,6 +124,8 @@ def test_upgrade_locks_and_backs_up_then_refreshes_adapters_with_the_new_package
     calls = []
 
     def inspect(argv, **kwargs):
+        if argv == ["uv", "tool", "dir", "--bin"]:
+            return str(tmp_path / "bin")
         if argv == ["uv", "tool", "dir"]:
             return str(tmp_path / "tools")
         assert argv == [sys.executable, "-I", "-m", "chaathans", "--version"]
@@ -148,6 +150,30 @@ def test_upgrade_locks_and_backs_up_then_refreshes_adapters_with_the_new_package
     maintenance.upgrade(args)
     assert calls == [["uv", "tool", "upgrade", "chaathans>=" + maintenance.__version__],
                      [sys.executable, "-I", "-m", "chaathans", "agents", "install"]]
+
+
+@pytest.mark.parametrize("kind", ["uv", "pip", "uv-tool", "pipx", "source", "project", "wheel", "uv-wheel", "managed"])
+def test_install_method_from_distribution_and_environment(tmp_path, monkeypatch, kind):
+    prefix = tmp_path / {"project": ".venv", "uv-tool": "chaathans", "uv-wheel": "chaathans"}.get(kind, "env")
+    site = prefix / "site-packages"
+    metadata = site / "chaathans-1.0.0.dist-info"
+    metadata.mkdir(parents=True)
+    (metadata / "METADATA").write_text("Name: chaathans\nVersion: 1.0.0\n")
+    (metadata / "INSTALLER").write_text("uv" if kind in {"uv", "project", "uv-tool", "uv-wheel"} else "pip")
+    if kind in {"uv-tool", "uv-wheel"}:
+        (prefix / "uv-receipt.toml").touch()
+    if kind == "pipx":
+        (prefix / "pipx_metadata.json").touch()
+    if kind == "project":
+        (tmp_path / "uv.lock").touch()
+    if kind in {"source", "wheel", "uv-wheel"}:
+        origin = {"dir_info": {"editable": True}} if kind == "source" else {"archive_info": {}}
+        (metadata / "direct_url.json").write_text(json.dumps(origin))
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    if kind == "managed":
+        monkeypatch.setattr(sys, "base_prefix", str(prefix))
+    assert host_updates.installation() == kind
 
 
 def test_upgrade_refuses_other_tools_and_user_managed_sources(monkeypatch, tmp_path):
@@ -227,6 +253,7 @@ def test_custom_workspace_upgrade_steps_keep_the_path_as_one_argument(tmp_path, 
 
 
 def test_failed_upgrade_keeps_backup_and_releases_workspace_without_installing_adapters(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))
     with closing(Store(tmp_path)) as store:
         store.set_setting("important", "saved")
     monkeypatch.setattr(host_updates, "installation", lambda: "uv")

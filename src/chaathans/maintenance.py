@@ -5,7 +5,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import time
 from contextlib import closing
 from pathlib import Path
 
@@ -60,24 +59,29 @@ def upgrade_command(kind):
     raise RuntimeError("Could not identify this installation. Use your original package manager.")
 
 
-def resume_windows_upgrade():
-    """Run in the installed interpreter after the console launcher lets go of its file."""
-    from .cli import main
+def check_windows_launchers(kind, folder):
+    """Fail before uninstall if Windows won't let the package manager replace a launcher."""
+    import _winapi
 
-    launcher = Path(sys.argv.pop(1))
-    deadline = time.monotonic() + 10
-    while True:
+    launchers = {Path(sys.prefix) / "Scripts" / "chaathans.exe"}
+    if kind == "uv-tool":
+        binary_dir = subprocess.check_output(["uv", "tool", "dir", "--bin"], text=True, timeout=10).strip()
+        launchers.add(Path(binary_dir) / "chaathans.exe")
+    for launcher in launchers:
+        # Probe write AND delete access without modifying the file. An open
+        # reader can permit writes but block the package manager's rename.
+        delete_access = 0x10000
+        share_read_write_delete = 7
         try:
-            # Opening without truncating fails while Windows still maps the executable.
-            with launcher.open("r+b"):
-                break
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                sys.exit(f"Close other Chaathans processes before upgrading. Windows still locks {launcher}.")
-            time.sleep(0.1)
+            handle = _winapi.CreateFile(str(launcher), _winapi.GENERIC_WRITE | delete_access,
+                                        share_read_write_delete, 0, _winapi.OPEN_EXISTING, 0, 0)
+        except FileNotFoundError:
+            continue
         except OSError as exc:
-            sys.exit(str(exc))
-    main()
+            command = host_updates.upgrade_steps(kind, folder)["command"]
+            raise RuntimeError(f"Windows cannot replace {launcher}. Close all chaathans.exe processes, "
+                               f"then run this command in PowerShell:\n{command}") from exc
+        _winapi.CloseHandle(handle)
 
 
 def upgrade(args):
@@ -86,7 +90,8 @@ def upgrade(args):
         print(f"Installed {__version__} · Latest on PyPI {latest}")
         print("Update available." if host_updates.newer(latest) else "No newer stable release.")
         return
-    command = upgrade_command(host_updates.installation())
+    kind = host_updates.installation()
+    command = upgrade_command(kind)
     refresh = not os.environ.get("CHAATHANS_AGENTS_DIR") and adapters_ready(installed_agents_directory())
     # Keep the workspace locked from the backup until the new host's adapters are ready.
     folder = args.data_dir.expanduser().resolve()
@@ -96,15 +101,8 @@ def upgrade(args):
             lock_workspace(lock)
         except OSError as exc:
             raise RuntimeError("Another Chaathans host owns this data directory. Stop it before upgrading.") from exc
-        # pip and uv strip .exe from argv[0]. The original launcher waits for
-        # this process, so waiting here for the installer would deadlock.
-        if sys.platform == "win32" and Path(sys.argv[0]).name.lower() in {"chaathans", "chaathans.exe"}:
-            launcher = Path(sys.argv[0]).absolute().with_suffix(".exe")
-            print("Finishing the upgrade in a separate process. Wait for the restart instructions.", flush=True)
-            subprocess.Popen([sys.executable, "-I", "-c",
-                              "from chaathans.maintenance import resume_windows_upgrade; resume_windows_upgrade()",
-                              str(launcher), "upgrade", "--data-dir", str(folder)])
-            return
+        if sys.platform == "win32":
+            check_windows_launchers(kind, folder)
         database = folder / "workspace.sqlite3"
         if database.is_file():
             # Opening a Store here would migrate the workspace before taking the snapshot.

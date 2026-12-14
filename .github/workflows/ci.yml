@@ -19,9 +19,12 @@ permissions:
   contents: read
 
 jobs:
-  windows-upgrade:
-    name: Windows console upgrades
-    runs-on: windows-2025
+  host-upgrade:
+    name: Host upgrades (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
       UV_PYTHON: '3.13'
