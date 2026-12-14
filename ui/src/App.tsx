@@ -176,6 +176,7 @@ export function App() {
     [attach, setAttach] = useState(""),
     [dialogError, setDialogError] = useState(""),
     [settingsTab, setSettingsTab] = useState("Appearance");
+  const [personalityDraft, setPersonalityDraft] = useState<string>();
   const routeRef = useRef(route),
     request = useRef(0),
     first = useRef(true);
@@ -776,10 +777,13 @@ export function App() {
     .filter(run => canRequestReview(run,data)).sort((a,b) => b.created_at.localeCompare(a.created_at));
   const newProject = (event?: { currentTarget: HTMLButtonElement }) => openDialog("project", event?.currentTarget);
   const questionItem = chatSignal?.pending.find(item => item.kind === "question");
-  const blockingApproval = chatSignal?.pending.find(item => item.kind === "approval" || item.kind === "experiment");
+  const archiveBusy = chat && data.runs.some(r => r.chat_id === chat.id && activeRun(r));
+  const approvalBlocksArchive = chat && !archiveBusy && data.approvals.some(a =>
+    a.chat_id === chat.id && ["pending","unconfirmed","checking","applying","sending"].includes(a.status));
+  const blockingApproval = approvalBlocksArchive && chatSignal?.pending.find(item => item.kind === "approval" || item.kind === "experiment");
   const archiveBlock = chat && (
-    data.runs.some(r => r.chat_id === chat.id && activeRun(r)) ? "Finish or stop this chat’s active work before archiving." :
-    data.approvals.some(a => a.chat_id === chat.id && ["pending","unconfirmed","checking","applying","sending"].includes(a.status)) ? "Resolve the pending approval to archive this chat." :
+    archiveBusy ? "Finish or stop this chat’s active work before archiving." :
+    approvalBlocksArchive ? "Resolve the pending approval to archive this chat." :
     chatGoal?.status === "active" ? "Pause or finish this chat’s goal before archiving." :
     detail?.id === chat.id && detail.scheduled_reminders?.length ? "Finish or cancel this chat’s scheduled reminders before archiving." : undefined
   );
@@ -1286,6 +1290,8 @@ export function App() {
             {route.view === "settings" && route.id !== "interface-recovery" && (
               <Settings
                 key={route.id || settingsTab}
+                personalityDraft={personalityDraft}
+                setPersonalityDraft={setPersonalityDraft}
                 data={data}
                 actions={actions}
                 initial={route.id==="agents" || route.id==="agent-updates" ? "Agents" : settingsTab}

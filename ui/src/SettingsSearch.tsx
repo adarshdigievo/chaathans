@@ -28,11 +28,12 @@ const topics: Record<string, [string,string?][]> = {
 
 function revealSetting(section: string, title: string) {
   const pane = document.querySelector<HTMLElement>(".settings-main");
-  if (!pane || pane.querySelector("h2")?.textContent !== section) return;
+  const heading = pane?.querySelector("h2");
+  if (!pane || !heading || heading.textContent !== section) return;
   const labels = Array.from(pane.querySelectorAll<HTMLElement>("strong,h3,h4,legend,label,summary,button,[aria-label]"));
   const name = (el: HTMLElement) => (el.getAttribute("aria-label") || el.textContent || "").trim();
   const label = labels.find(el => name(el) === title) || labels.find(el => name(el).startsWith(title));
-  const row = label?.closest<HTMLElement>(".settings-row,details,fieldset,.background-run-limits,header") || label || pane;
+  const row = label?.closest<HTMLElement>(".settings-row,details,fieldset,.background-run-limits,header") || label || heading;
   const target = row.matches("button, input, select, textarea") ? row :
     row.querySelector<HTMLElement>("summary, input:enabled, select:enabled, textarea:enabled, button:enabled:not(.setting-info)") || row;
   if (target.tabIndex < 0) target.tabIndex = -1;
@@ -48,6 +49,7 @@ export function SettingsSearch({select}: {select:(section:string)=>void}) {
   const terms = query.trim().toLowerCase().split(/\s+/);
   const matches = Object.entries(topics).flatMap(([section,entries]) =>
     entries.filter(([title,aliases]) => {
+      if (!window.chaathansDesktop && (title === "Desktop notifications" || title === "Notification sounds")) return false;
       const text = [section,title,aliases].join(" ").toLowerCase();
       return terms.every(term => text.includes(term));
     }).map(([title])=>({section,title})));

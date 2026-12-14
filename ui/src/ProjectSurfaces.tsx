@@ -1,5 +1,5 @@
 import { Check, ChevronRight, Copy, FileText, Folder, MessageSquarePlus, RotateCw, Search, X } from "lucide-react";
-import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DiffBlock, IconButton } from "./controls";
@@ -71,7 +71,8 @@ function NoProject() {
 export function ProjectFilesSurface({ project, initialPath = "", initialLine }: SurfaceProps & {initialLine?:number}) {
   return project ? <FileBrowser key={JSON.stringify([project.id,initialPath,initialLine])} project={project} initialPath={initialPath} initialLine={initialLine}/> : <NoProject />;
 }
-function CitedSource({content, line, project, path}: {content:string; line?:number; project:string; path:string}) {
+// Workspace polling shouldn't rebuild a link for every line of an unchanged preview.
+const CitedSource = memo(function CitedSource({content, line, project, path}: {content:string; line?:number; project:string; path:string}) {
   const target = useRef<HTMLElement>(null);
   const lines = content.split("\n");
   useLayoutEffect(() => {
@@ -92,7 +93,7 @@ function CitedSource({content, line, project, path}: {content:string; line?:numb
       </Fragment>;
     })}</code></pre>
   </>;
-}
+});
 function FileBrowser({ project, initialPath, initialLine }: { project: Project; initialPath: string; initialLine?:number }) {
   const position = useContext(InspectorPosition);
   const [dir, setDir] = useState(position?.files?.dir ?? initialPath.split("/").slice(0, -1).join("/"));

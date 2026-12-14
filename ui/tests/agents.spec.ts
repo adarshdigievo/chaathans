@@ -1421,7 +1421,7 @@ test("an unlisted saved model can be cleared without typing or changing it on vi
 test("an existing PR edit shows its target and the checkout where Apply saved it", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const chat = await post(page,"/api/chats",{title:"Review feedback"});
-  const writer = run({id:"pr-feedback",chat_id:chat.id,origin:"watch",github_work:"feedback_fix",status:"completed"});
+  const writer = run({id:"pr-feedback",chat_id:chat.id,origin:"watch",github_work:"feedback_fix",status:"running"});
   const approval:Json = {id:"edit-pr",chat_id:chat.id,run_id:writer.id,kind:"file_edit",status:"pending",
     path:"tests/parser.py",title:"Edit tests/parser.py",description:"Open owner/parser on topic, then apply this draft.",
     feedback_target:{repository:"owner/parser",branch:"topic",revision:"a".repeat(40)},diff:"@@ -1 +1 @@\n-old\n+new",created_at:stamp};
@@ -1439,6 +1439,12 @@ test("an existing PR edit shows its target and the checkout where Apply saved it
   await page.getByRole("button",{name:"Chat settings",exact:true}).click();
   const settings = page.getByRole("dialog",{name:"Chat settings"});
   await expect(settings.getByRole("button",{name:"Archive chat"})).toBeDisabled();
+  await expect(settings).toContainText("Finish or stop this chat’s active work");
+  await expect(settings.getByRole("button",{name:"Review approval",exact:true})).toHaveCount(0);
+  writer.status = "completed";
+  await page.reload();
+  await page.getByRole("button",{name:"Chat settings",exact:true}).click();
+  await expect(settings).toContainText("Resolve the pending approval");
   await settings.getByRole("button",{name:"Review approval",exact:true}).press("Enter");
   await expect(settings).toHaveCount(0);
   await expect(card).toBeFocused();

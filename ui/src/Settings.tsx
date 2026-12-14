@@ -54,6 +54,7 @@ import { DisclosureSummary, Dialog,Field } from "./controls";
 import {
 activeRun,
 api,
+RequestError,
 asText,
 providerName,
 relative,
@@ -501,6 +502,8 @@ export function Settings({
   onImportChats,
   onOpenSetup,
   onAvailability,
+  personalityDraft,
+  setPersonalityDraft,
 }: {
   data: State;
   actions: Actions;
@@ -513,6 +516,8 @@ export function Settings({
   onImportChats?: () => void;
   onOpenSetup?: () => void;
   onAvailability: () => void;
+  personalityDraft?: string;
+  setPersonalityDraft: React.Dispatch<React.SetStateAction<string | undefined>>;
 }) {
   const [tab, setTab] = useState(initial),
     [error, setError] = useState(""),
@@ -522,8 +527,11 @@ export function Settings({
     [content, setContent] = useState(""),
     [scope, setScope] = useState("");
   const pref = data.preferences;
-  const [personalityDraft, setPersonalityDraft] = useState<string>();
-  const [forgotten,setForgotten] = useState<Memory>();
+  const [undoRules,setUndoRules] = useState<{rule:Memory; expires:number}[]>([]);
+  const nextExpiry = undoRules[0]?.expires;
+  function dismissUndo(rule: Memory) {
+    setUndoRules(items => items.filter(item => item.rule !== rule));
+  }
   const [restored,setRestored] = useState(false);
   const reviewers = reviewerProfiles(pref);
   const automatic = reviewers.filter(r => r.automatic).length;
@@ -532,10 +540,17 @@ export function Settings({
     [pref.desktop_notifications ? "Banners on" : "Banners off",
       {off:"Sounds off",input:"Input sounds",completion:"Completion sounds",both:"Both sounds"}[sounds]].join(" · ");
   useEffect(() => {
-    if (!forgotten && !restored) return;
-    const timeout = window.setTimeout(() => { setForgotten(undefined); setRestored(false); }, restored ? 3500 : 15000);
+    if (!nextExpiry) return;
+    const timeout = window.setTimeout(() => {
+      setUndoRules(items => items.filter(item => item.expires > nextExpiry));
+    }, Math.max(0, nextExpiry - Date.now()));
     return () => clearTimeout(timeout);
-  }, [forgotten,restored]);
+  }, [nextExpiry]);
+  useEffect(() => {
+    if (!restored) return;
+    const timeout = window.setTimeout(() => setRestored(false), 3500);
+    return () => clearTimeout(timeout);
+  }, [restored]);
   const previewSound = window.chaathansDesktop?.previewNotificationSound;
   const memoryVersion = tab === "Memory" ? JSON.stringify(data.memories.map(m=>[m.id,m.revision,m.active,m.project_id,m.chat_id])) : undefined;
   const inventory = useMemoryResource<Memory[]>(tab === "Memory" ? "/memories" : undefined,memoryVersion);
@@ -854,13 +869,21 @@ export function Settings({
               {inventory.error && <div><p role="alert">{inventory.error}</p><button type="button" onClick={inventory.retry}>Retry loading memories</button></div>}
               {!inventory.data && !inventory.error && <p role="status">Loading saved rules…</p>}
               {restored && <p className="meta" role="status">Rule restored.</p>}
-              {forgotten && <div role="status" className="rule-undo">
+              {undoRules.map(({rule:forgotten}) => <div key={forgotten.id} role="status" className="rule-undo">
                 <span>{forgotten.chat_id ? "Chat" : forgotten.project_id ? "Project" : "Global"} rule removed · {forgotten.content}</span>
                 <button type="button" className="text-button" disabled={busy} onClick={()=>void act(
-                  () => api("/memories/"+forgotten.id,"PATCH",{active:true,expected_revision:forgotten.revision}),
-                  () => { setForgotten(undefined); setRestored(true); }
+                  async () => {
+                    try {
+                      await api("/memories/"+forgotten.id,"PATCH",{active:true,expected_revision:forgotten.revision});
+                    } catch (error) {
+                      if (error instanceof RequestError && error.status === 409) dismissUndo(forgotten);
+                      throw error;
+                    }
+                    dismissUndo(forgotten);
+                    setRestored(true);
+                  }
                 )}>Undo</button>
-              </div>}
+              </div>)}
               <ul className="memory-list" aria-label="Saved rules">{inventory.data
                 ?.filter((m) => m.active !== false)
                 .map((m) => {
@@ -890,7 +913,11 @@ export function Settings({
                             const removed = await api<Memory>("/memories/"+m.id,"PATCH",{
                               active:false, expected_revision:m.revision || 1,
                             });
-                            if (removed.revision && !removed.active) { setRestored(false); setForgotten(removed); }
+                            if (removed.revision && !removed.active) {
+                              setRestored(false);
+                              const entry = {rule:removed, expires:Date.now()+15000};
+                              setUndoRules(items => [...items.filter(item => item.rule.id !== removed.id), entry]);
+                            }
                           })
                         }
                       >

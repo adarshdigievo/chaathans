@@ -4097,7 +4097,18 @@ test.describe("Run memory", () => {
     expect(update.ok()).toBeTruthy();
     await undo.click();
     await expect(page.getByRole("alert")).toContainText("This memory has changed");
+    await expect(undo).toHaveCount(0);
     expect(await (await page.request.get(endpoint)).json()).toMatchObject({active:false,content:"Edited in another window."});
+    for (const content of ["Use tabs in makefiles.", "Prefer named exports."]) {
+      await page.request.post(api+"memories",{data:{content}});
+      await list.getByRole("button",{name:"Forget",exact:true}).click();
+      await expect(list.getByText(content)).toHaveCount(0);
+    }
+    await expect(undo).toHaveCount(2);
+    await undo.first().click();
+    await expect(list).toContainText("Use tabs in makefiles.");
+    await undo.click();
+    await expect(list).toContainText("Prefer named exports.");
   });
 
   test("the inspector shows supplied revisions and adds a targeted correction to an existing draft", async ({page,workspace}, info) => {
@@ -5357,11 +5368,16 @@ test("Settings search focuses the limit editor and switching sections preserves 
     await search.fill(text);
     await search.press("Enter");
   }
+  await search.fill("Desktop notifications");
+  await expect(page.getByText("No matching settings")).toBeVisible();
   await find("daily cap");
   await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
   await expect(page.getByRole("combobox",{name:"Per day"})).toHaveValue("0");
   const draft = page.getByRole("textbox",{name:"Agent personality"});
   await draft.fill("Keep each answer short.");
+  await page.evaluate(() => location.hash = "#/projects");
+  await expect(search).toHaveCount(0);
+  await page.evaluate(() => location.hash = "#/settings");
   await find("color mode");
   await expect(draft).toHaveCount(0);
   await page.setViewportSize({width:390,height:740});
