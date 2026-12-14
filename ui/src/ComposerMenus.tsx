@@ -155,7 +155,7 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
         </div>
       </section>
       {(settingKeys.length>0 || showEfforts) && <div className="picker-options">
-        {settingKeys.length>0 && <fieldset className="picker-settings" aria-label="Agent settings">
+        {settingKeys.length>0 && <fieldset className="picker-settings"><legend>Agent settings</legend>
           {settingKeys.map(key=>{
             const setting=catalog.ordinarySettings.find(o=>o.id===key);
             return <label key={key}>{setting?.name || key}

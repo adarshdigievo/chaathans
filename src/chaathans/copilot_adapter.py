@@ -20,6 +20,8 @@ async def github_reachable():
     # Only public github.com accounts are supported. A missing CA bundle or
     # a blocked API subdomain alone shouldn't suppress the sign-in prompt.
     # Split the five-second budget across TCP connections and send no data.
+    # A captive portal can accept TCP too. In that ambiguous case, keep the
+    # original authentication prompt instead of delaying sign-in for two hours.
     for host in ("api.github.com", "github.com"):
         try:
             async with asyncio.timeout(2.5):

@@ -72,7 +72,7 @@
 .composer-model-picker:has(.picker-options) {grid-template-columns:min(32%,150px) minmax(0,1fr) minmax(132px,.6fr)}
 .picker-providers,.picker-options {overflow:auto;overscroll-behavior:contain}
 .picker-providers button {flex:none}
-.picker-providers h3,.picker-settings label,.picker-efforts legend {font-size:max(11px, calc(var(--text-ui) - 2px));color:var(--muted);font-weight:600;margin:0 0 6px;padding:0}
+.picker-providers h3,.picker-settings label,.picker-options legend {font-size:max(11px, calc(var(--text-ui) - 2px));color:var(--muted);font-weight:600;margin:0 0 6px;padding:0}
 .picker-providers button {justify-content:flex-start;gap:6px;line-height:1.3}
 .picker-providers button>svg {width:15px;height:15px;flex:none}
 .picker-provider-status {font-size:max(11px, calc(var(--text-ui) - 2px))}

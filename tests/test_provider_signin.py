@@ -321,6 +321,27 @@ class ScheduledCopilot(LoginRuntime):
         return await super().run_agent(**kwargs)
 
 
+@pytest.mark.parametrize("method", ["initialize", "session/new", "session/resume", "session/load"])
+def test_copilot_can_defer_startup_methods_before_a_prompt(tmp_path, method):
+    session = agent_runtime.Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.conn = AsyncMock()
+    session.conn.request.side_effect = AgentConnectionFailed("Disconnected")
+    with pytest.raises(AgentStartupOffline):
+        asyncio.run(session.session_request(method, {}))
+    session.conn.request.assert_awaited_once_with(method, {}, timeout=60)
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_restore_connection_failure_never_opens_fresh_history(tmp_path, provider):
+    session = agent_runtime.Session(provider, tmp_path, tmp_path, False, False, {})
+    session.conn = AsyncMock()
+    session.conn.request.side_effect = AgentConnectionFailed("Disconnected")
+    emit = AsyncMock()
+    with pytest.raises(AgentConnectionFailed):
+        asyncio.run(session.restore_session("existing", {}, {"resume_session": False, "load_session": True}, emit))
+    emit.assert_not_awaited()
+
+
 def due_schedule(http):
     chat = post(http, "/chats", {"provider":"copilot", "model":"writer"})
     watch = post(http, "/watches", {"kind":"schedule", "chat_id":chat["id"],
@@ -388,6 +409,43 @@ def test_no_schedule_replay_after_prompt_or_real_auth_rejection(tmp_path):
         denied = due_schedule(http)
         assert denied["status"] == "blocked"
         assert row(http)["auth_recovery"]["chat_id"] == denied["chat_id"]
+        assert runtime.attempts == 2
+
+
+def test_model_refresh_disconnect_is_startup_only_and_sends_no_prompt(tmp_path, monkeypatch):
+    calls = []
+
+    async def open_session(self, resume_id, emit, **kwargs):
+        self.conn = AsyncMock()
+        calls.append(self.conn)
+        if len(calls) == 2:
+            self.conn.request.side_effect = AgentConnectionFailed("Offline during refresh")
+            await self.session_request("initialize", {})
+        self.hello = {"protocolVersion": 1, "agentCapabilities": {}}
+        self.steering = False
+        self.options = []
+        self.id = "test"
+        return "new"
+
+    monkeypatch.setattr(agent_runtime.Session, "open", open_session)
+    turn = AsyncMock()
+    monkeypatch.setattr(agent_runtime.Session, "turn", turn)
+    with pytest.raises(AgentStartupOffline):
+        asyncio.run(agent_runtime.run_agent(provider="copilot", cwd=tmp_path, prompt="Run once", model="missing",
+                                           emit=AsyncMock(), background=True, session_key="scheduled"))
+    assert len(calls) == 2
+    turn.assert_not_awaited()
+
+
+def test_manual_retry_does_not_restart_unattended_backoff(tmp_path):
+    runtime = ScheduledCopilot()
+    with client(tmp_path, runtime) as http:
+        run = due_schedule(http)
+        url = "/runs/" + run["id"]
+        post(http, url + "/cancel")
+        retried = post(http, url + "/retry")["run"]
+        assert retried["manual_trigger"] and not retried.get("network_retry_at")
+        eventually(lambda: http.get("/api" + url).json()["status"] == "failed")
         assert runtime.attempts == 2
 
 

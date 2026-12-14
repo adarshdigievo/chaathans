@@ -1401,7 +1401,7 @@ class Session:
             try:
                 # Leave self.id unset while load replays old messages.
                 state = await self.session_request("session/load", params, timeout=90)
-            except (AgentAuthenticationRequired, AgentStartupOffline):
+            except (AgentAuthenticationRequired, AgentConnectionFailed):
                 raise
             except AgentError as exc:
                 await emit({"type": "notice", "text": f"Native history could not be loaded. {exc}"})

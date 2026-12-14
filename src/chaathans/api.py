@@ -1021,6 +1021,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 identifier,
                 status="queued",
                 stop_requested=False,
+                **({"manual_trigger": True} if run.get("watch_kind") == "schedule" else {}),
                 **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
                 started_at=None,
                 finished_at=None,
