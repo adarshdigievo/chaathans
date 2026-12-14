@@ -121,8 +121,9 @@ function byProject<T extends {project_id?: string | null}>(items: T[]) {
   return grouped;
 }
 function AgentSetupHint({open}: {open: () => void}) {
-  return <p className="fresh-note">Draft here or connect in{" "}
-    <button type="button" className="chat-inline-action" onClick={open}>Agent settings</button>.
+  return <p className="compose-session-notice setup-hint">
+    <span>Connect an agent to send. Your draft stays here.</span>
+    <button type="button" className="chat-inline-action" onClick={open}>Connect agent</button>
   </p>;
 }
 function readFailure(error: unknown) {
@@ -774,9 +775,11 @@ export function App() {
   const reviewableRuns = (detail && detail.id === chat?.id ? detail.runs : chatRuns)
     .filter(run => canRequestReview(run,data)).sort((a,b) => b.created_at.localeCompare(a.created_at));
   const newProject = (event?: { currentTarget: HTMLButtonElement }) => openDialog("project", event?.currentTarget);
+  const questionItem = chatSignal?.pending.find(item => item.kind === "question");
+  const blockingApproval = chatSignal?.pending.find(item => item.kind === "approval" || item.kind === "experiment");
   const archiveBlock = chat && (
     data.runs.some(r => r.chat_id === chat.id && activeRun(r)) ? "Finish or stop this chat’s active work before archiving." :
-    data.approvals.some(a => a.chat_id === chat.id && ["pending","unconfirmed","checking","applying","sending"].includes(a.status)) ? "Resolve this chat’s outstanding approval before archiving." :
+    data.approvals.some(a => a.chat_id === chat.id && ["pending","unconfirmed","checking","applying","sending"].includes(a.status)) ? "Resolve the pending approval to archive this chat." :
     chatGoal?.status === "active" ? "Pause or finish this chat’s goal before archiving." :
     detail?.id === chat.id && detail.scheduled_reminders?.length ? "Finish or cancel this chat’s scheduled reminders before archiving." : undefined
   );
@@ -1090,7 +1093,9 @@ export function App() {
           {pullRequests.current && <PullRequestLink pr={pullRequests.current} linked={pullRequests.linked} report={setToast}/>}
           <span className="title ellipsis" title={currentTitle}>{currentTitle}</span>
           {route.view === "chat" && chatSignal && (chatSignal.status === "running" || chatSignal.status === "waiting") &&
-            <span className="chat-run-status" role="status"><ChatSignal signal={chatSignal}/><span className={chatSignal.working ? "working-text" : undefined}>
+            <span className="chat-run-status" role="status"><ChatSignal signal={chatSignal}/>
+              {chatSignal.status === "waiting" && <span className="status-count" aria-hidden="true">{chatSignal.pending.filter(item=>item.kind!=="experiment").length}</span>}
+              <span className={chatSignal.working ? "working-text status-label" : "status-label"}>
               {chatSignal.working && chatSignal.label === "In progress" ? "Working" : chatSignal.label}</span></span>}
           <div className="right">
             <HeaderActions routeKey={JSON.stringify(route)} recent={<RecentResponses data={data} go={go}/>}>
@@ -1154,7 +1159,6 @@ export function App() {
               <div className="new-center">
                 <div className="new-symbol" aria-hidden="true">{brand}</div>
                 <h1>What would you like to work on?</h1>
-                {agentSetupNeeded && <AgentSetupHint open={() => settings("Agents")} />}
               </div>
             ) : detailError && !keepTranscript ? (
               <Empty icon={CircleAlert} title="Could not open chat">
@@ -1166,8 +1170,7 @@ export function App() {
                 emptySetup={detail.suggestion_id ? <>
                   <p>Review the suggested draft below before sending.</p>
                   <SuggestionSources sources={detail.suggestion_sources || []} data={data} go={go} scope={detail.project_id}/>
-                  {agentSetupNeeded && <AgentSetupHint open={() => settings("Agents")}/>}
-                </> : agentSetupNeeded && <AgentSetupHint open={() => settings("Agents")} />} />
+                </> : undefined} />
             ) : (
               <div className="empty-line">Opening chat…</div>
             )}
@@ -1178,7 +1181,8 @@ export function App() {
               signInNotice={disabledAgent || allAgentsDisabled ? <p className="compose-session-notice">
                 {allAgentsDisabled ? "Enable an agent to start a new turn." : (disabledAgent?.name || selectedProvider) + " is disabled. Choose another agent for your next turn."}
                 {" "}<button className="text-button" onClick={()=>settings("Agents")}>Agent settings</button></p>
-                : reconnect ? <AgentSignIn key={reconnect.id} provider={reconnect} refresh={sync}/> : undefined}
+                : reconnect ? <AgentSignIn key={reconnect.id} provider={reconnect} refresh={sync}/>
+                : agentSetupNeeded ? <AgentSetupHint open={() => settings("Agents")}/> : undefined}
               startsImportedSession={route.view === "chat" && detail?.id === route.id && !!detail?.native_import
                 && !detail.native_import.can_resume && !detail.runs.length}
               key={composerScope}
@@ -1222,6 +1226,8 @@ export function App() {
                 setCommandDraft({command,args,clearDraft,createChat:() => createComposerChat(selection,permission,registryMode,args.slice(0,100) || undefined)});
                 openDialog("chat-command");
               }}
+              openAgentSetup={() => settings("Agents")}
+              goToQuestion={questionItem && chat ? () => go(chatRoute(chat.id,questionItem)) : undefined}
               running={running}
               send={send}
               cancel={async (id) => {
@@ -1343,26 +1349,7 @@ export function App() {
               </div>
             )}
             {route.view === "activity" && (
-              <div className="page">
-                <h1>Activity</h1>
-                {data.runs
-                  .filter((r) => !project || r.project_id === project.id)
-                  .map((r) => (
-                    <div className="activity-entry" key={r.id}>
-                      <RunDetails run={r} data={data} changed={actions.sync} />
-                      <button
-                        className="activity-open"
-                        onClick={() => go({ view: "chat", id: r.chat_id, run: r.id })}
-                      >
-                        Open chat
-                        <ArrowRight />
-                      </button>
-                    </div>
-                  ))}
-                {!data.runs.some(
-                  (r) => !project || r.project_id === project.id,
-                ) && <Empty icon={Activity} title="No runs yet" />}
-              </div>
+              <ActivityList key={project?.id} data={data} project={project?.id} changed={actions.sync} go={go}/>
             )}
           </div>
         )}
@@ -1468,7 +1455,9 @@ export function App() {
             </Field>}
             {dialogError && <p className="inline-error">{dialogError}</p>}
             <div className="dialog-actions">
-              {!chatAction && <ArchiveAction chat={chat} blocked={chat.archived ? undefined : archiveBlock} complete={()=>{
+              {!chatAction && <ArchiveAction chat={chat} blocked={chat.archived ? undefined : archiveBlock}
+                review={archiveBlock && blockingApproval ? () => go(chatRoute(chat.id,blockingApproval)) : undefined}
+                complete={()=>{
                 if (chat.archived) { restoreChat(chat.id); return; }
                 go({view:"archive"});
                 setToast("Chat archived");
@@ -1492,4 +1481,34 @@ export function App() {
     </ShowImagePreviews.Provider>
     </InspectorLayout>
   );
+}
+
+function ActivityList({data,project,changed,go}: {
+  data: State; project?: string; changed: () => Promise<void>; go: (route: Route) => void;
+}) {
+  const [filter, setFilter] = useState("All");
+  const runs = data.runs.filter(run => !project || run.project_id === project);
+  const group = (r: State["runs"][number]) =>
+    r.status === "failed" ? "Failed" : r.status.startsWith("waiting") ? "Waiting" :
+      activeRun(r) ? "Active" : r.status === "completed" ? "Completed" : "Other";
+  const matches = (r: State["runs"][number], name:string) => name === "All" || group(r) === name;
+  const visible = runs.filter(r => matches(r,filter));
+  return <div className="page">
+    <h1>Activity</h1>
+    {runs.length > 0 && <div className="activity-filters" role="group" aria-label="Filter runs">
+      {["All","Active","Waiting","Failed","Completed","Other"].map(name => {
+        const count = runs.filter(r=>matches(r,name)).length;
+        return (count || name === filter) ? <button key={name} type="button" aria-pressed={filter === name}
+          onClick={()=>setFilter(name)}>{name} <span>{count}</span></button> : null;
+      })}
+    </div>}
+    {visible.map(r =>
+      <div className="activity-entry" key={r.id}>
+        <RunDetails run={r} data={data} changed={changed} />
+        <button className="activity-open" onClick={() => go({view:"chat", id:r.chat_id,run:r.id})}>
+          Open chat<ArrowRight/>
+        </button>
+      </div>)}
+    {!visible.length && <Empty icon={Activity} title={runs.length ? "No matching runs" : "No runs yet"}/>}
+  </div>;
 }

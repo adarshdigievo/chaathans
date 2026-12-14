@@ -1,25 +1,12 @@
 import { useContext, useEffect, useId, useMemo, useState } from "react";
 import { ChevronRight, Terminal } from "lucide-react";
-import { agentActions, appendAgentActions, transcript, type AgentAction } from "./agentObservations";
+import { toolStatus, agentActions, appendAgentActions, transcript, type AgentAction } from "./agentObservations";
 import { progressTool } from "./progressIcons";
 import { activeRun, asText, type Run, type RunEvent } from "./types";
 import { runEventPage } from "./useRunEvents";
 import { ProjectTerminalLauncher } from "./ProjectShell";
 import { CopyMessageButton } from "./ResponseActions";
 import "./agent-terminal.css";
-
-const statusNames: Record<string, string> = {
-  pending: "Pending", in_progress: "Running", completed: "Completed", failed: "Failed",
-  cancelled: "Cancelled", canceled: "Cancelled",
-};
-
-function status(item: AgentAction, running: boolean) {
-  if (item.signal) return "Signal " + item.signal;
-  if (item.exitCode !== undefined) return "Exit " + item.exitCode;
-  if (item.exited) return "Exited";
-  if (!running && ["in_progress", "pending"].includes(item.status || "")) return "No final status";
-  return item.status ? statusNames[item.status] || item.status : "Status unreported";
-}
 
 function RecordedAction({ item, running, terminalMode, openShell }: { item: AgentAction; running: boolean; terminalMode: boolean; openShell?:()=>void }) {
   const [expanded, setExpanded] = useState(terminalMode);
@@ -33,13 +20,15 @@ function RecordedAction({ item, running, terminalMode, openShell }: { item: Agen
       <ChevronRight className="disclosure-mark" aria-hidden="true" />
       <Icon className="agent-action-kind" aria-hidden="true" />
       {item.terminal ? <code>{item.command || item.title || "Command"}</code> : <span>{item.title || "Tool call"}</span>}
-      <small>{status(item, running)}</small>
+      <small>{toolStatus(item, running)}</small>
     </button>
     {expanded && <div id={id} className="agent-action-body">
       {item.cwd && <p><span>Directory</span> <code>{item.cwd}</code></p>}
       {item.locations?.length ? <p><span>Files</span> <code>{item.locations.join(", ")}</code></p> : null}
       {!item.terminal && item.input && <details><summary>Arguments</summary><pre>{item.input}</pre></details>}
       {item.truncated && <p className="meta">Showing the latest output.</p>}
+      {output && <div className="agent-result-header"><span>{item.terminal ? "Output" : "Result"}</span>
+        <CopyMessageButton content={item.terminal ? transcript(output) : output} label="Copy output"/></div>}
       {output ? <pre tabIndex={0} aria-label={item.terminal ? "Command output" : "Tool result"}>
         {item.terminal ? transcript(output) : output}</pre> : <p className="meta">
         {running && !item.exited && item.status === "in_progress" ? "Waiting for output."

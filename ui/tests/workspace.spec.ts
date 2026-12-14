@@ -1773,6 +1773,7 @@ test("a project request installs global Kanban; watch evidence and approval poin
   await expect(page.locator(".board")).toContainText("First project");
   await expect(page.locator(".board")).toContainText("Second project");
   await page.getByRole("button", { name: "Watches", exact: true }).click();
+  await page.getByRole("button", {name:"All watches",exact:true}).click();
   await page.getByRole("button", { name: "New watch" }).click();
   const d = page.getByRole("dialog");
   await d.getByLabel("Watch source").selectOption("file");
@@ -2580,7 +2581,7 @@ test("agent onboarding requires confirmed missing foreground options and preserv
   });
   await page.goto(workspace.url);
   const input = page.getByLabel("Message",{exact:true});
-  const setup = page.getByRole("button",{name:"Agent settings",exact:true});
+  const setup = page.getByRole("button",{name:"Connect agent",exact:true});
   const disconnected = {id:"codex",name:"Codex",available:false,status:"signed_out"};
   for (const rows of [[], [disconnected, {id:"claude",status:"unknown",available:false}],
     [disconnected, {id:"claude",name:"Claude",status:"configured",available:true,subscription_available:false,credential_source:"environment"}]]) {
@@ -2630,7 +2631,7 @@ test("GitHub watch setup scopes assigned issues and explicitly approved revision
   await page.route("**/api/watches",async route=>{
     if(route.request().method()!=="POST") return route.continue();
     received.push(route.request().postDataJSON());
-    await route.fulfill({status:201,json:{id:"fixture-only"}});
+    await route.fulfill({status:201,json:{id:"fixture-only",project_id:project}});
   });
   await page.reload();
   await page.getByRole("button",{name:"New chat in Fixture project"}).click();
@@ -2884,7 +2885,7 @@ test.describe("one-off chat schedules", () => {
     await expect(purpose).toContainText("Compare the changes in public pricing from this conversation.");
     const about = purpose.getByRole("button", {name:"About this task"});
     await about.press("Enter");
-    await expect(purpose.getByRole("link", {name:"Open watch"})).toHaveAttribute("href", new RegExp("chat=" + owner.id));
+    await expect(purpose.getByRole("link", {name:"Manage schedule"})).toHaveAttribute("href", new RegExp("chat=" + owner.id));
     await about.press("Escape");
     await expect(about).toHaveAttribute("aria-expanded","false");
     await expect(page.getByText("hello world", {exact: true}).first()).toBeVisible();
@@ -2937,7 +2938,7 @@ test("workspace Watches opens recurring jobs and keeps other watches available b
   await page.reload();
   const watches = page.getByRole("button",{name:"Watches",exact:true});
   await watches.click();
-  const jobs = page.getByRole("button",{name:"Recurring jobs",exact:true});
+  const jobs = page.getByRole("button",{name:"Schedules",exact:true});
   const all = page.getByRole("button",{name:"All watches",exact:true});
   await expect(jobs).toHaveAttribute("aria-pressed","true");
   const row = page.getByRole("region",{name:"Integration ideas"}).getByRole("listitem");
@@ -2991,7 +2992,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
   for (const item of cases) {
     const row = page.getByRole("region",{name:item.title,exact:true});
     await expect(row.getByText(item.reason,{exact:true})).toBeVisible();
-    await expect(row.getByText(item.status === "failed" ? "Failed" : "Blocked",{exact:true})).toBeVisible();
+    await expect(row.getByText(item.status === "failed" ? "Last run · Failed" : "Last run · Blocked",{exact:true})).toBeVisible();
   }
   const bell = page.getByRole("button",{name:"Recent responses",exact:true});
   await bell.click();
@@ -3006,7 +3007,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
   await expect(page).toHaveURL(new RegExp("id="+chats.get("blocked")+"&run=research-blocked"));
   await expect(bell).toHaveAccessibleDescription("1 unread result");
   await page.getByRole("button",{name:"Watches",exact:true}).click();
-  await page.getByRole("region",{name:"Launch research",exact:true}).getByRole("button",{name:"Open chat",exact:true}).click();
+  await page.getByRole("region",{name:"Launch research",exact:true}).getByRole("button",{name:"Open result",exact:true}).click();
   await expect(page).toHaveURL(new RegExp("id="+chats.get("failed")+"&run=research-failed"));
 });
 
@@ -3037,7 +3038,7 @@ test("Watches validates the first sample and links an explicitly run paused sche
   await page.getByRole("button",{name:"New watch"}).click();
   await form.getByLabel("Watch source").selectOption("schedule");
   await form.getByLabel("Agent instruction").fill("Inspect fixture releases");
-  await form.getByRole("button",{name:"Start watching"}).click();
+  await form.getByRole("button",{name:"Create schedule"}).click();
   await page.getByRole("button",{name:"Run now",exact:true}).click();
   await expect(page).toHaveURL(/#\/chat\?id=/);
   const state=await (await page.request.get(host+"/api/state")).json();
@@ -3054,16 +3055,17 @@ test("schedule owners can correct an instruction, pause, resume and remove it wi
   expect(project.ok()).toBeTruthy();
   await page.reload();
   await page.getByRole("button",{name:"Watches",exact:true}).click();
-  await page.getByRole("button",{name:"New watch"}).click();
+  await page.getByRole("button",{name:"New schedule"}).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Watch source").selectOption("schedule");
+  await expect(dialog.getByLabel("Watch source")).toHaveValue("schedule");
   await dialog.getByLabel("Agent instruction").fill("Check the draft.");
   const webSearch = dialog.getByRole("checkbox", {name:"Search the public web"});
   await expect(webSearch).not.toBeChecked();
   await webSearch.check();
   await dialog.getByLabel("Cron schedule").fill("0 8 * * 1");
   await dialog.getByLabel("Timezone").fill("UTC");
-  await dialog.getByRole("button",{name:"Start watching"}).click();
+  await expect(dialog.locator(".schedule-preview")).toContainText("Mondays at 08:00");
+  await dialog.getByRole("button",{name:"Create schedule"}).click();
   const projectWatches = page.getByRole("region",{name:"Juniper SDK",exact:true});
   const row = projectWatches.getByRole("listitem").filter({hasText:"Check the draft."});
   await row.getByRole("button",{name:"Edit schedule"}).click();
@@ -3078,11 +3080,12 @@ test("schedule owners can correct an instruction, pause, resume and remove it wi
   await dialog.getByLabel("Cron schedule").fill("30 10 * * 2");
   await dialog.getByRole("button",{name:"Save changes"}).click();
   const revised = projectWatches.getByRole("listitem").filter({hasText:"Review final notes."});
-  await expect(revised).toContainText("30 10 * * 2 · Asia/Kolkata");
+  await expect(revised).toContainText("Tuesdays at 10:30 · Asia/Kolkata");
+  await expect(revised.getByTitle("30 10 * * 2 · Asia/Kolkata")).toBeVisible();
   await revised.getByRole("button",{name:"Pause Review final notes."}).click();
   await expect(revised.getByText("Paused",{exact:true})).toBeVisible();
   await revised.getByRole("button",{name:"Resume Review final notes."}).click();
-  await expect(revised.getByText("Watching",{exact:true})).toBeVisible();
+  await expect(revised.getByText("Schedule active",{exact:true})).toBeVisible();
   await page.setViewportSize({width:320,height:670});
   await revised.getByRole("button",{name:"Edit schedule"}).click();
   await expect(webSearch).not.toBeChecked();
@@ -3094,9 +3097,9 @@ test("schedule owners can correct an instruction, pause, resume and remove it wi
   await dialog.getByRole("button",{name:"Remove schedule…",exact:true}).click();
   await dialog.getByRole("button",{name:"Remove schedule",exact:true}).click();
   await expect(revised).toHaveCount(0);
-  await expect(page.getByRole("button",{name:"New watch"})).toBeFocused();
+  await expect(page.getByRole("button",{name:"New schedule"})).toBeFocused();
   await page.reload();
-  await expect(page.getByRole("heading",{name:"No recurring jobs yet"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"No schedules yet"})).toBeVisible();
 });
 
 test("archive and restore a chat by keyboard without losing its history or draft", async ({page,workspace})=>{
@@ -3244,7 +3247,7 @@ test("recurring watch and digest links focus the exact run and return to their s
   }
 
   await page.goto(base+"/#/watches?project="+project.id); await page.reload();
-  const result = page.getByRole("button",{name:"Open chat",exact:true});
+  const result = page.getByRole("button",{name:"Open result",exact:true});
   await result.focus(); await page.keyboard.press("Enter");
   const scheduleRun = (title: string) => page.locator(".run-toggle").filter({has:page.getByTitle(title,{exact:true})});
   const latest = scheduleRun(second.run.title).filter({hasText:"Schedule triggered"});
@@ -3295,7 +3298,13 @@ test("project navigation keeps five full pages aligned and docks diffs on demand
       await expect(heading).toBeVisible();
       if (label === "Files") {
         await main.getByRole("button",{name:/README.md/}).click();
-        await expect(main.getByLabel("File contents")).toContainText("Test the transport");
+        const source = main.getByLabel("File contents");
+        await expect(source).toContainText("Test the transport");
+        await main.getByRole("button",{name:"Source",exact:true}).click();
+        await source.getByRole("link",{name:"Link to line 3",exact:true}).click();
+        await expect(page).toHaveURL(/line=3/);
+        await expect(source.locator("mark")).toHaveText("Test the transport before publishing.");
+        await expect(source).toHaveText("# Juniper SDK\n\nTest the transport before publishing.\n");
       } else if (label === "Changes") {
         await main.getByRole("button",{name:/README.md/}).click();
         await expect(main.getByLabel("Unified diff")).toContainText("+# Juniper SDK");
@@ -4076,6 +4085,19 @@ test.describe("Run memory", () => {
     await expect(list).toContainText("Revised SDK policy.");
     await list.getByRole("button",{name:"Forget",exact:true}).click();
     await expect(page.getByText("No saved rules yet.")).toBeVisible();
+    const undo = page.getByRole("button",{name:"Undo",exact:true});
+    await undo.click();
+    await expect(list).toContainText("Revised SDK policy.");
+    await expect(list).toContainText("When editing the SDK.");
+    await expect(page.getByText("Rule restored.")).toBeVisible();
+    await list.getByRole("button",{name:"Forget",exact:true}).click();
+    await expect(undo).toBeEnabled();
+    const endpoint = api+"memories/"+memory.id;
+    const update = await page.request.patch(endpoint,{data:{content:"Edited in another window."}});
+    expect(update.ok()).toBeTruthy();
+    await undo.click();
+    await expect(page.getByRole("alert")).toContainText("This memory has changed");
+    expect(await (await page.request.get(endpoint)).json()).toMatchObject({active:false,content:"Edited in another window."});
   });
 
   test("the inspector shows supplied revisions and adds a targeted correction to an existing draft", async ({page,workspace}, info) => {
@@ -4344,7 +4366,7 @@ test.describe("touch prompt suggestions", () => {
       await page.reload();
       await expect(editor).toBeEditable();
       await expect(accept).toHaveCount(0);
-      await expect(editor).toHaveAttribute("placeholder","Message your agent…");
+      await expect(editor).toHaveAttribute("placeholder","Message your agent or type / for commands…");
     }
     latest = {...latest, role:"user", content:"A newer question is waiting."};
     await page.reload();
@@ -4416,8 +4438,9 @@ test("Settings keeps initiative help next to its control and refreshes installed
   await expect(help).toBeFocused();
   await expect(field).toBeVisible();
   const suggestionHelp = page.getByRole("button", {name:"About suggest follow-up work"});
+  await expect(page.getByText(/up to 4 model turns per UTC day/)).toBeVisible();
   await suggestionHelp.click();
-  await expect(page.locator(".setting-hint:visible")).toContainText("four model turns per UTC day");
+  await expect(page.locator(".setting-hint:visible")).toContainText("agent searches for provider releases");
   await suggestionHelp.press("Escape");
   await page.setViewportSize({width:828,height:808});
   const picker = navigation.getByRole("combobox", {name:"Settings section"});
@@ -5319,4 +5342,43 @@ test.describe("Side conversations", () => {
     await expect(page.getByRole("textbox",{name:"Message",exact:true})).toHaveValue("Unsent side question");
     expect(new URL(page.url()).hash).not.toContain(parent.id);
   });
+});
+
+test("Settings search focuses the limit editor and switching sections preserves unsaved personality edits", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  await page.getByRole("button",{name:/^Settings/}).click();
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  const textInset = () => search.evaluate(input => {
+    const icon = input.parentElement!.querySelector("svg")!;
+    return input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft) - icon.getBoundingClientRect().right;
+  });
+  expect(await textInset()).toBeGreaterThanOrEqual(4);
+  async function find(text:string) {
+    await search.fill(text);
+    await search.press("Enter");
+  }
+  await find("daily cap");
+  await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
+  await expect(page.getByRole("combobox",{name:"Per day"})).toHaveValue("0");
+  const draft = page.getByRole("textbox",{name:"Agent personality"});
+  await draft.fill("Keep each answer short.");
+  await find("color mode");
+  await expect(draft).toHaveCount(0);
+  await page.setViewportSize({width:390,height:740});
+  await find("personality");
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("Keep each answer short.");
+  await expect(search).toBeInViewport();
+  expect(await textInset()).toBeGreaterThanOrEqual(4);
+  await page.getByRole("button",{name:"Discard",exact:true}).click();
+  await expect(draft).toHaveValue("");
+  await draft.fill("Show test results.");
+  await page.getByRole("button",{name:"Save personality"}).click();
+  await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+  await draft.press("End");
+  await draft.pressSequentially(" Include errors.");
+  await expect(draft).toHaveValue("Show test results. Include errors.");
+  await page.reload();
+  await find("agent personality");
+  await expect(draft).toHaveValue("Show test results.");
 });

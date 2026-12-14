@@ -1,11 +1,26 @@
 import { ChevronRight, FlaskConical, ThumbsUp, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { api, asText, optionalExperimentFile, type Approval, type Run } from "./types";
+import { DiffBlock } from "./controls";
 import { measuredVerdicts } from "./experimentReview";
-import { focusTranscriptTarget } from "./transcriptFocus";
+import { focusTranscriptTarget, holdingTranscriptPosition } from "./transcriptFocus";
 import "./experiment-result.css";
 
-export function ExperimentChecks({result}: {result: NonNullable<Run["experiment_result"]>}) {
+type Result = NonNullable<Run["experiment_result"]>;
+
+function metricDelta(metric: NonNullable<Result["metrics"]>[number]) {
+  const difference = Number((metric.candidate - metric.baseline).toPrecision(10));
+  const unit = /\(([^()]+)\)$/.exec(metric.name)?.[1];
+  return (difference > 0 ? "+" : "") + difference + (unit ? " " + unit : "");
+}
+
+function FileDiffLink({path, approvals}: {path:string; approvals:Approval[]}) {
+  const patch = approvals.find(a=>a.path===path)?.diff;
+  return patch ? <details className="experiment-patch"><summary aria-label={"View diff for "+path}>View diff</summary>
+    <DiffBlock text={patch}/></details> : null;
+}
+
+export function ExperimentChecks({result,approvals=[]}: {result: Result; approvals?: Approval[]}) {
   const measured = result.checks.filter(check => check.phase === "baseline" || check.phase === "candidate");
   const commands = result.checks.filter(check => check.phase !== "baseline" && check.phase !== "candidate");
   const renderCheck = (check: typeof result.checks[number], index: number) => {
@@ -34,10 +49,10 @@ export function ExperimentChecks({result}: {result: NonNullable<Run["experiment_
     {!!result.restrictions?.length && <div><h4>Skipped operations</h4><ul>{result.restrictions.map(text => <li key={text}>{text}</li>)}</ul></div>}
     {Boolean(measured.length) && <><h4>Checks run by Chaathans</h4><ul aria-label="Checks run by Chaathans">{measured.map(renderCheck)}</ul></>}
     {!!result.metrics?.length && <table className="experiment-metrics" aria-label="Measured evaluation results">
-      <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
+      <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Candidate</th><th scope="col">Change</th></tr></thead>
       <tbody>{result.metrics.map(metric => <tr key={metric.suite + "/" + metric.name}>
         <th scope="row">{metric.name}<small>{metric.suite}</small></th>
-        <td>{metric.baseline}</td><td>{metric.candidate}</td>
+        <td>{metric.baseline}</td><td>{metric.candidate}</td><td>{metricDelta(metric)}</td>
       </tr>)}</tbody>
     </table>}
     {commands.length > 0 && <details className="experiment-commands">
@@ -45,14 +60,28 @@ export function ExperimentChecks({result}: {result: NonNullable<Run["experiment_
       <ul aria-label="Agent commands">{commands.map(renderCheck)}</ul>
     </details>}
     {!result.checks.length && <p className="meta">No command results recorded.</p>}
-    {result.changed_files.length > 0 && <details className="experiment-files">
+    {result.changed_files.length > 0 && <details className="experiment-files" open={result.changed_files.length <= 3 && approvals.length > 0}>
       <summary><ChevronRight className="disclosure-mark" aria-hidden="true"/>{result.changed_files.length} {result.changed_files.length === 1 ? "file" : "files"} changed in the experiment</summary>
       <ul>{result.file_changes?.length ? result.file_changes.map(change =>
         <li key={change.path}><span className="meta">{{added:"Added", modified:"Modified", deleted:"Deleted", renamed:"Renamed"}[change.operation]} </span>
-          {change.from_path && <><code>{change.from_path}</code> → </>}<code>{change.path}</code></li>)
-        : result.changed_files.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+          {change.from_path && <><code>{change.from_path}</code> → </>}<code>{change.path}</code><FileDiffLink path={change.path} approvals={approvals}/></li>)
+        : result.changed_files.map(path => <li key={path}><code>{path}</code><FileDiffLink path={path} approvals={approvals}/></li>)}</ul>
     </details>}
   </div>;
+}
+
+function FailedCheck({result}: {result: Result}) {
+  const failure = result.checks.find(c => c.phase === "candidate" && (c.outcome === "failed" || !!c.exit_code));
+  if (!failure && result.verdict !== "regressed" && result.verdict !== "still_fails") return null;
+  return <p className="experiment-warning">
+    <strong>{failure ? "Failed · "+failure.title : measuredVerdicts[result.verdict!][0]}</strong>
+    {failure && <button type="button" className="text-button" onClick={event=>{
+      const panel = event.currentTarget.closest(".experiment-result, .attention-form");
+      const match = Array.from(panel?.querySelectorAll<HTMLDetailsElement>("details[data-check-key]") ?? [])
+        .find(d=>d.dataset.checkKey === "candidate/"+failure.title);
+      if (match) { match.open=true; match.querySelector("summary")?.focus(); match.scrollIntoView({block:"nearest"}); }
+    }}>Review failed check</button>}
+  </p>;
 }
 
 export function ExperimentFileActions({run, approvals, changed}: {run: Run; approvals: Approval[]; changed: () => void}) {
@@ -61,7 +90,8 @@ export function ExperimentFileActions({run, approvals, changed}: {run: Run; appr
   const [receipt, setReceipt] = useState("");
   const files = approvals.filter(a => optionalExperimentFile(a, run));
   if (run.github_work || !run.experiment || run.status !== "completed") return null;
-  if (files.length < 2 && !error) return receipt ? <p className="meta" role="status">{receipt}</p> : null;
+  const warning = files.length && run.experiment_result ? <FailedCheck result={run.experiment_result}/> : null;
+  if (files.length < 2 && !error) return <>{warning}{receipt && <p className="meta" role="status">{receipt}</p>}</>;
   async function decide(decision: "approve" | "reject") {
     if (busy) return;
     setBusy(true);
@@ -76,7 +106,8 @@ export function ExperimentFileActions({run, approvals, changed}: {run: Run; appr
       try { await changed(); } finally { setBusy(false); }
     }
   }
-  return <div role="group" aria-label="Decide on the experiment files">
+  return <div className="experiment-actions" role="group" aria-label="Decide on the experiment files">
+    {warning}
     {files.length > 1 && <div className="experiment-feedback">
       <button type="button" className={run.experiment_result?.verdict === "improved" ? "primary" : "secondary"}
         disabled={busy} onClick={() => decide("approve")}>Apply {files.length} files to project</button>
@@ -102,7 +133,18 @@ export function ExperimentResult({run, approvals, changed, showSummary, targeted
         checks.find(d => d.dataset.checkTitle === targetCheck);
       if (details) details.open = true;
       const target = details?.querySelector("summary") || section.current;
-      focusTranscriptTarget(target, "start");
+      const controls = !details && section.current.querySelector<HTMLElement>(".experiment-actions .experiment-feedback");
+      const viewport = target.closest<HTMLElement>(".transcript-scroll");
+      focusTranscriptTarget(target, "start", controls || undefined);
+      if (controls && viewport) {
+        // Leave a manually scrolled result alone when the shortcut row appears.
+        const resize = new ResizeObserver(() => {
+          if (holdingTranscriptPosition(viewport)) focusTranscriptTarget(target, "start", controls);
+          else resize.disconnect();
+        });
+        resize.observe(viewport);
+        return () => resize.disconnect();
+      }
     }
   }, [targeted, targetCheck, !!result]);
   if (!result) return null;
@@ -129,8 +171,8 @@ export function ExperimentResult({run, approvals, changed, showSummary, targeted
     <h3><FlaskConical aria-hidden="true"/>Experiment result</h3>
     {run.proactive_outdated && <p>Outdated · {run.proactive_outdated}</p>}
     {showSummary && run.summary && <p>{run.summary}</p>}
-    <ExperimentChecks result={result}/>
-    {pendingFiles && <p className="experiment-decision-label">The experiment finished in a private copy. Apply the files you want to keep in your project.</p>}
+    <ExperimentChecks result={result} approvals={approvals}/>
+    {pendingFiles && <p className="experiment-decision-label">Changes stay in the private copy until you apply them.</p>}
     {result.changed_files.length > 1 && result.checks.some(check => check.phase === "candidate") &&
       <p className="experiment-decision-label">Candidate checks ran with all {result.changed_files.length} files together.</p>}
     <ExperimentFileActions run={run} approvals={approvals} changed={changed}/>

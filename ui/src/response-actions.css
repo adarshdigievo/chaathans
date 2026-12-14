@@ -68,3 +68,9 @@
 @media (pointer:coarse) {
   .chat-action {min-height:44px;min-width:44px;}
 }
+
+.response-label {display:none}
+@container chat-pane (min-width: 540px) {
+  .response-actions .chat-action:has(.response-label) {display:inline-flex;width:auto;gap:5px;padding-inline:6px;font-size:var(--text-small)}
+  .response-actions .response-label {display:inline}
+}

@@ -12,6 +12,8 @@ export interface AgentAction {
   mcp?: boolean;
   exited: boolean;
   exitCode?: number;
+  durationMs?: number;
+  startedMs?: number;
   signal?: string;
   input?: string;
   result?: string;
@@ -31,7 +33,7 @@ function outputTail(text: string) {
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-export type ActionHeader = Pick<AgentAction, "title" | "kind" | "status" | "terminal" | "mcp">;
+export type ActionHeader = Pick<AgentAction, "title" | "kind" | "status" | "terminal" | "mcp" | "exitCode" | "signal" | "durationMs" | "startedMs"> & {exited?:boolean};
 
 export function toolCallKey(event: RunEvent) {
   return JSON.stringify([event.session_id ?? null, event.id]);
@@ -42,6 +44,19 @@ export function updateActionHeader(item: ActionHeader, event: RunEvent) {
   if (typeof event.kind === "string") item.kind = event.kind;
   if (typeof event.status === "string") item.status = event.status;
   const terminal = record(event.terminal);
+  if (typeof terminal?.exit_code === "number") item.exitCode = terminal.exit_code;
+  if (typeof terminal?.signal === "string") item.signal = terminal.signal;
+  item.exited ||= terminal?.exited === true || item.exitCode !== undefined;
+  const stamp = Date.parse(event.created_at || "");
+  if (item.startedMs === undefined && Number.isFinite(stamp) && ["running","in_progress"].includes(event.status as string)) {
+    item.startedMs = stamp;
+  }
+  if (typeof event.duration_ms === "number" && Number.isFinite(event.duration_ms) && event.duration_ms >= 0) {
+    item.durationMs = event.duration_ms;
+  } else if (item.durationMs === undefined && item.startedMs !== undefined && stamp >= item.startedMs &&
+             (item.exited || ["completed","failed","cancelled"].includes(item.status || ""))) {
+    item.durationMs = stamp - item.startedMs;
+  }
   // Older hosts marked every execute call as a terminal, including Codex MCP tools.
   if (!item.mcp && (event.mcp === true || item.kind === "execute")) {
     const args = record(decode(event.input));
@@ -114,9 +129,6 @@ export function appendAgentActions(calls: Map<string, AgentAction>, events: read
       item.truncated ||= item.output.length < combined.length;
     }
     item.truncated ||= fields?.truncated === true;
-    if (typeof fields?.exit_code === "number") item.exitCode = fields.exit_code;
-    if (typeof fields?.signal === "string") item.signal = fields.signal;
-    item.exited ||= fields?.exited === true || item.exitCode !== undefined;
     calls.set(key, item);
   }
 }
@@ -133,3 +145,23 @@ export const transcript = (value: string) => value
   .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, "")
   .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
   .replace(/\r\n?/g, "\n");
+
+const statusNames: Record<string, string> = {
+  running: "Running", pending: "Pending", in_progress: "Running", completed: "Completed", failed: "Failed",
+  cancelled: "Cancelled", canceled: "Cancelled",
+};
+
+function status(item: ActionHeader, running: boolean) {
+  if (item.signal) return "Signal " + item.signal;
+  if (item.exitCode !== undefined) return "Exit " + item.exitCode;
+  if (item.exited) return "Exited";
+  if (!running && ["in_progress", "running", "pending"].includes(item.status || "")) return "No final status";
+  return item.status ? statusNames[item.status] || item.status : "Status unreported";
+}
+
+
+export function toolStatus(item: ActionHeader, running: boolean) {
+  const ms = item.durationMs;
+  const timing = ms == null ? "" : " · " + (ms < 1000 ? Math.round(ms) + " ms" : (ms/1000).toFixed(1) + " s");
+  return status(item, running) + timing;
+}

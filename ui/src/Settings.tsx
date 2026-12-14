@@ -1,3 +1,5 @@
+import { SettingsSearch } from "./SettingsSearch";
+import { BackgroundRunLimits } from "./BackgroundRunLimits";
 import { ReportedAllowance } from "./UsageIndicator";
 import { DestinationField, projectChoices } from "./DestinationField";
 import { ExperimentCoverage } from "./ProjectExperiments";
@@ -89,67 +91,6 @@ function Row({
       {children}
     </div>
   );
-}
-function BackgroundRunLimits({concurrency, daily, busy, save}: {
-  concurrency: number; daily: number; busy: boolean;
-  save: (values: {background_concurrency?: number; background_daily_limit?: number}, onSaved?: () => void) => Promise<void>;
-}) {
-  const id = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const picker = useRef<HTMLSelectElement>(null);
-  const number = useRef<HTMLInputElement>(null);
-  const runs = (n: number) => n === 1 ? "1 run" : n + " runs";
-
-  function closeEditor() {
-    setDraft(null);
-    setInvalid(false);
-    requestAnimationFrame(() => picker.current?.focus());
-  }
-  return <section className="background-run-limits" aria-labelledby={id + "-title"}>
-    <div className="run-limit-heading">
-      <h4 id={id + "-title"}>Background run limits</h4>
-      <p>Chats you start are outside these limits.</p>
-    </div>
-    <div className="run-limit-fields">
-      <div>
-        <label htmlFor={id + "-concurrency"}>At once</label>
-        <select id={id + "-concurrency"} value={concurrency} disabled={busy}
-          onChange={e => void save({background_concurrency: Number(e.target.value)})}>
-          {[1, 2, 3].map(n => <option key={n} value={n}>{runs(n)}</option>)}
-        </select>
-      </div>
-      <div>
-        <label htmlFor={id + "-daily"}>Per day</label>
-        {draft === null ? <select id={id + "-daily"} ref={picker} value={daily} disabled={busy}
-          onChange={e => {
-            if (e.target.value === "custom") setDraft(daily ? String(daily) : "");
-            else void save({background_daily_limit: 0});
-          }}>
-          <option value={0}>No limit</option>
-          {daily > 0 && <option value={daily}>{runs(daily)}</option>}
-          <option value="custom">{daily ? "Edit limit…" : "Set a limit…"}</option>
-        </select> : <form className="run-limit-editor" noValidate onSubmit={e => {
-          e.preventDefault();
-          if (busy || !number.current) return;
-          if (!number.current.validity.valid) { setInvalid(true); number.current.focus(); return; }
-          const limit = number.current.valueAsNumber;
-          if (daily === limit) closeEditor();
-          else void save({background_daily_limit: limit}, closeEditor);
-        }} onKeyDown={e => {
-          if (e.key === "Escape" && !busy) { e.preventDefault(); closeEditor(); }
-        }}>
-          <input id={id + "-daily"} ref={number} autoFocus type="number" inputMode="numeric" min={1} max={1000} step={1}
-            required placeholder="1–1000" value={draft} disabled={busy} aria-invalid={invalid || undefined}
-            aria-describedby={invalid ? id + "-error" : undefined}
-            onChange={e => { setDraft(e.target.value); setInvalid(false); }}/>
-          {invalid && <p className="inline-error" role="alert" id={id + "-error"}>Enter a whole number from 1 to 1000.</p>}
-          <div><button type="submit" className="secondary" disabled={busy}>Save</button>
-            <button type="button" disabled={busy} onClick={closeEditor}>Cancel</button></div>
-        </form>}
-      </div>
-    </div>
-  </section>;
 }
 export type AgentValues = Partial<Record<AgentField, string | null>>;
 /**
@@ -433,8 +374,7 @@ function Updates({ data }: { data: State }) {
       <Row
         title="Chaathans desktop"
         detail={
-          "Version " +
-          state.version +
+          (state.availableVersion && s !== "current" ? state.version + " installed → " + state.availableVersion + " available" : "Version " + state.version) +
           (feed
             ? state.lastChecked
               ? " · Checked " + (when === "Just now" ? "just now" : when)
@@ -493,7 +433,9 @@ function Updates({ data }: { data: State }) {
         <p className="inline-error" role="alert">
           {state.message}
         </p>
-      ) : (
+      ) : s === "available" && state.availableVersion && [
+        "Version " + state.availableVersion + " is available.", "An update is available.",
+      ].includes(state.message) ? null : (
         <p className="meta update-status" role="status">
           {(s === "downloading" || s === "installing") && (
             <LoaderCircle className="spin" />
@@ -513,12 +455,12 @@ function Updates({ data }: { data: State }) {
           )}
         </div>
       )}
-      {state.availableVersion && s !== "current" && (
+      {state.availableVersion && s !== "current" && (s !== "available" || state.notes.trim()) && (
         <div className="record">
           <div className="record-head">
             <Download />
-            <strong>Version {state.availableVersion}</strong>
-            {UPDATE_STAGE[s] && <span className="tag">{UPDATE_STAGE[s]}</span>}
+            <strong>{state.notes.trim() ? "Release notes" : "Update status"}</strong>
+            {s !== "available" && UPDATE_STAGE[s] && <span className="tag">{UPDATE_STAGE[s]}</span>}
           </div>
           {state.notes.trim() && <Prose>{state.notes}</Prose>}
         </div>
@@ -580,7 +522,20 @@ export function Settings({
     [content, setContent] = useState(""),
     [scope, setScope] = useState("");
   const pref = data.preferences;
+  const [personalityDraft, setPersonalityDraft] = useState<string>();
+  const [forgotten,setForgotten] = useState<Memory>();
+  const [restored,setRestored] = useState(false);
+  const reviewers = reviewerProfiles(pref);
+  const automatic = reviewers.filter(r => r.automatic).length;
   const sounds = pref.notification_sounds ?? "off";
+  const alerts = pref.availability === "sleeping" ? "Quiet mode" :
+    [pref.desktop_notifications ? "Banners on" : "Banners off",
+      {off:"Sounds off",input:"Input sounds",completion:"Completion sounds",both:"Both sounds"}[sounds]].join(" · ");
+  useEffect(() => {
+    if (!forgotten && !restored) return;
+    const timeout = window.setTimeout(() => { setForgotten(undefined); setRestored(false); }, restored ? 3500 : 15000);
+    return () => clearTimeout(timeout);
+  }, [forgotten,restored]);
   const previewSound = window.chaathansDesktop?.previewNotificationSound;
   const memoryVersion = tab === "Memory" ? JSON.stringify(data.memories.map(m=>[m.id,m.revision,m.active,m.project_id,m.chat_id])) : undefined;
   const inventory = useMemoryResource<Memory[]>(tab === "Memory" ? "/memories" : undefined,memoryVersion);
@@ -632,6 +587,7 @@ export function Settings({
     setAdding(false);
   }
   const navigation = <nav ref={nav} className="settings-nav" aria-label="Settings sections">
+    <SettingsSearch select={switchTab}/>
     <select className="settings-section-picker" aria-label="Settings section" value={tab} onChange={e => switchTab(e.target.value)}>
       {groups.map(([name]) => <option key={name}>{name}</option>)}
     </select>
@@ -687,8 +643,8 @@ export function Settings({
               </section>
               <details className="settings-group agent-settings-section reviewer-section">
                 <DisclosureSummary><span className="section-summary"><strong>Independent reviewers</strong>
-                  <small>Your agent calls automatic reviewers when a change or decision needs a second look.</small></span>
-                  <span className="meta">{reviewerProfiles(pref).length} configured</span>
+                  <small>{automatic ? "Automatic reviewers check changes that need a second look." : "Request a second opinion from a finished response."}</small></span>
+                  <span className="meta">{automatic} automatic · {reviewers.length-automatic} on request</span>
                 </DisclosureSummary>
                 <ReviewProfiles data={data} save={save}/>
               </details>
@@ -761,8 +717,8 @@ export function Settings({
               </details>}
               </section>
               <section className="workspace-settings-group" aria-labelledby="workspace-suggestions"><h3 id="workspace-suggestions">Suggestions</h3>
-              <Row title="Suggest follow-up work" detail="Find tasks, watches, and extensions to propose in Suggestions."
-                hint="Across the workspace, suggestions can use up to four model turns per UTC day, including agent searches for provider releases. These turns also count toward your daily background run limit.">
+              <Row title="Suggest follow-up work" detail={"Find follow-up work using up to 4 model turns per UTC day. " + (pref.background_daily_limit ? "These count toward your daily limit of " + pref.background_daily_limit + "." : "Your daily background runs are unlimited.")}
+                hint="This allowance includes agent searches for provider releases. Each turn also counts toward any daily background run limit.">
                 <input type="checkbox" role="switch" aria-label="Suggest follow-up work" checked={pref.auto_suggestions !== false}
                   disabled={busy} onChange={e => save({ auto_suggestions: e.target.checked })}/>
               </Row>
@@ -791,14 +747,16 @@ export function Settings({
                   </label>)}
                 </div>
                 {error && <p role="alert">{error}</p>}
-                <div className="dialog-actions"><button type="button" className="secondary" onClick={() => setProjectSelection(null)}>Cancel</button>
+                <div className="dialog-actions">
+                  <span className="meta selection-count" role="status">{projectSelection.length} selected{projectSelection.length === 1 ? " · Choose one more or clear" : ""}</span>
+                  <button type="button" className="secondary" onClick={() => setProjectSelection(null)}>Cancel</button>
                   <button type="button" className="primary" disabled={busy || projectSelection.length === 1} onClick={() => act(async () => {
                     await api("/preferences", "PATCH", { suggestion_project_ids: projectSelection });
                     setProjectSelection(null);
                   })}>Save projects</button></div>
               </Dialog>}
               </section>
-              <section className="workspace-settings-group" aria-labelledby="availability-notifications"><h3 id="availability-notifications">Availability and notifications</h3>
+              <section className="workspace-settings-group" aria-labelledby="availability-notifications"><h3 id="availability-notifications">Availability and notifications{window.chaathansDesktop && <span className="meta">{alerts}</span>}</h3>
               {window.chaathansDesktop && <>
                 <Row title="Desktop notifications" detail="Show banners for decisions, reminders, release suggestions and background findings.">
                   <input type="checkbox" role="switch" aria-label="Desktop notifications" checked={!!pref.desktop_notifications}
@@ -847,7 +805,10 @@ export function Settings({
               </Row>
               </section>
               <section className="workspace-settings-group" aria-labelledby="chat-project-defaults"><h3 id="chat-project-defaults">Chat and project defaults</h3>
-              <AgentWorkPreferences preferences={pref} save={save} />
+              <AgentWorkPreferences preferences={pref} workspaceDraft={personalityDraft} onDraft={setPersonalityDraft}
+                save={values => save(values, () => {
+                  if ("personality" in values) setPersonalityDraft(current => current?.trim() === values.personality ? undefined : current);
+                })}/>
               <Row title="Preferred editor">
                 <PreferredEditor value={pref.editor || "code"} onChange={editor => save({editor})}/>
               </Row>
@@ -892,6 +853,14 @@ export function Settings({
               </div>
               {inventory.error && <div><p role="alert">{inventory.error}</p><button type="button" onClick={inventory.retry}>Retry loading memories</button></div>}
               {!inventory.data && !inventory.error && <p role="status">Loading saved rules…</p>}
+              {restored && <p className="meta" role="status">Rule restored.</p>}
+              {forgotten && <div role="status" className="rule-undo">
+                <span>{forgotten.chat_id ? "Chat" : forgotten.project_id ? "Project" : "Global"} rule removed · {forgotten.content}</span>
+                <button type="button" className="text-button" disabled={busy} onClick={()=>void act(
+                  () => api("/memories/"+forgotten.id,"PATCH",{active:true,expected_revision:forgotten.revision}),
+                  () => { setForgotten(undefined); setRestored(true); }
+                )}>Undo</button>
+              </div>}
               <ul className="memory-list" aria-label="Saved rules">{inventory.data
                 ?.filter((m) => m.active !== false)
                 .map((m) => {
@@ -901,11 +870,10 @@ export function Settings({
                       <p>{m.content}</p>
                       <MemoryConditions memory={m}/>
                       <div className="memory-origin">
-                        <ScopeIcon aria-hidden="true"/>
-                        <span>
+                        <span className="rule-scope"><ScopeIcon aria-hidden="true"/>
                           {m.chat_id ? "Chat · " + (data.chats.find(c => c.id === m.chat_id)?.title || "Archived chat")
                             : m.project_id ? "Project · " + (data.projects.find(p => p.id === m.project_id)?.name || "Unknown project") : "Global"}
-                        </span><span aria-hidden="true">·</span><span>{m.source || "Saved by you"}</span>
+                        </span><span>{m.source || "Saved by you"}</span>
                       </div>
                     </div>
                     <div className="memory-actions">
@@ -918,12 +886,12 @@ export function Settings({
                       <button
                         className="forget-rule" disabled={busy}
                         onClick={() =>
-                          act(() =>
-                            api("/memories/" + m.id, "PATCH", {
-                              active: false,
-                              expected_revision: m.revision || 1,
-                            }),
-                          )
+                          act(async () => {
+                            const removed = await api<Memory>("/memories/"+m.id,"PATCH",{
+                              active:false, expected_revision:m.revision || 1,
+                            });
+                            if (removed.revision && !removed.active) { setRestored(false); setForgotten(removed); }
+                          })
                         }
                       >
                         Forget
@@ -942,8 +910,8 @@ export function Settings({
           {tab === "Devices" && <CompanionSettings data={data} />}
           {tab === "Experimental" && (
             <Row title="Dynamic chat UI"
-              detail="Let agents add a diagram, chart or interactive example when it helps explain an answer. Most replies stay text only."
-              hint="Visuals can run agent-written JavaScript in an isolated frame. Turning this off hides existing visuals and stops agents from adding new ones.">
+              detail="Let agents add a diagram, chart or interactive example when it helps explain an answer. Turning this off hides visuals and keeps written replies."
+              hint="Visuals can run agent-written JavaScript in an isolated frame. You can show existing visuals again by turning this back on.">
               <input type="checkbox" role="switch" aria-label="Dynamic chat UI" disabled={busy}
                 checked={dynamicChat} onChange={e => setDynamicChat(e.target.checked)}/>
             </Row>

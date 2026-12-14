@@ -64,6 +64,19 @@ function results(groups: Group[], query: string): Group[] {
   }).filter(group => group.items.length).sort((a, b) => b.score - a.score);
 }
 
+function highlight(value: string, query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return value;
+  const lower = value.toLowerCase();
+  const parts = [];
+  let offset = 0;
+  for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, offset)) {
+    parts.push(value.slice(offset, i), <mark key={i}>{value.slice(i,i + needle.length)}</mark>);
+    offset = i + needle.length;
+  }
+  return [...parts,value.slice(offset)];
+}
+
 export function CommandPalette({ projects, chats, go, digestEnabled, githubWatcherEnabled, openProject, openSettings, close }: {
   githubWatcherEnabled: boolean; digestEnabled: boolean; projects: Project[]; chats: Chat[]; go: (route: Route) => void;
   openProject: () => void; openSettings: () => void; close: () => void;
@@ -151,8 +164,8 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
           {group.items.map(item => <button key={item.key} id={id(item)} role="option" type="button" tabIndex={-1}
             title={item.scope ? item.title + " · " + item.scope : item.title} aria-selected={item.key === active?.key} onMouseDown={e => e.preventDefault()}
             onPointerMove={e => { if (e.pointerType === "mouse") setSelected(item.key); }} onClick={() => choose(item)}>
-            <item.icon aria-hidden="true"/><span>{item.title}</span>
-            {item.scope && <small>{item.scope}</small>}
+            <item.icon aria-hidden="true"/><span>{highlight(item.title,query)}</span>
+            {item.scope && <small>{highlight(item.scope,query)}</small>}
           </button>)}
         </div>)}
       </div>

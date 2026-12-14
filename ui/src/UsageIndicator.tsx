@@ -146,6 +146,8 @@ function QuotaWindows({report,provider,now}: {report:AllowanceReport;provider:st
         : w.remaining_amount != null ? credits.format(w.remaining_amount) + " left"
         : statusNames[w.status || ""] || "Not reported";
       return <li key={w.name + i}><div className="quota-window"><span>{windowLabel(w, provider)}</span><strong>{value}</strong></div>
+        {!expired && n !== undefined && w.status !== "unlimited" && w.status !== "disabled" &&
+          <div className="quota-meter" aria-hidden="true"><span style={{width:n+"%"}}/></div>}
         {w.credits_used != null && <small>{credits.format(w.credits_used)} credits used this period</small>}
         {w.resets_at != null && timestamp(w.resets_at) && <small>{resetLabel(w.resets_at, now)}</small>}
       </li>;

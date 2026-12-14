@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import { DiffBlock, IconButton } from "./controls";
 import { PreviewLink } from "./Inspector";
 import { evidenceURL, sourceURLs } from "./previewUrls";
-import { api, asText, type Project } from "./types";
+import { api, asText, routeHash, type Project } from "./types";
 import "./project-surfaces.css";
 
 type SurfaceProps = { project?: Project; initialPath?: string };
@@ -71,7 +71,7 @@ function NoProject() {
 export function ProjectFilesSurface({ project, initialPath = "", initialLine }: SurfaceProps & {initialLine?:number}) {
   return project ? <FileBrowser key={JSON.stringify([project.id,initialPath,initialLine])} project={project} initialPath={initialPath} initialLine={initialLine}/> : <NoProject />;
 }
-function CitedSource({content, line}: {content:string; line:number}) {
+function CitedSource({content, line, project, path}: {content:string; line?:number; project:string; path:string}) {
   const target = useRef<HTMLElement>(null);
   const lines = content.split("\n");
   useLayoutEffect(() => {
@@ -79,11 +79,19 @@ function CitedSource({content, line}: {content:string; line:number}) {
     target.current.focus({preventScroll:true});
     target.current.scrollIntoView({block:"nearest"});
   }, [line, content]);
-  if (line > lines.length) return <><p role="status">Line {line} is outside this preview.</p>
-    <pre tabIndex={0} aria-label="File contents"><code>{content}</code></pre></>;
-  return <pre tabIndex={0} aria-label="File contents"><code>{line > 1 && lines.slice(0,line-1).join("\n") + "\n"}
-    <mark ref={target} tabIndex={-1} aria-label={"Line " + line}>{lines[line-1] || " "}</mark>
-    {line < lines.length && "\n" + lines.slice(line).join("\n")}</code></pre>;
+  const digits = String(lines.length).length;
+  return <>
+    {line && line > lines.length ? <p role="status">Line {line} is outside this preview.</p> : null}
+    <pre tabIndex={0} aria-label="File contents" className="numbered-source"><code>{lines.map((text,i) => {
+      const n = i+1;
+      return <Fragment key={n}>
+        <a className="source-line" href={routeHash({view:"files",project,path,line:n})} tabIndex={-1}
+          data-line={n} style={{width:digits+"ch"}} aria-label={"Link to line "+n} title={"Line "+n+" · Copy link from the context menu"}/>
+        {line === n ? <mark ref={target} tabIndex={-1} aria-label={"Line " + n}>{text || " "}</mark> : text}
+        {n < lines.length && "\n"}
+      </Fragment>;
+    })}</code></pre>
+  </>;
 }
 function FileBrowser({ project, initialPath, initialLine }: { project: Project; initialPath: string; initialLine?:number }) {
   const position = useContext(InspectorPosition);
@@ -124,7 +132,7 @@ function FileBrowser({ project, initialPath, initialLine }: { project: Project; 
             img:({alt}) => alt ? <span>{alt}</span> : null,
             a:({href,children}) => <PreviewLink href={href} projectId={project.id}>{children}</PreviewLink>,
           }}>{body.data.content}</Markdown>
-        </article> : initialLine && file === initialPath ? <CitedSource content={body.data.content} line={initialLine}/> : body.data.content ? <pre tabIndex={0} aria-label="File contents"><code>{body.data.content}</code></pre> : <p className="meta">Empty file.</p>}
+        </article> : body.data.content ? <CitedSource content={body.data.content} line={file === initialPath ? initialLine : undefined} project={project.id} path={file}/> : <p className="meta">Empty file.</p>}
         {body.data.truncated && <p className="meta">Showing the first 160 KB.</p>}
       </> : <Loading error={body?.error} />}
     </section>}
@@ -259,7 +267,7 @@ function GitDiff({ project, initialPath, onDraft }: { project: Project; initialP
           return <Fragment key={item.path}><button aria-expanded={open} aria-controls={open ? diffId : undefined}
             onClick={() => select(open ? {path:""} : {scope, path:item.path})}>
             <ChevronRight className="disclosure-mark" aria-hidden="true" />
-            <code className="project-git-status" title={gitStatus[item.status] || item.status} aria-label={gitStatus[item.status] || item.status}>{item.status}</code>
+            <code className="project-git-status" title={gitStatus[item.status] || item.status} aria-label={gitStatus[item.status] || item.status}><span>{item.status}</span><span>{gitStatus[item.status] || item.status}</span></code>
             <code>{item.previous_path && <>{displayPath(item.previous_path)} → </>}{displayPath(item.path)}</code>{viewed[JSON.stringify([scope,item.path])] && <Check aria-label="Viewed" />}<LineStats {...(open && file?.data ? file.data : item)} />
           </button>
           {open && <section className="project-file-body project-inline-diff" id={diffId} aria-label={name + " diff for " + displayPath(item.path)}>
