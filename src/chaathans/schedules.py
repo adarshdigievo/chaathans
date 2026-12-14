@@ -1,6 +1,6 @@
 """Calendar schedules enqueue the same native-agent runs as source watches."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
@@ -112,6 +112,36 @@ def retire_results(store, watch):
         """, (now(), chat_id, watch["project_id"], chat_id))
 
 
+def same_instruction(run, watch):
+    return (watch.get("kind") == "schedule" and run.get("assignment") == watch.get("prompt")
+            and run.get("notebook_target") == watch.get("notebook_target")
+            and run.get("web_research", bool(run.get("schedule_owner_chat_id"))) == schedule_web_research(watch))
+
+
+# Give unattended runs up to two hours of backoff without holding an agent slot.
+NETWORK_RETRY_MINUTES = (1, 2, 4, 8) + (15,) * 7
+
+
+def defer_offline(store, run):
+    if (run.get("provider") != "copilot" or run.get("watch_kind") != "schedule"
+            or not run.get("source_run_id") or run.get("manual_trigger")
+            or run.get("requested_schedule") or run.get("revision_of") or run.get("tonight_id")):
+        return False
+    attempt = run.get("network_retries", 0)
+    if attempt >= len(NETWORK_RETRY_MINUTES):
+        return False
+    minutes = NETWORK_RETRY_MINUTES[attempt]
+    retry = datetime.fromisoformat(now()) + timedelta(minutes=minutes)
+    text = f"Copilot could not reach GitHub. Retrying in {minutes} minute{'s' if minutes != 1 else ''}."
+    with store.transaction():
+        if store.get("run", run["id"]).get("stop_requested"):
+            return False
+        store.update("run", run["id"], status="queued", started_at=None, summary=text,
+                     network_retry_at=retry.isoformat(timespec="milliseconds"), network_retries=attempt + 1)
+        store.event(run["id"], {"type": "queued", "text": text})
+    return True
+
+
 async def check(watches, watch, project, manual=False):
     store = watches.store
     stamp = now()
@@ -140,14 +170,13 @@ async def check(watches, watch, project, manual=False):
     # A second click can reuse the current worker only if its recorded inputs still match.
     if watch.get("last_run_id") and not changed:
         active = watch_chats.latest_assessment(store, watch)
-        if (active and active.get("assignment") == watch["prompt"]
-                and active.get("notebook_target") == watch.get("notebook_target")
-                and active.get("web_research", bool(active.get("schedule_owner_chat_id"))) == schedule_web_research(watch)
+        if (active and same_instruction(active, watch)
                 and active["status"] in ({"queued", "running", "waiting"} if manual else {"queued"})):
             # Do not resubmit a pending instruction for every missed tick, or on a double click.
             # A manual check must not consume the next automatic slot.
             if manual and active["status"] == "queued" and not active.get("requested_schedule"):
-                active = store.update("run", active["id"], requested_schedule=True)
+                active = store.update("run", active["id"], requested_schedule=True,
+                                      **({"network_retry_at": None, "summary": ""} if active.get("network_retry_at") else {}))
                 store.event(active["id"], {"type": "queued", "text": "You requested the queued instruction."})
             elif not manual:
                 watch = store.update("watch", watch["id"], last_checked_at=stamp, next_check_at=due,

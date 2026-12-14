@@ -32,7 +32,8 @@ async function turn(app, page, check, prompt, allowEdit) {
     observed ||= await held(app);
     if (current.status === 'waiting' && current.question?.id !== answered) {
       const q = current.question;
-      const target = JSON.parse(q.tool?.input || '{}').file_path;
+      const input = JSON.parse(q.tool?.input || '{}');
+      const target = check.provider === 'copilot' ? input.fileName : input.file_path;
       assert.ok(allowEdit && q.kind === 'permission' && q.tool.kind === 'edit' && typeof target === 'string' &&
         path.resolve(check.folder, target) === path.join(check.folder, 'proof.txt'), 'Unexpected native permission request');
       const choices = q.requestedSchema.properties.option.oneOf;
@@ -55,7 +56,9 @@ async function turn(app, page, check, prompt, allowEdit) {
 }
 async function main() {
   const providers = process.argv.slice(2);
-  if (!providers.length || providers.some(p => !['codex','claude'].includes(p))) throw new Error('Specify the signed-in provider(s) to test: codex or claude.');
+  if (!providers.length || providers.some(p => !['codex','claude','copilot'].includes(p))) {
+    throw new Error('Specify the signed-in providers to test (codex, claude, copilot).');
+  }
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'Chaathans native check ')));
   const checks = [], result = [];
   const env = { ...process.env, CHAATHANS_AGENT_UPDATE_CHECKS: '0', CHAATHANS_DATA_DIR: path.join(scratch, 'data') };

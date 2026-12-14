@@ -17,7 +17,7 @@ const python = resolve(
     ? ".venv/Scripts/python.exe"
     : ".venv/bin/python",
 );
-const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
+const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
   fixtureAgent: [false, { option: true }],
   sidebarFixture: [false, { option: true }],
   actionFixture: [false, { option: true }],
@@ -38,7 +38,7 @@ const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent
     const entry = fixtureAgent || timelineFixture ? ["-c", [
       "from functools import partial",
       "import sys; sys.path.insert(0, 'tests')",
-      "from test_core_api import Runtime",
+      fixtureAgent === "offline-schedule" ? "from test_provider_signin import ScheduledCopilot as Runtime" : "from test_core_api import Runtime",
       "from chaathans import api, cli",
       ...(timelineFixture ? ["sys.path.insert(0, 'ui/tests/fixtures')", "from timeline_runtime import TimelineRuntime",
         "from pathlib import Path", "runtime = TimelineRuntime(Path(sys.argv[-1]).parent / 'finish-turn')"] : ["runtime = Runtime()"]),
@@ -2760,6 +2760,41 @@ test("review a single diff hunk in the current draft or start a project draft fr
   expect(state.runs).toHaveLength(0);
 });
 
+function makeWatchDue(dir: string, id: string) {
+  // Advance only this saved watch. The host's normal scheduler, run and notification paths stay live.
+  execFileSync(python, ["-c", [
+    "import sqlite3, sys",
+    "with sqlite3.connect(sys.argv[1]) as db:",
+    "    db.execute(\"UPDATE objects SET data=json_set(data,'$.next_check_at',?) WHERE kind='watch' AND id=?\", ('2000-01-03T03:30:00.000+00:00',sys.argv[2]))",
+  ].join("\n"), join(dir, "state", "workspace.sqlite3"), id]);
+}
+
+test.describe("offline Copilot schedule", () => {
+  test.use({fixtureAgent: "offline-schedule"});
+  test("a network retry survives reload and leaves the owner free to send a message", async ({page, workspace}, info) => {
+    await page.goto(workspace.url);
+    const origin = new URL(page.url()).origin;
+    const chat = await (await page.request.post(origin + "/api/chats", {data: {
+      title: "Daily research", provider: "copilot",
+    }})).json();
+    const watch = await (await page.request.post(origin + "/api/watches", {data: {
+      kind: "schedule", chat_id: chat.id, prompt: "Check project changes", cron: "0 9 * * *", timezone: "Asia/Kolkata",
+    }})).json();
+    makeWatchDue(workspace.dir, watch.id);
+    await page.goto(origin + "/#/chat?id=" + chat.id);
+    const pending = page.getByRole("button", {name: /Network retry at/});
+    await expect(pending).toBeVisible({timeout: 15000});
+    await page.reload();
+    await expect(pending).toBeVisible();
+    await expect(page.getByText(/Sign in to the coding client/)).toHaveCount(0);
+    await page.getByRole("textbox", {name: "Message", exact: true}).fill("What changed?");
+    await page.getByRole("button", {name: "Send message", exact: true}).click();
+    await expect(page.getByText("hello world", {exact: true}).first()).toBeVisible();
+    await expect(pending).toBeVisible();
+    await page.screenshot({path: info.outputPath("schedule-network-retry.png")});
+  });
+});
+
 test.describe("one-off chat schedules", () => {
   test.use({fixtureAgent: true});
 
@@ -2796,12 +2831,7 @@ test.describe("one-off chat schedules", () => {
     expect(created.watches).toHaveLength(1);
     expect(created.watches[0]).toMatchObject({chat_id: owner.id, project_id: null});
 
-    // Advance only this saved watch. The host's normal scheduler, run and notification paths stay live.
-    execFileSync(python, ["-c", [
-      "import sqlite3, sys",
-      "with sqlite3.connect(sys.argv[1]) as db:",
-      "    db.execute(\"UPDATE objects SET data=json_set(data,'$.next_check_at',?) WHERE kind='watch' AND id=?\", ('2000-01-03T03:30:00.000+00:00',sys.argv[2]))",
-    ].join("\n"), join(workspace.dir, "state", "workspace.sqlite3"), created.watches[0].id]);
+    makeWatchDue(workspace.dir, created.watches[0].id);
     const bell = page.getByRole("button", {name: "Recent responses", exact: true});
     await expect(bell).toHaveAccessibleDescription(/1 unread/, {timeout: 15000});
     await bell.click();

@@ -215,6 +215,7 @@ export interface RunQuestion {
   };
 }
 export interface Run {
+  network_retry_at?: string | null;
   review_outcome?: "assessed" | "unavailable" | "unconfirmed";
   review_summary?: string;
   review_changes_requested?: boolean;
@@ -832,6 +833,10 @@ export function runStatusLabel(status: string) {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Unknown";
 }
 export function assignmentStatusLabel(run: Run) {
+  if (run.status === "queued" && run.network_retry_at) {
+    const time = new Date(run.network_retry_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+    return `Network retry at ${time}`;
+  }
   if (run.review_source_coverage === "partial" && ["blocked", "completed"].includes(run.status)) return "Partial source coverage";
   if (run.review_source_coverage === "packet_only" && run.status === "completed" && run.review_outcome === "assessed") return "Assessed from packet";
   if (run.status === "completed" && (run.review_of || run.helper_of || run.origin === "review")) {

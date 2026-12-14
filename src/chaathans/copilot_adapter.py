@@ -1,5 +1,6 @@
 """GitHub Copilot ACP sessions and their native permission setting."""
 
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -13,6 +14,17 @@ from pathlib import Path
 from . import acp_workspace
 from .acp_transport import AgentError
 
+
+async def github_reachable():
+    """Copilot can report ACP auth_required when its account lookup is offline."""
+    try:
+        # Only check after a rejection. No credentials, prompts or HTTP requests.
+        async with asyncio.timeout(5):
+            _, writer = await asyncio.open_connection("api.github.com", 443, ssl=True)
+    except OSError:
+        return False
+    writer.close()
+    return True
 
 
 def _account_status():

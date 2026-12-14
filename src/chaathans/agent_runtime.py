@@ -25,7 +25,9 @@ from .chat_files import blocks as file_blocks
 from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
 from .acp_observation import codex_setup_notice, observe_tool
-from .acp_transport import AgentAuthenticationRequired, AgentError, Connection, process_group, safe_message
+from .acp_transport import (
+    AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentStartupOffline, Connection, process_group, safe_message,
+)
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
 
@@ -1231,7 +1233,7 @@ class Session:
             interactive = not (self.background or self.review or self.planning or self.extensions.get("command_preview"))
             client_meta["github.com/copilot"] = {"interactive": bool(interactive and
                 (self.native_owner_tools or self.extensions.get("review_edits")))}
-        self.hello = await self.conn.request(
+        self.hello = await self.session_request(
             "initialize",
             {
                 "protocolVersion": 1,
@@ -1292,7 +1294,7 @@ class Session:
                     }
                 )
         if created is None:
-            created = await self.conn.request("session/new", setup, timeout=90)
+            created = await self.session_request("session/new", setup, timeout=90)
             if not isinstance(created, dict) or not isinstance(created.get("sessionId"), str) or not created["sessionId"]:
                 raise AgentError("The agent opened no ACP session. Its reply must contain a session ID. "
                                  "Check for an agent update and retry.")
@@ -1364,12 +1366,29 @@ class Session:
         temp.replace(record)
         return continuation
 
+    async def session_request(self, method, params, *, timeout=60):
+        try:
+            return await self.conn.request(method, params, timeout=timeout)
+        except (AgentAuthenticationRequired, AgentConnectionFailed) as exc:
+            if self.provider != "copilot" or self.worker:
+                raise
+            from . import copilot_adapter
+
+            # A cold Copilot profile can return auth_required when it cannot
+            # look up the account. A warm one reports a connection error.
+            if isinstance(exc, AgentAuthenticationRequired) and await copilot_adapter.github_reachable():
+                raise
+            # Once a prompt has been sent, tools may already have run.
+            startup = method in {"initialize", "session/new", "session/load", "session/resume"}
+            error = AgentStartupOffline if startup else AgentConnectionFailed
+            raise error("Copilot could not reach GitHub. Check your network connection and retry.") from exc
+
     async def restore_session(self, session_id, setup, caps, emit):
         # Chaathans already has the transcript. Prefer a reconnect without history replay.
         params = {**setup, "sessionId": session_id}
         if caps["resume_session"]:
             try:
-                state = await self.conn.request("session/resume", params, timeout=90)
+                state = await self.session_request("session/resume", params, timeout=90)
             except AgentError as exc:
                 if exc.code == -32002:  # Unknown session
                     return None, "handoff"
@@ -1381,8 +1400,8 @@ class Session:
         if caps["load_session"]:
             try:
                 # Leave self.id unset while load replays old messages.
-                state = await self.conn.request("session/load", params, timeout=90)
-            except AgentAuthenticationRequired:
+                state = await self.session_request("session/load", params, timeout=90)
+            except (AgentAuthenticationRequired, AgentStartupOffline):
                 raise
             except AgentError as exc:
                 await emit({"type": "notice", "text": f"Native history could not be loaded. {exc}"})
@@ -1432,7 +1451,7 @@ class Session:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
                 self.provider_error = None
-                result = await self.conn.request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
                 return result

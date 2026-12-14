@@ -32,6 +32,14 @@ class AgentDisconnected(AgentError):
         super().__init__("The adapter disconnected. Check that its CLI can start, then retry.")
 
 
+class AgentConnectionFailed(AgentError):
+    """The provider reported a network failure, without its raw diagnostic."""
+
+
+class AgentStartupOffline(AgentConnectionFailed):
+    """The connection failed before the agent could receive a prompt."""
+
+
 class AgentAuthenticationRequired(AgentError):
     """The adapter explicitly returned ACP's authentication-required error."""
 
@@ -44,6 +52,15 @@ class AgentAuthenticationRequired(AgentError):
                                       data.get("startupFailureReason") in ("org_pin_mismatch", "org_config_refused")):
             return None
         return cls("The agent requires sign-in through its local client.")
+
+
+def connection_error(error):
+    if not isinstance(error, dict):
+        return None
+    data = error.get("data")
+    if error.get("code") == -32603 and isinstance(data, dict) and data.get("category") == "connection":
+        return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+    return AgentAuthenticationRequired.from_error(error)
 
 
 def safe_message(value):
@@ -112,8 +129,8 @@ class Connection:
                 raise AgentDisconnected() from exc
             value = await asyncio.wait_for(result, timeout)
             if method == "session/prompt" and isinstance(value, dict) and value.get("stopReason") == "error":
-                if auth := AgentAuthenticationRequired.from_error(value.get("error")):
-                    raise auth
+                if error := connection_error(value.get("error")):
+                    raise error
             return value
         except TimeoutError as exc:
             raise AgentError(f"The adapter timed out during {method}.") from exc
@@ -196,7 +213,7 @@ class Connection:
                 if "error" in msg:
                     err = msg["error"]
                     detail = err.get("message", "Unknown error")
-                    result.set_exception(AgentAuthenticationRequired.from_error(err) or
+                    result.set_exception(connection_error(err) or
                                          AgentError(safe_message(detail), code=err.get("code")))
                 else:
                     if result is self._prompt_response:
