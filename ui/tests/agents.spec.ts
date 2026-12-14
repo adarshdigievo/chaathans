@@ -5214,6 +5214,60 @@ for (const [scope,width,height,placement] of [
   } finally {release();}
 });
 
+for (const [width, height] of [[1180, 890], [1024, 600], [390, 844], [375, 560]]) {
+  test(`Copilot context size and effort keep the model list usable at ${width}×${height}`, async ({page, workspace}, info) => {
+    await page.setViewportSize({width, height});
+    await overlay(page, state => {
+      state.preferences.theme = "dark";
+      state.preferences.provider = "copilot";
+      state.preferences.model = "astra";
+      state.providers.push({id:"copilot", name:"GitHub Copilot", available:true, status:"ready"});
+    });
+    await page.route("**/api/providers/copilot/options*", route => {
+      const model = new URL(route.request().url()).searchParams.get("model") || "astra";
+      return route.fulfill({json:{source:"live", options:[
+        {id:"model", category:"model", currentValue:model, options:[
+          {value:"astra", name:"Astra"}, {value:"fixed", name:"Fixed"},
+          ...Array.from({length:20}, (_, i) => ({value:"other-"+i, name:"Model "+i})),
+        ]},
+        {id:"context_size", type:"select", name:"Context Size", options:[
+          {value:"large", name:"Large"}, {value:"extra", name:"Extended context with a very long display name"},
+        ]},
+        ...(model === "fixed" ? [] : [{id:"effort", category:"thought_level",
+          options:["low","medium","high","xhigh","max"].map(value => ({value, name:value}))}]),
+      ]}});
+    });
+    await page.goto(workspace.url);
+    const trigger = page.getByRole("button", {name:/^Coding agent: .*Copilot/});
+    await trigger.click();
+    const dialog = page.getByRole("dialog", {name:"Choose agent and model"});
+    const context = dialog.getByRole("combobox", {name:"Context Size"});
+    const effort = dialog.getByRole("radio", {name:"xhigh"});
+    const first = dialog.getByRole("button", {name:"Astra", exact:true});
+    await expect(dialog.getByRole("button", {name:"GitHub Copilot", exact:true})).toBeInViewport({ratio:1});
+    await expect(first).toBeInViewport({ratio:1});
+    await expect(context).toBeInViewport({ratio:1});
+    await expect(effort).toBeInViewport({ratio:1});
+    await expect(dialog).toBeInViewport({ratio:1});
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await dialog.screenshot({path:info.outputPath("copilot-picker.png")});
+    await context.selectOption("large");
+    await dialog.getByRole("button", {name:"Fixed", exact:true}).click();
+    await expect(effort).toHaveCount(0);
+    await expect(context).toHaveValue("large");
+    await dialog.getByRole("searchbox").fill("Astra");
+    await expect(first).toBeInViewport({ratio:1});
+    await first.click();
+    await effort.check();
+    await expect(dialog.getByRole("button", {name:"Use selection"})).toBeInViewport({ratio:1});
+    await dialog.getByRole("button", {name:"Use selection"}).click();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await expect(context).toHaveValue("large");
+    await expect(effort).toBeChecked();
+  });
+}
+
 test("a live inventory refresh preserves the picker draft and an account change clears the old model", async ({page,workspace}) => {
   let revision = 0;
   let account: string | undefined;

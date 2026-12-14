@@ -64,28 +64,32 @@
 .composer .compose-delivery .stop-run svg {width:13px;height:13px}
 .dialog:has(.composer-model-picker) {position:fixed;margin:0;right:auto;bottom:auto;width:min(560px,calc(100vw - 16px));height:clamp(360px,27rem,430px);max-height:calc(100dvh - 16px);overflow:auto;padding:12px}
 .dialog[open]:has(.composer-model-picker) {display:flex;flex-direction:column}
+.dialog:has(.picker-settings) {min-height:min(360px,calc(100dvh - 16px))}
 .dialog:has(.composer-model-picker)::backdrop {background:#0002}
 .dialog:has(.composer-model-picker) .dialog-head {flex:none;margin-bottom:8px}
 .dialog:has(.composer-model-picker) .dialog-actions {flex:none;margin-top:8px;border-top:1px solid var(--border);padding-top:8px}
 .composer-model-picker {display:grid;flex:1;grid-template-columns:min(32%,150px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:9px;min-height:0}
-.composer-model-picker:has(.picker-efforts) {grid-template-columns:min(32%,150px) minmax(0,1fr) minmax(88px,.5fr)}
-.picker-providers,.picker-efforts {overflow:auto;overscroll-behavior:contain}
+.composer-model-picker:has(.picker-options) {grid-template-columns:min(32%,150px) minmax(0,1fr) minmax(132px,.6fr)}
+.picker-providers,.picker-options {overflow:auto;overscroll-behavior:contain}
 .picker-providers button {flex:none}
-.picker-providers h3,.picker-efforts legend {font-size:max(11px, calc(var(--text-ui) - 2px));color:var(--muted);font-weight:600;margin:0 0 6px;padding:0}
+.picker-providers h3,.picker-settings label,.picker-efforts legend {font-size:max(11px, calc(var(--text-ui) - 2px));color:var(--muted);font-weight:600;margin:0 0 6px;padding:0}
 .picker-providers button {justify-content:flex-start;gap:6px;line-height:1.3}
 .picker-providers button>svg {width:15px;height:15px;flex:none}
 .picker-provider-status {font-size:max(11px, calc(var(--text-ui) - 2px))}
 .picker-search input {outline-offset:-2px}
-.picker-efforts {border:0;border-left:1px solid var(--border);min-width:0;margin:0;padding:0 0 0 8px}
+.picker-options {min-width:0;min-height:0;border-left:1px solid var(--border);padding-left:8px;overflow-wrap:anywhere}
+.picker-options fieldset {border:0;min-width:0;margin:0;padding:0}
+.picker-settings label {display:block;margin-bottom:10px}
+.picker-settings select {display:block;width:100%;min-width:0;margin-top:6px;padding-inline:6px;font-size:var(--text-small);font-weight:400;color:var(--text)}
+.picker-settings select:focus-visible {outline-offset:-2px}
 .picker-efforts label {display:flex;align-items:center;gap:4px;min-height:29px;font-size:var(--text-small);cursor:pointer}
+.picker-settings + .picker-efforts label {min-height:26px}
 .picker-efforts input {width:13px;height:13px;min-height:0;margin:0;accent-color:var(--accent)}
 .queue-heading {display:flex;align-items:center;gap:6px;font-weight:600;font-size:var(--text-small);padding:5px 8px}
 .queue-heading svg {width:14px;height:14px}
 .queue-wait {margin:0 8px 4px;font-size:var(--text-small);overflow-wrap:anywhere}
 .transcript .run .run-toggle {padding-inline-start:0}
 @media (max-width:540px) {
-  .picker-efforts {grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:2px 9px;padding:4px 0 0;border:0}
-  .picker-efforts legend {margin:0}
   .composer .tools .compose-delivery {gap:3px}
 }
 .compose-agent-trigger .agent-mark,.picker-providers .agent-mark { width:16px; height:16px; }
@@ -138,15 +142,16 @@
 .chat-view .run-metadata .agent-mark { width:1em; height:1em; }
 @media (max-width:540px) {
   .dialog:has(.composer-model-picker) { width:calc(100vw - 16px); max-width:calc(100vw - 16px); container: model-picker / size; }
+  .dialog:has(.picker-settings) { min-height:min(430px,calc(100dvh - 16px)); }
   .dialog:has(.configured-model-help) { height:clamp(440px,34rem,540px); }
-  .dialog .composer-model-picker, .dialog .composer-model-picker:has(.picker-efforts) {
-    display:flex;
-    flex-direction:column;
+  .dialog .composer-model-picker {
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr);
     gap:8px;
-    min-height:0;
   }
+  .dialog .composer-model-picker:has(.picker-settings) { grid-template-columns:minmax(0,1fr) min(42%,136px); }
   .composer-model-picker .picker-providers {
-    flex:none;
+    grid-column:1 / -1;
     flex-direction:row;
     min-height:56px;
     overflow-x:auto;
@@ -170,30 +175,18 @@
     text-overflow:ellipsis;
   }
   .picker-providers .picker-provider-status { font-size:max(11px, calc(var(--text-ui) - 3px)); }
-  .composer-model-picker .picker-models { flex:1; }
-  .composer-model-picker .picker-efforts { flex:none; max-height:5rem; }
+  @container model-picker (height > 320px) {
+    .picker-options:has(.picker-efforts:only-child) { max-height:5rem; padding:4px 0 0; border:0; }
+    .picker-efforts:only-child { display:flex; align-items:center; flex-wrap:wrap; gap:2px 9px; }
+    .picker-efforts:only-child legend { margin:0; }
+  }
   @container model-picker (max-height: 320px) {
     .dialog:has(.composer-model-picker) .dialog-head { margin-bottom:3px; }
     .dialog:has(.composer-model-picker) .dialog-actions { margin-top:3px; padding-top:4px; }
-    .dialog .composer-model-picker,
-    .dialog .composer-model-picker:has(.picker-efforts) {
-      display:grid;
-      grid-template-columns:minmax(0,1fr);
-      grid-template-rows:auto minmax(0,1fr);
-      gap:4px 8px;
-    }
-    .dialog .composer-model-picker:has(.picker-efforts) { grid-template-columns:minmax(0,1fr) 6rem; }
-    .composer-model-picker .picker-providers { grid-column:1 / -1; min-height:36px; padding:0 0 3px; }
+    .dialog .composer-model-picker { gap:4px 8px; }
+    .dialog .composer-model-picker:has(.picker-efforts:only-child) { grid-template-columns:minmax(0,1fr) 6rem; }
+    .composer-model-picker .picker-providers { min-height:36px; padding:0 0 3px; }
     .picker-providers .picker-provider-status { display:none; }
-    .composer-model-picker .picker-efforts {
-      grid-column:2;
-      grid-row:2;
-      display:block;
-      min-height:0;
-      max-height:none;
-      padding:0 0 0 6px;
-      border-left:1px solid var(--border);
-    }
     .composer-model-picker .picker-search { padding-bottom:2px; }
     .composer-model-picker .picker-search input { height:28px; min-height:28px; padding-block:2px; }
     .composer-model-picker .model-results { margin-block-start:2px; }

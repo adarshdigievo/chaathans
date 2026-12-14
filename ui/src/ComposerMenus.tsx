@@ -83,9 +83,14 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
   const models=knownModels.filter(m=>matchesModel(m,providerName(providers,id),term));
   const efforts=catalog.loadingEfforts && effort && !catalog.efforts.some(e=>e.value===effort)
     ? [{value:effort,name:effort}, ...catalog.efforts] : catalog.efforts;
+  const showEfforts=efforts.length>0 || (catalog.loadingEfforts && !!effectiveModel);
+  const settingKeys=Array.from(new Set([...catalog.ordinarySettings.map(o=>o.id), ...Object.keys(nativeOptions)]));
   const missingModel=!!model && catalog.reportedModels && !catalog.models.some(m=>m.value===model);
   const selectedEffort=catalog.effortsKnown && !efforts.some(e=>e.value===effort) ? "" : effort;
   usePickerPosition(container,anchor);
+  useLayoutEffect(()=>{
+    container.current?.querySelector('.picker-providers [aria-pressed="true"]')?.scrollIntoView({block:"nearest",inline:"nearest"});
+  },[id, providers.length]);
   function chooseModel(value:string, chosenId=id) {
     const saved=chosenId===id ? {model,effort:selectedEffort} : savedSelections?.[chosenId];
     setId(chosenId);
@@ -149,27 +154,29 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
           </p>}
         </div>
       </section>
-      {(catalog.ordinarySettings.length>0 || Object.keys(nativeOptions).length>0) && <fieldset><legend>Agent settings</legend>
-        {Array.from(new Set([...catalog.ordinarySettings.map(o=>o.id),...Object.keys(nativeOptions)])).map(key=>{
-          const setting=catalog.ordinarySettings.find(o=>o.id===key);
-          return <label key={key}>{setting?.name || key}
-            <select value={nativeOptions[key] || ""} onChange={e=>{
-              const next={...nativeOptions};
-              if (e.target.value) next[key]=e.target.value; else delete next[key];
-              setNativeByAgent({...nativeByAgent,[id]:next});
-            }}>
-              <option value="">Agent default</option>
-              {nativeOptions[key] && !setting?.choices.some(c=>c.value===nativeOptions[key]) && <option value={nativeOptions[key]}>{nativeOptions[key]} (unavailable)</option>}
-              {setting?.choices.map(c=><option key={c.value} value={c.value}>{c.name}</option>)}
-            </select>
-          </label>;
-        })}
-      </fieldset>}
-      {(efforts.length>0 || (catalog.loadingEfforts && effectiveModel)) && <fieldset className="picker-efforts"><legend>Reasoning effort</legend>
-        {efforts.length===0 && <small className="meta" role="status">Loading…</small>}
-        {efforts.length>0 && [{value:"",name:"Default"},...efforts].map(choice=><label key={choice.value}><input type="radio"
-          name={statusPrefix+"-effort"} checked={selectedEffort===choice.value} onChange={()=>setEffort(choice.value)}/>{choice.name}</label>)}
-      </fieldset>}
+      {(settingKeys.length>0 || showEfforts) && <div className="picker-options">
+        {settingKeys.length>0 && <fieldset className="picker-settings" aria-label="Agent settings">
+          {settingKeys.map(key=>{
+            const setting=catalog.ordinarySettings.find(o=>o.id===key);
+            return <label key={key}>{setting?.name || key}
+              <select value={nativeOptions[key] || ""} onChange={e=>{
+                const next={...nativeOptions};
+                if (e.target.value) next[key]=e.target.value; else delete next[key];
+                setNativeByAgent({...nativeByAgent,[id]:next});
+              }}>
+                <option value="">Agent default</option>
+                {nativeOptions[key] && !setting?.choices.some(c=>c.value===nativeOptions[key]) && <option value={nativeOptions[key]}>{nativeOptions[key]} (unavailable)</option>}
+                {setting?.choices.map(c=><option key={c.value} value={c.value}>{c.name}</option>)}
+              </select>
+            </label>;
+          })}
+        </fieldset>}
+        {showEfforts && <fieldset className="picker-efforts"><legend>Reasoning effort</legend>
+          {efforts.length===0 && <small className="meta" role="status">Loading…</small>}
+          {efforts.length>0 && [{value:"",name:"Default"},...efforts].map(choice=><label key={choice.value}><input type="radio"
+            name={statusPrefix+"-effort"} checked={selectedEffort===choice.value} onChange={()=>setEffort(choice.value)}/>{choice.name}</label>)}
+        </fieldset>}
+      </div>}
     </div>
     {modelHelp && !term && chosen && <p id={helpId} className="configured-model-help meta" role="note">
       Uses the workspace default in Settings → Agents unless this project sets a model. If neither is set for this agent, it uses its own default.
@@ -195,7 +202,9 @@ function usePickerPosition(container:RefObject<HTMLDivElement|null>, anchor:HTML
       const availableHeight=compact ? innerHeight-2*margin : opensBelow ? below : above;
       dialog.style.maxHeight=availableHeight+"px";
       dialog.style.left=Math.max(margin,Math.min(box.right-dialog.offsetWidth,innerWidth-dialog.offsetWidth-margin))+"px";
-      dialog.style.top=(compact ? (innerHeight-dialog.offsetHeight)/2
+      // Native settings can require more height than the space beside the composer.
+      const center=compact || dialog.offsetHeight>Math.ceil(availableHeight);
+      dialog.style.top=(center ? (innerHeight-dialog.offsetHeight)/2
         : opensBelow ? box.bottom+gap : box.top-gap-dialog.offsetHeight)+"px";
     }
     place(); const observer=new ResizeObserver(place); observer.observe(anchor); observer.observe(dialog);
