@@ -601,6 +601,53 @@ def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native, monkey
     assert (native["session_dir"] / "lifecycle").read_text().splitlines() == ["session/new", "session/load", "session/load"]
 
 
+def test_visual_toggle_without_restore_does_not_advertise_an_uncached_tool(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(root / "fixture-codex"))
+    (root / "restore.json").write_text('{"capabilities":{"loadSession":false}}')
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            for enabled in (False, True):
+                result = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit,
+                                                 extensions={"dynamic_chat_ui": enabled})
+                assert "show_visual" not in json.loads(result["text"])[1]["text"]
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert (root / "lifecycle").read_text().splitlines() == ["session/new"]
+
+
+def test_native_command_does_not_reload_visual_session(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(root / "fixture-codex"))
+    (root / "command-catalog").touch()
+    (root / "restore.json").write_text('{"capabilities":{}}')
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            options = {"native_owner_tools": True, "dynamic_chat_ui": True}
+            for command in (None, "/status", None):
+                result = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit, native_command=command,
+                                                 extensions={"native_owner_tools": True} if command else options)
+                if not command:
+                    assert "show_visual" in json.loads(result["text"])[1]["text"]
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert (root / "lifecycle").read_text().splitlines() == ["session/new"]
+
+
 @pytest.mark.parametrize(("provider", "name"), [("codex", "Codex"), ("claude", "Claude")])
 def test_native_turn_reaches_the_adapter_with_host_and_current_agent(native, provider, name):
     async def run():

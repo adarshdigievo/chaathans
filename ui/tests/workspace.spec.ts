@@ -233,6 +233,21 @@ test.describe("streamed chat chronology", () => {
       await expect(double).toHaveText("4");
     }
     const reset = visual.getByRole("button",{name:"Reset visual"});
+    await page.evaluate(() => document.documentElement.style.setProperty("--accent", "#126a35"));
+    await expect(frame.locator("html")).toHaveCSS("accent-color", "rgb(18, 106, 53)");
+    await reset.click();
+    await expect(frame.locator("html")).toHaveCSS("accent-color", "rgb(18, 106, 53)");
+    // Detect the request itself. A load-event check cannot undo a network disclosure.
+    const outbound: string[] = [];
+    await page.route("https://example.invalid/**", async route => {
+      outbound.push(route.request().url());
+      await route.fulfill({contentType:"text/html",body:"Unexpected navigation"});
+    });
+    await double.evaluate(() => { location.href = "https://example.invalid/visual-probe"; });
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    expect(outbound).toEqual([]);
+    await reset.click();
+    await expect(double).toHaveText("2");
     await double.evaluate(() => { location.href = "about:blank"; });
     await expect(visual.locator("iframe")).toHaveCount(0);
     await expect(visual.getByRole("status")).toContainText("couldn’t load");

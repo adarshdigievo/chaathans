@@ -2915,7 +2915,8 @@ async def run_agent(
                     # Some adapters cache the MCP tool list and allow-list at startup.
                     # Reopen the same conversation when the adapter supports restoring it.
                     continuation = "live"
-                    if session.conn and bool(session.extensions.get("dynamic_chat_ui")) != visual:
+                    if (session.conn and not (planning or background or review or native_command)
+                            and bool(session.extensions.get("dynamic_chat_ui")) != visual):
                         caps = session.capabilities()
                         if caps["resume_session"] or caps["load_session"]:
                             previous_id = session.id
@@ -2925,6 +2926,9 @@ async def run_agent(
                             continuation = await session.open(previous_id, emit, require_existing=True,
                                                               **({"registry_agent": registry_agent} if registry_agent else {}))
                             SESSIONS[directory] = session
+                        else:
+                            # Don't advertise a tool the live session couldn't discover.
+                            visual_marker.unlink(missing_ok=True)
                     if not session.conn:
                         imported = {"imported_session_id": imported_session_id} if imported_session_id else {}
                         if registry_agent:

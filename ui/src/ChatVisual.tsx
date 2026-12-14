@@ -11,8 +11,11 @@ function VisualFrame({messageId, title}: {messageId: string; title: string}) {
   const firstLoad = useRef(true);
 
   function sendTheme() {
-    const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    frame.current?.contentWindow?.postMessage({type:"chaathans.visual.theme", theme}, "*");
+    const root = document.documentElement;
+    const theme = root.dataset.theme === "dark" ? "dark" : "light";
+    const colors = Object.fromEntries(["--text","--surface","--border","--accent","--muted"]
+      .map(key => [key, root.style.getPropertyValue(key)]));
+    frame.current?.contentWindow?.postMessage({type:"chaathans.visual.theme", theme, colors}, "*");
   }
 
   function onLoad() {
@@ -26,10 +29,11 @@ function VisualFrame({messageId, title}: {messageId: string; title: string}) {
   }
 
   useLayoutEffect(() => {
-    // Only accept size and failure signals from this opaque frame. It has no workspace bridge.
+    // Only this opaque frame can request its palette or report size and failure.
     function receive(event: MessageEvent) {
       if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== "null" ||
           event.data?.type !== "chaathans.visual") return;
+      if (event.data.ready) return sendTheme();
       const value = event.data.height;
       if (value === null) setFailed(true);
       else if (Number.isFinite(value) && value > 0) setHeight(Math.max(48, Math.min(value, 640)));
@@ -37,7 +41,7 @@ function VisualFrame({messageId, title}: {messageId: string; title: string}) {
     window.addEventListener("message", receive);
     const root = document.documentElement;
     const observer = new MutationObserver(sendTheme);
-    observer.observe(root, {attributes:true, attributeFilter:["data-theme"]});
+    observer.observe(root, {attributes:true, attributeFilter:["data-theme","style"]});
     return () => {
       observer.disconnect();
       window.removeEventListener("message", receive);
