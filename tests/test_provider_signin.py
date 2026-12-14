@@ -2,7 +2,7 @@ import asyncio
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -271,13 +271,24 @@ def test_copilot_auth_check_distinguishes_offline_restore_from_expired_login(tmp
     with pytest.raises(AgentAuthenticationRequired if reachable else AgentStartupOffline):
         asyncio.run(session.restore_session("existing", {}, {"resume_session":False, "load_session":True}, emit))
     emit.assert_not_awaited()  # Do not replace a recoverable conversation with a fresh session.
-    probe.assert_awaited_once_with("api.github.com", 443, ssl=True)
     if reachable:
+        probe.assert_awaited_once_with("api.github.com", 443)
         probe.return_value[1].close.assert_called_once()
+    else:
+        assert probe.await_args_list == [call("api.github.com", 443), call("github.com", 443)]
     with pytest.raises(AgentAuthenticationRequired if reachable else AgentConnectionFailed) as error:
         asyncio.run(session.request_prompt([{"type":"text", "text":"Run once"}]))
     assert not isinstance(error.value, AgentStartupOffline)
     assert session.conn.request.await_count == 2
+
+
+def test_copilot_probe_does_not_require_tls_or_access_to_the_api_subdomain(monkeypatch):
+    writer = Mock()
+    probe = AsyncMock(side_effect=[TimeoutError(), (None, writer)])
+    monkeypatch.setattr(asyncio, "open_connection", probe)
+    assert asyncio.run(copilot_adapter.github_reachable())
+    assert probe.await_args_list == [call("api.github.com", 443), call("github.com", 443)]
+    writer.close.assert_called_once()
 
 
 @pytest.mark.parametrize("provider,worker,error,expected", [
