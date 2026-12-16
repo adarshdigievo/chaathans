@@ -420,7 +420,10 @@ if (inbox === "--list-tools") {
       if (params.name === "read_peer" && typeof params.arguments?.run_id !== "string")
         throw Error("Choose an existing helper run_id.");
       const body = JSON.stringify(params.name === "list_peer_models" ? {list_models:true, provider:params.arguments?.provider} : params.name === "read_peer" ? {run_id: params.arguments.run_id} : params.arguments || {});
-      if (Buffer.byteLength(body) > (params.name === "notebook_pages" ? 256000 : interfaceProposal || liveProposal ? 64000 : 16000))
+      // A 12 KB visual can expand sixfold when JSON escapes control characters.
+      const limit = params.name === "notebook_pages" ? 256000 : params.name === "show_visual" ? 74000
+        : interfaceProposal || liveProposal ? 64000 : 16000;
+      if (Buffer.byteLength(body) > limit)
         throw Error("Workspace request is too long");
       fs.writeFileSync(base + ".part", body, { mode: 0o600, flag: "wx" });
       const extension = {task_workspace:".task", read_review_file:".frozen", propose_rule:".memory", propose_watch:".watch", run_pr_tests:".prtests", read_pr_file:".prfile", set_chat_title:".title", show_visual:".visual", workspace_terminal:".terminal", inspect_checkout:".checkout", run_experiment_command:".experiment", workspace_browser:".browser", search_project_chats:".search", describe_interface:".interface", customize_interface:".customization", notebook_pages:".pages", list_peer_models:".peer", ask_peer:".peer", ask_peers:".peer", read_peer:".peer"}[params.name];

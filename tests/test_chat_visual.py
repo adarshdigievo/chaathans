@@ -1,8 +1,10 @@
 import asyncio
+import json
 
 import pytest
 
-from chaathans.agent_runtime import session_servers
+from chaathans import chat_visual, peers
+from chaathans.agent_runtime import agents_dir, node, session_servers
 from test_core_api import Runtime, client, eventually, post
 
 
@@ -70,7 +72,10 @@ def test_only_an_opted_in_completed_answer_can_render_one_isolated_visual(tmp_pa
         assert http.get("/api/messages/" + messages[0]["id"] + "/visual", headers=frame).status_code == 404
     with client(tmp_path, agent) as http:
         result = http.get(visual, headers=frame)
-        assert result.is_success and '<input type="range"' in result.text
+        assert result.is_success and '<input type="range"' not in result.text
+        assert '&lt;input type=&quot;range&quot;' in result.text
+        assert 'sandbox="allow-scripts"' in result.text
+        assert "frame-src 'none'" in result.headers["Content-Security-Policy"]
         assert "chaathans-capabilities" not in result.text
         assert "sandbox allow-scripts;" in result.headers["Content-Security-Policy"]
         assert "connect-src 'none'" in result.headers["Content-Security-Policy"]
@@ -115,3 +120,47 @@ def test_reused_session_drops_visual_capability_outside_foreground_chats(tmp_pat
     assert marker.is_file()
     session_servers(tmp_path, {"dynamic_chat_ui": True}, *scope)
     assert not marker.exists()
+
+
+def test_visual_request_allows_json_escaping_without_raising_the_html_limit(tmp_path):
+    if not node() or not (agents_dir() / "node_modules/@modelcontextprotocol/sdk").is_dir():
+        pytest.skip("Install the bundled adapters to exercise the native MCP transport.")
+    servers, _ = session_servers(tmp_path, {"dynamic_chat_ui": True}, False, False, False)
+    server = servers[0]
+    html = '<script>const labels=[' + '"A",' * 2990 + '];</script>'
+    html = html.ljust(12_000)
+    args = {"title": "Many labels", "html": html}
+    assert len(json.dumps(args).encode()) > 16_000
+    with pytest.raises(ValueError, match="12 KB"):
+        chat_visual.validate({**args, "html": html + " "})
+
+    received = []
+
+    async def receive(event):
+        assert event["type"] == "show_visual"
+        received.append(chat_visual.validate(event["arguments"]))
+        return {"ok": True}
+
+    async def exercise():
+        child = await asyncio.create_subprocess_exec(
+            server["command"], *server["args"], stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        )
+
+        async def rpc(i, method, params):
+            request = {"jsonrpc": "2.0", "id": i, "method": method, "params": params}
+            child.stdin.write(json.dumps(request).encode() + b"\n")
+            await child.stdin.drain()
+            return json.loads(await asyncio.wait_for(child.stdout.readline(), 15))["result"]
+
+        try:
+            await rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                        "clientInfo": {"name": "visual-test", "version": "1"}})
+            async with peers.handle_calls(tmp_path, receive, enabled=True):
+                result = await rpc(2, "tools/call", {"name": "show_visual", "arguments": args})
+                assert not result.get("isError"), result
+                assert received == [args]
+        finally:
+            child.stdin.close()
+            await child.wait()
+
+    asyncio.run(exercise())

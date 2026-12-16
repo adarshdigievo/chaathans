@@ -139,7 +139,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
         return state();
       });
     }
-    if (github && !githubRelease && status.availableVersion && ['available', 'error'].includes(status.status)) {
+    if (github && status.availableVersion && ['available', 'error'].includes(status.status)) {
       const { availableVersion, githubReleasePageOnly } = status;
       const refreshed = await check();
       // A changed version or action needs a new click.

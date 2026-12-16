@@ -133,21 +133,28 @@ test('an empty repository, same or older release, and a retry after a GitHub err
 test('download progress, cancellation, failure and retry keep manual installation available', async t => {
   const { deps } = await fixture(t);
   let resolve, reject, report;
+  let started = Promise.withResolvers();
   const up = updates({ ...deps, saveInstaller: (_, progress) => {
     report = progress;
+    started.resolve();
     return new Promise((yes, no) => { resolve = yes; reject = no; });
   } });
   await up.check();
   let pending = up.download();
+  await started.promise;
   report(50);
   assert.equal(up.state().status, 'downloading');
   assert.equal(up.state().progress, 50);
   resolve(false);
   assert.match((await pending).message, /canceled/);
+  started = Promise.withResolvers();
   pending = up.download();
+  await started.promise;
   reject(new Error('Try another file location.'));
   assert.equal((await pending).status, 'error');
+  started = Promise.withResolvers();
   pending = up.download();
+  await started.promise;
   resolve(true);
   assert.match((await pending).message, /saved and verified/);
   assert.equal(up.state().progress, null);
@@ -539,4 +546,23 @@ test('a user-owned AppImage is replaced with verified bytes and relaunches from 
   assert.deepEqual(await fs.readFile(image), next);
   assert.deepEqual(await fs.readFile(image+'.previous'), header);
   assert.deepEqual(f.calls,['download','drain:true','backup',await fs.realpath(image)]);
+});
+
+test('a live offer refreshes before downloading and asks again if the release or action changed', async t => {
+  const { deps, release, files, opened } = await fixture(t);
+  const up = updates(deps);
+  await up.check();
+  release.assets[0].digest = 'sha256:' + 'b'.repeat(64);
+  await up.download();
+  assert.equal(files.pop().sha256, 'b'.repeat(64));
+
+  release.assets = [];
+  assert.equal((await up.download()).githubReleasePageOnly, true);
+  assert.deepEqual(files, []);
+  release.tag_name = 'v2.0.0';
+  release.html_url = url + '/tag/v2.0.0';
+  assert.equal((await up.download()).availableVersion, '2.0.0');
+  assert.deepEqual(opened, []);
+  await up.download();
+  assert.deepEqual(opened, [release.html_url]);
 });

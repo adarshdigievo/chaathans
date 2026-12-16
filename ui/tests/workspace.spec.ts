@@ -204,7 +204,7 @@ test.describe("streamed chat chronology", () => {
     await page.goto(chatUrl);
     const answer = page.getByText("Doubling multiplies the value by two.", {exact:true});
     const visual = page.locator(".chat-visual");
-    const frame = visual.frameLocator("iframe");
+    const frame = visual.frameLocator("iframe").frameLocator("iframe");
     const double = frame.getByRole("button");
     await page.getByRole("textbox",{name:"Message",exact:true}).fill("Illustrate doubling");
     await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -213,6 +213,7 @@ test.describe("streamed chat chronology", () => {
       await expect(visual).toHaveCount(0);
     } finally { await writeFile(join(workspace.dir,"finish-turn"),"done"); }
     await expect(double).toHaveText("2");
+    await expect(frame.locator("html")).toHaveCSS("scrollbar-gutter","stable");
     await double.click();
     await expect(double).toHaveText("4");
     const requests: string[] = [];
@@ -248,6 +249,15 @@ test.describe("streamed chat chronology", () => {
     expect(outbound).toEqual([]);
     await reset.click();
     await expect(double).toHaveText("2");
+    await page.route("http://localhost:54321/visual-probe", async route => {
+      outbound.push(route.request().url());
+      await route.fulfill({body:"Unexpected navigation"});
+    });
+    await double.evaluate(() => { location.href = "http://localhost:54321/visual-probe"; });
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    expect(outbound).toEqual([]);
+    await reset.click();
+    await expect(double).toHaveText("2");
     await double.evaluate(() => { location.href = "about:blank"; });
     await expect(visual.locator("iframe")).toHaveCount(0);
     await expect(visual.getByRole("status")).toContainText("couldn’t load");
@@ -266,6 +276,7 @@ test.describe("streamed chat chronology", () => {
     await page.setViewportSize({width:390,height:780});
     await page.reload();
     await expect(double).toHaveText("2");
+    await expect(frame.locator("html")).toHaveCSS("scrollbar-gutter","stable");
     await double.click();
     await expect(double).toHaveText("4");
     expect(await visual.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
@@ -2955,6 +2966,25 @@ test.describe("offline Copilot schedule", () => {
     await expect(page.getByText("hello world", {exact: true}).first()).toBeVisible();
     await expect(pending).toBeVisible();
     await page.screenshot({path: info.outputPath("schedule-network-retry.png")});
+    const cancel = page.getByRole("button", {name:"Cancel retry"});
+    await page.route("**/api/runs/*/cancel", route => {
+      expect(route.request().postDataJSON().network_retry_at).toEqual(expect.any(String));
+      return route.fulfill({status:409, json:{detail:"Retry cancellation failed."}});
+    }, {times:1});
+    await cancel.click();
+    const failure = page.getByText("Retry cancellation failed.");
+    await expect(failure).toBeVisible();
+    await cancel.click();
+    await expect(failure).toHaveCount(0);
+    await expect(pending).toHaveCount(0);
+    await expect(cancel).toHaveCount(0);
+    await expect(page.getByText("You cancelled this network retry.")).toBeVisible();
+    await page.reload();
+    await expect(page.getByText("hello world", {exact:true}).first()).toBeVisible();
+    await expect(pending).toHaveCount(0);
+    await expect(page.getByText("You cancelled this network retry.")).toBeVisible();
+    const state = await (await page.request.get(origin + "/api/state")).json();
+    expect(state.watches.find((item:{id:string}) => item.id === watch.id).enabled).toBe(true);
   });
 });
 
@@ -3415,6 +3445,16 @@ test("large source previews keep line links bounded and open the cited page", as
   await page.getByRole("link",{name:"Previous lines"}).click();
   await expect(source.locator("mark")).toHaveText("row 19001");
   await expect(source.locator("a").last()).toHaveAttribute("href",/line=20000$/);
+  await source.focus();
+  await page.keyboard.press("Tab");
+  await expect(source.locator("a").first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(source.locator("a").last()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(source.getByRole("link",{name:"Link to line 19999",exact:true})).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(source.locator("mark")).toHaveText("row 19999");
+  await expect(source.locator("a[tabindex='0']")).toHaveCount(1);
 });
 
 test("project navigation keeps five full pages aligned and docks diffs on demand", async ({page,workspace},info) => {
@@ -5516,8 +5556,10 @@ test("Settings search focuses the limit editor and switching sections preserves 
     await search.fill(text);
     await search.press("Enter");
   }
-  await search.fill("Desktop notifications");
-  await expect(page.getByText("No matching settings")).toBeVisible();
+  for (const title of ["Desktop notifications", "Screen Recording", "Read visible text", "Global shortcut"]) {
+    await search.fill(title);
+    await expect(page.getByText("No matching settings")).toBeVisible();
+  }
   await find("daily cap");
   await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
   await expect(page.getByRole("combobox",{name:"Per day"})).toHaveValue("0");

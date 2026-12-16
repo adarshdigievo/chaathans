@@ -1920,7 +1920,10 @@ test("a Python host checks PyPI, opens upgrade steps from the sidebar and handle
   });
   await page.goto(workspace.url);
   await page.getByRole("button", {name:/^Settings/}).click();
-  await section(page, "Updates").click();
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("Check automatically");
+  await search.press("Enter");
+  await expect(page.getByRole("switch",{name:"Check automatically"})).toBeFocused();
   await expect(page.getByText("Chaathans host")).toBeVisible();
   const automatic = page.getByRole("switch", {name:"Check automatically"});
   await automatic.uncheck();
@@ -1963,6 +1966,75 @@ test("About shows and copies the running Python host version", async ({page, wor
   });
   await page.getByRole("button", {name:"Copy version"}).click();
   await expect(page.locator("body")).toHaveAttribute("data-copied-version", version);
+});
+
+test("Settings search keeps focus when leaving the agent update shortcut", async ({page,workspace}) => {
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("daily cap");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
+});
+
+test("Settings search waits for desktop update availability before opening the switch", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {chaathansDesktop:{
+      platform:"win32",
+      getUpdateState:async()=>{
+        await new Promise(resolve => setTimeout(resolve,300));
+        return {status:"idle",automatic:true,version:"1.4.0",notes:"",message:"Ready"};
+      },
+    }});
+  });
+  await page.goto(workspace.url+"#/settings");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("Check automatically");
+  await search.press("Enter");
+  await expect(page.getByRole("switch",{name:"Check automatically"})).toBeFocused();
+});
+
+test("a late desktop update result keeps the selected version search hit", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    const feed = new Promise(resolve => window.addEventListener("show-test-feed", () => resolve({status:"idle"}), {once:true}));
+    Object.assign(window, {chaathansDesktop:{platform:"win32", getUpdateState:()=>feed}});
+  });
+  await page.goto(workspace.url+"#/settings");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("version");
+  const about = page.getByRole("option",{name:/Chaathans.*About/});
+  await expect(about).toHaveAttribute("aria-selected","true");
+  await page.evaluate(()=>window.dispatchEvent(new Event("show-test-feed")));
+  const updates = page.getByRole("option",{name:/Check automatically/});
+  await expect(updates).toBeVisible();
+  await expect(about).toHaveAttribute("aria-selected","true");
+  await search.press("ArrowDown");
+  await expect(updates).toHaveAttribute("aria-selected","true");
+  await search.blur();
+  await page.evaluate(() => {
+    Object.assign(window.chaathansDesktop!, {getUpdateState:() => new Promise(() => {})});
+  });
+  await search.focus();
+  await expect(updates).toHaveCount(0);
+  await expect(about).toHaveAttribute("aria-selected","true");
+  await search.press("Enter");
+  await expect(page.locator(".settings-main h2")).toHaveText("About");
+});
+
+test("Settings search omits controls unavailable on a managed desktop", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {chaathansDesktop:{
+      platform:"win32", getUpdateState:async()=>({status:"managed"}), setAppshotShortcut:async()=>{},
+    }});
+  });
+  await page.goto(workspace.url+"#/settings");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("Global shortcut");
+  await expect(page.getByRole("option",{name:/Global shortcut/})).toBeVisible();
+  for (const title of ["Screen Recording","Read visible text","Check automatically"]) {
+    await search.fill(title);
+    await expect(page.getByText("No matching settings")).toBeVisible();
+  }
 });
 
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
@@ -2153,6 +2225,10 @@ test("GitHub updates save an installer or open the release page when no installe
   await page.getByRole("button", { name: "View release on GitHub" }).click();
   await expect(page.locator(".settings-main").getByRole("status")).toHaveText("Opened release on GitHub.");
   await expect(installer).toHaveCount(0);
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("daily cap");
+  await search.press("Enter");
+  await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
 });
 
 test("GitHub updates offer to open a verified Mac disk image and keep a save option on failure", async ({page, workspace}) => {
@@ -4859,6 +4935,55 @@ test("composer shows the configured model and clears it when the writer changes"
   await expect(trigger).toHaveAccessibleName("Coding agent: Claude");
 });
 
+test("the picker describes the defaults that remain after clearing chat overrides", async ({page,workspace})=>{
+  await overlay(page,state=>Object.assign(state.preferences,{provider:"claude",model:"fixture-opus",effort:"medium"}));
+  await page.goto(workspace.url);
+  const chat=await post(page,"/api/chats",{title:"Override",provider:"claude",model:"fixture-sonnet",effort:"high"});
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const trigger=page.getByRole("button",{name:"Coding agent: Claude"});
+  await expect(trigger).toContainText("Fixture Sonnet");
+  await trigger.click();
+  const picker=page.getByRole("dialog",{name:"Choose agent and model"});
+  const configured=picker.getByRole("button",{name:"Use configured model"});
+  await expect(configured).toHaveAccessibleDescription("Fixture Opus");
+  await configured.click();
+  const effort=picker.getByRole("radio",{name:"Default"});
+  await expect(effort).toHaveAccessibleDescription("Medium");
+  await effort.check();
+  await picker.getByRole("button",{name:"Use selection"}).click();
+  await expect(trigger).toHaveAccessibleDescription("Fixture Opus · Medium");
+  const saved=await (await page.request.get(origin(page)+"/api/chats/"+chat.id)).json();
+  expect(saved.model).toBeFalsy();
+  expect(saved.effort).toBeFalsy();
+
+  const override=await post(page,"/api/chats",{title:"Effort override",provider:"claude",model:"fixture-opus",effort:"high"});
+  await page.goto(origin(page)+"/#/chat?id="+override.id);
+  await expect(trigger).toHaveAccessibleDescription("Fixture Opus · High");
+  await trigger.click();
+  await expect(picker.getByRole("radio",{name:"High"})).toBeChecked();
+  await expect(effort).toHaveAccessibleDescription("Medium");
+});
+
+test("switching back to the workspace provider shows its inherited chat defaults", async ({page,workspace})=>{
+  await overlay(page,state=>Object.assign(state.preferences,{provider:"claude",model:"fixture-opus",effort:"medium"}));
+  await page.goto(workspace.url);
+  const chat=await post(page,"/api/chats",{title:"Changed agent",provider:"codex",model:"fixture-gpt"});
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const trigger=page.getByRole("button",{name:/^Coding agent:/});
+  await expect(trigger).toContainText("Fixture GPT");
+  await trigger.click();
+  const picker=page.getByRole("dialog",{name:"Choose agent and model"});
+  await picker.getByRole("button",{name:"Claude",exact:true}).click();
+  const configured=picker.getByRole("button",{name:"Use configured model"});
+  await expect(configured).toHaveAccessibleDescription("Fixture Opus");
+  await configured.click();
+  const effort=picker.getByRole("radio",{name:"Default"});
+  await expect(effort).toHaveAccessibleDescription("Medium");
+  await effort.check();
+  await picker.getByRole("button",{name:"Use selection"}).click();
+  await expect(trigger).toHaveAccessibleDescription("Fixture Opus · Medium");
+});
+
 test("a project draft shows its inherited model and project reasoning effort", async ({page,workspace})=>{
   await overlay(page,state=>{
     Object.assign(state.preferences,{provider:"claude",model:"fixture-opus",effort:"high"});
@@ -5890,7 +6015,7 @@ test("a running chat shows elapsed time, reasoning and distinct tool calls befor
   const events: Json[] = [
     {seq:1, type:"reasoning", text:"I’ll check the project notes "},
     {seq:2, type:"reasoning", text:"for the retry policy."},
-    {seq:3, type:"tool", id:"recall", session_id:"writer", kind:"other", title:"Recall (memory read)", status:"pending"},
+    {seq:3, type:"tool", id:"recall", session_id:"writer", kind:"other", title:"Recall (memory read)", status:"in_progress", at:started},
   ];
   await overlay(page, state => {
     state.runs = runs;
@@ -5919,10 +6044,11 @@ test("a running chat shows elapsed time, reasoning and distinct tool calls befor
   await expect(reasoning.locator("svg.lucide-brain")).toBeVisible();
   const recall = progress.getByRole("listitem").filter({hasText:"Recall (memory read)"});
   await expect(recall).toBeVisible();
-  events.push({seq:4, type:"tool", id:"recall", session_id:"writer", status:"completed", result:"Raw tool output"},
+  events.push({seq:4, type:"tool", id:"recall", session_id:"writer", status:"completed", at:new Date(Date.parse(started)+1250).toISOString(), result:"Raw tool output"},
     {seq:5, type:"tool", id:"check", session_id:"writer", kind:"execute", title:"Run retry tests", status:"in_progress"});
   await expect(progress.getByRole("listitem").filter({hasText:"Run retry tests"}).locator("svg.lucide-terminal")).toBeVisible();
   await expect(recall).toHaveCount(1);
+  await expect(recall).toContainText("1.3 s");
   await expect(progress.getByRole("listitem")).toHaveCount(3);
   await expect(recall.locator("svg.lucide-wrench")).toBeVisible();
   await expect(working).not.toHaveText(firstElapsed);

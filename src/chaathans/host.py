@@ -2817,9 +2817,14 @@ class Host:
         self.wake.set()
         return {"ok": True, "resumed": not attached}
 
-    def cancel(self, identifier):
+    def cancel(self, identifier, *, network_retry_at=None):
         with self.store.transaction():
             run = self.store.get("run", identifier)
+            # Run now and subsequent attempts can reuse a queued retry's ID.
+            if network_retry_at is not None and (
+                run["status"] != "queued" or run.get("network_retry_at") != network_retry_at
+            ):
+                raise Problem(409, "This network retry is no longer pending.")
             if run["status"] not in BUSY:
                 raise Problem(409, "This run is no longer active.")
             pending = goals.mark_run_stopped(self.store, run)
@@ -2837,6 +2842,7 @@ class Host:
         if run["status"] == "waiting" and run.get("detached"):
             self.finish(run, "cancelled", "You cancelled this saved question.")
         elif run["status"] == "queued":
-            self.finish(run, "cancelled", "You cancelled this queued turn.")
+            message = "You cancelled this network retry." if run.get("network_retry_at") else "You cancelled this queued turn."
+            self.finish(run, "cancelled", message)
         elif identifier not in self.active:
             self.finish(run, "cancelled", "You stopped this run.")
