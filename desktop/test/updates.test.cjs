@@ -60,6 +60,27 @@ for (const platform of ['darwin','win32']) {
     assert.deepEqual(f.calls.slice(-3), ['drain:true','backup','restart']);
   });
 }
+test('a signed download stays ready after a cancellation has to resume the workspace twice', async t => {
+  const f = await fixture(t);
+  let resumes = 0;
+  const up = updates({...f.deps, drain:async enabled => {
+    if (!enabled && ++resumes === 1) throw Error('Resume failed.');
+    return f.deps.drain(enabled);
+  }});
+  await up.check();
+  await up.download();
+  f.setActive(1);
+  assert.equal((await up.install(true)).status, 'waiting');
+  assert.equal((await up.cancel()).status, 'error');
+  await up.tick({draining:true, drain_tasks:0});
+  assert.equal(up.state().status, 'ready');
+  assert.equal(resumes, 2);
+  assert.ok(!f.calls.includes('restart'));
+  f.setActive(0);
+  await up.install();
+  assert.equal(f.calls.at(-1), 'restart');
+});
+
 test('rejects altered metadata and the wrong target', async t => {
   const f = await fixture(t);
   assert.throws(() => readRelease({ ...f.signed, payload: Buffer.from('{}').toString('base64') }, publicKey, 'darwin', 'arm64'), /signature/);

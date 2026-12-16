@@ -29,6 +29,27 @@ function compareVersions(left, right) {
   const a = parts(left), b = parts(right);
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
+function githubPublicKey(value) {
+  const raw = Buffer.from(value, 'base64');
+  if (raw.length !== 32 || raw.toString('base64') !== value) {
+    throw new Error('Expected a base64 Ed25519 update public key.');
+  }
+  return createPublicKey({format:'jwk', key:{kty:'OKP', crv:'Ed25519', x:raw.toString('base64url')}});
+}
+
+// The exact release filename binds version, package type and architecture.
+// Use a separate message format from Sparkle's signature over raw ZIP bytes.
+function githubUpdatePayload(name, sha256) {
+  return Buffer.from(JSON.stringify(['Chaathans stable GitHub update v1', name, sha256]));
+}
+
+function verifyGitHubUpdate(publicKey, artifact, signature) {
+  if (!/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
+      !verify(null, githubUpdatePayload(artifact.name, artifact.sha256), githubPublicKey(publicKey), Buffer.from(signature, 'base64'))) {
+    throw new Error('Chaathans could not verify this update. Check again later.');
+  }
+}
+
 function readRelease(envelope, publicKey, platform, arch) {
   if (typeof envelope?.payload !== 'string' || typeof envelope.signature !== 'string' || envelope.payload.length > manifestLimit) throw new Error('Invalid signed release metadata.');
   const bytes = Buffer.from(envelope.payload, 'base64');
@@ -89,4 +110,5 @@ function artifactPath(directory, release) {
   const ext = {darwin: '.zip', win32: '-full.nupkg', linux: '.AppImage'}[release.platform];
   return path.join(directory, 'Chaathans-' + release.version + ext);
 }
-module.exports = { artifactPath, channelConfig, compareVersions, downloadArtifact, fetchEnvelope, fileDigest, readMetadata, readRelease, secureUrl };
+module.exports = { artifactPath, channelConfig, compareVersions, downloadArtifact, fetchEnvelope, fileDigest, githubPublicKey, githubUpdatePayload,
+  readMetadata, readRelease, secureUrl, verifyGitHubUpdate };

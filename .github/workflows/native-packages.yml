@@ -1,15 +1,24 @@
 name: Verify native packages
 on:
   workflow_dispatch:
+    inputs:
+      enable_github_updates:
+        description: Check public Chaathans releases for updates
+        default: true
+        type: boolean
   workflow_call:
     inputs:
+      update_public_key:
+        description: Public Ed25519 key shared by every package in this release
+        required: true
+        type: string
       source_sha:
         description: Full commit SHA to package
         required: true
         type: string
       enable_github_updates:
         description: Enable update checks against the public Chaathans GitHub releases
-        default: false
+        default: true
         type: boolean
 permissions:
   contents: read
@@ -31,6 +40,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
       CHAATHANS_PUBLIC_BUILD: '0'
       CHAATHANS_GITHUB_UPDATES: ${{ inputs.enable_github_updates && '1' || '0' }}
+      CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ inputs.update_public_key || (!inputs.source_sha && vars.CHAATHANS_SPARKLE_PUBLIC_KEY) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +96,21 @@ jobs:
         run: uv run --locked --python 3.13 pytest -q -rs tests/test_review_worker.py
       - run: npm test --prefix desktop
       - run: npm run make --prefix desktop
+      - name: Check the update configuration inside the packaged Mac ZIP
+        if: runner.os == 'macOS'
+        run: |
+          uv run --no-project --python 3.13 python - <<'PY'
+          import os
+          import runpy
+          from pathlib import Path
+          release = runpy.run_path(".github/scripts/release.py")
+          archive, = Path("desktop/out/make/zip/darwin").glob("*/*.zip")
+          key = os.environ["CHAATHANS_SPARKLE_PUBLIC_KEY"] if os.environ["CHAATHANS_GITHUB_UPDATES"] == "1" else ""
+          release["verify_mac_bundle"](archive, key)
+          PY
+      - name: Verify signed Mac updates and relaunch with a disposable key
+        if: runner.os == 'macOS'
+        run: node desktop/scripts/smoke-sparkle.cjs
       - name: Install the Debian package and test the AppImage payload
         if: runner.os == 'Linux'
         run: |
@@ -180,9 +205,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installers = New-Item -Type Directory "$env:RUNNER_TEMP/installers"
           Copy-Item -LiteralPath $setup.FullName -Destination $installers.FullName
+          $package = @(Get-ChildItem -LiteralPath $setup.DirectoryName -Filter 'Chaathans-*-full.nupkg' -File)
+          if ($package.Count -ne 1) { throw 'Expected one Squirrel update package' }
+          Copy-Item -LiteralPath $package[0].FullName -Destination $installers.FullName
           $msix = @(Get-ChildItem desktop/out/make/msix/x64/*.msix -File)
           if ($msix.Count -ne 1) { throw 'Expected one verified MSIX' }
           Copy-Item -LiteralPath $msix[0].FullName -Destination $installers.FullName
+      - name: Verify AppImage replacement and relaunch in a disposable workspace
+        if: runner.os == 'Linux' && inputs.enable_github_updates
+        env:
+          DEBUG: pw:browser
+        run: dbus-run-session -- xvfb-run -a node desktop/scripts/smoke-native-restart.cjs
+      - name: Verify Squirrel replacement and relaunch in a disposable workspace
+        if: runner.os == 'Windows' && inputs.enable_github_updates
+        run: node desktop/scripts/smoke-native-restart.cjs
+      - name: Record the update key checked by this platform
+        if: inputs.enable_github_updates
+        shell: bash
+        run: |
+          node - <<'JS'
+          const hash = require('node:crypto').createHash('sha256').update(process.env.CHAATHANS_SPARKLE_PUBLIC_KEY || '').digest('hex');
+          const file = require('node:path').join(process.env.RUNNER_TEMP, 'installers', 'update-key.sha256');
+          require('node:fs').writeFileSync(file, hash, {flag:'wx'});
+          JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaathans-native-${{ matrix.target }}

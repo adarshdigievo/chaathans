@@ -397,6 +397,8 @@ function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
   }
   const s = state.status,
     github = state.updateMode === "github",
+    updateId = github && native.updateAndRestart && state.githubUpdateId,
+    dmgId = github && s === "available" && state.githubDmgId,
     releasePage = github && state.githubReleasePageOnly === true,
     feed = hasUpdateFeed(state),
     working = data.runs.some(activeRun),
@@ -413,12 +415,18 @@ function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
   );
   const download = (
     <button
-      className="primary"
+      className={updateId ? "secondary" : "primary"}
       disabled={pending}
-      onClick={() => run(() => native.downloadUpdate(), !github)}
+      onClick={() => run(() => native.downloadUpdate(dmgId || undefined), !github || !!dmgId)}
     >
       {releasePage ? <ExternalLink /> : <Download />}
-      {releasePage ? "View release on GitHub" : github ? "Download installer" : "Download update"}
+      {releasePage ? "View release on GitHub" : dmgId ? "Download and open DMG" : github ? "Download installer" : "Download update"}
+    </button>
+  );
+  const update = updateId && (
+    <button className="primary" disabled={pending}
+      onClick={() => run(() => native.updateAndRestart!(updateId), true)}>
+      <RotateCw />{working ? "Update when work finishes" : "Update and restart"}
     </button>
   );
   return (
@@ -442,11 +450,12 @@ function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
               Checking…
             </button>
           )}
-          {s === "available" && <>{github && check("Check again")}{download}</>}
+          {s === "available" && <>{github && check("Check again")}{update || download}</>}
           {s === "error" && (
             <>
               {state.availableVersion && download}
               {check("Try again")}
+              {update}
             </>
           )}
           {s === "ready" && (

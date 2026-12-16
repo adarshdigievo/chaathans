@@ -123,7 +123,8 @@ contextBridge.exposeInMainWorld('chaathansDesktop', Object.freeze({
   },
   setAutomaticUpdates: enabled => ipcRenderer.invoke('updates:automatic', enabled),
   checkForUpdates: () => ipcRenderer.invoke('updates:check'),
-  downloadUpdate: () => ipcRenderer.invoke('updates:download'),
+  downloadUpdate: dmgId => ipcRenderer.invoke('updates:download', dmgId),
+  updateAndRestart: id => ipcRenderer.invoke('updates:restart', id),
   installUpdate: whenIdle => ipcRenderer.invoke('updates:install', whenIdle),
   cancelPendingUpdate: () => ipcRenderer.invoke('updates:cancel'),
 }));

@@ -2,6 +2,9 @@
 
 from hashlib import sha256
 import importlib.util
+import os
+import plistlib
+import zipfile
 from pathlib import Path
 import subprocess
 import tempfile
@@ -99,7 +102,8 @@ class ArtifactsTests(unittest.TestCase):
             "chaathans-python": [self.sdist, self.wheel],
             "chaathans-native-macos-arm64": [f"{prefix}-arm64.dmg", f"Chaathans-darwin-arm64-{VERSION}.zip"],
             "chaathans-native-macos-x64": [f"{prefix}-x64.dmg", f"Chaathans-darwin-x64-{VERSION}.zip"],
-            "chaathans-native-windows-x64": [f"{prefix} Setup.exe", f"{prefix}-win-x64-local-unsigned.msix"],
+            "chaathans-native-windows-x64": [
+                f"{prefix} Setup.exe", f"{prefix}-full.nupkg", f"{prefix}-win-x64-local-unsigned.msix"],
         }
         for arch, deb_arch in (("x64", "amd64"), ("arm64", "arm64")):
             groups[f"chaathans-native-linux-{arch}"] = [
@@ -108,6 +112,8 @@ class ArtifactsTests(unittest.TestCase):
         for group, files in groups.items():
             folder = self.incoming / group
             folder.mkdir(parents=True)
+            if group.startswith("chaathans-native-"):
+                (folder / "update-key.sha256").write_text(release.update_key_hash(), encoding="ascii")
             for filename in files:
                 (folder / filename).write_bytes(filename.encode())
         self.release = {"tag_name": TAG, "draft": True, "id": 17, "body": f"<!-- chaathans-source {SHA} -->",
@@ -125,9 +131,10 @@ class ArtifactsTests(unittest.TestCase):
 
     def test_reject_extra_file_and_missing_platform_artifact(self):
         local = release.inventory(self.incoming, VERSION)
-        self.assertEqual(len(local), 14)
+        self.assertEqual(len(local), 15)
         self.assertIn(f"Chaathans-{VERSION}-x64.dmg", local)
         self.assertIn(f"Chaathans-{VERSION}-win-x64-Setup.exe", local)
+        self.assertIn(f"Chaathans-{VERSION}-full.nupkg", local)
         extra = self.incoming / "chaathans-python" / "unrelated.whl"
         extra.write_bytes(b"not built for this release")
         with self.assertRaisesRegex(ValueError, "Unexpected asset"):
@@ -136,6 +143,87 @@ class ArtifactsTests(unittest.TestCase):
         local[f"Chaathans-{VERSION}-arm64.dmg"].unlink()
         with self.assertRaisesRegex(ValueError, "Missing assets"):
             release.inventory(self.incoming, VERSION)
+
+    def test_mixed_build_keys_fail_before_sealing_and_markers_stay_private(self):
+        local = release.inventory(self.incoming, VERSION)
+        self.assertNotIn("update-key.sha256", local)
+        for target in ("windows-x64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64"):
+            marker = self.incoming / f"chaathans-native-{target}" / "update-key.sha256"
+            marker.write_text(sha256(b"previous-key").hexdigest(), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, target):
+                release.inventory(self.incoming, VERSION)
+            marker.write_text(release.update_key_hash(), encoding="ascii")
+        marker.unlink()
+        with self.assertRaisesRegex(ValueError, "Rebuild all"):
+            release.verify_build_keys(self.incoming)
+
+    def test_mac_signing_checks_packaged_key_and_reused_archive(self):
+        key = "configured-key"
+        def bundle(arch, embedded, helper=True):
+            name = f"Chaathans-darwin-{arch}-{VERSION}.zip"
+            path = self.incoming / f"chaathans-native-macos-{arch}" / name
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("Chaathans.app/Contents/Info.plist", plistlib.dumps({"SUPublicEDKey": embedded}))
+                if helper:
+                    program = zipfile.ZipInfo("Chaathans.app/Contents/Helpers/ChaathansUpdater")
+                    program.external_attr = 0o100755 << 16
+                    archive.writestr(program, b"updater")
+            return path
+
+        with patch.dict(os.environ, CHAATHANS_SPARKLE_PUBLIC_KEY=key):
+            arm = bundle("arm64", "old-key")
+            old = arm.read_bytes()
+            bundle("x64", key)
+            with self.assertRaisesRegex(ValueError, "differs"):
+                release.verify_mac_archives(self.root, VERSION)
+            bundle("arm64", key, helper=False)
+            with self.assertRaisesRegex(ValueError, "helper"):
+                release.verify_mac_archives(self.root, VERSION)
+            bundle("arm64", key)
+            release.verify_mac_archives(self.root, VERSION)
+            sealed = {arm.name: sha256(old).hexdigest(), arm.name + ".sig": sha256(b"sig").hexdigest()}
+            def download(*args):
+                name = args[args.index("--pattern") + 1]
+                (Path(args[args.index("--dir") + 1]) / name).write_bytes(old if name == arm.name else b"sig")
+            with patch.object(release, "command", download), self.assertRaisesRegex(ValueError, "differs"):
+                release.verify_mac_archives(self.root, VERSION, sealed=sealed)
+
+    def test_signed_mac_archives_are_required_and_paired_on_retries(self):
+        with self.assertRaisesRegex(ValueError, "Missing assets"):
+            release.inventory(self.incoming, VERSION, sparkle=True)
+        for arch in ("x64", "arm64"):
+            folder = self.incoming / f"chaathans-native-macos-{arch}"
+            (folder / f"Chaathans-darwin-{arch}-{VERSION}.zip.sig").write_bytes(arch.encode())
+            folder = self.incoming / f"chaathans-native-linux-{arch}"
+            (folder / f"Chaathans-{VERSION}-{arch}.AppImage.sig").write_bytes(b"x" * 88)
+        folder = self.incoming / "chaathans-native-windows-x64"
+        (folder / f"Chaathans-{VERSION}-full.nupkg.sig").write_bytes(b"y" * 88)
+        self.remote[f"Chaathans-{VERSION}-x64.dmg"] = b"old embedded key"
+        self.remote[f"Chaathans-{VERSION}-win-x64-Setup.exe"] = b"stale installer"
+        self.remote[f"Chaathans-{VERSION}-arm64.AppImage.sig"] = b"stale signature"
+        local = release.inventory(self.incoming, VERSION, sparkle=True)
+        self.remote[f"Chaathans-darwin-x64-{VERSION}.zip"] = b"previous build"
+        self.remote[f"Chaathans-darwin-arm64-{VERSION}.zip.sig"] = b"stale signature"
+        with patch.object(release, "asset_records", self.records), patch.object(release, "upload", self.upload):
+            digests = release.stage_assets(self.release, local, self.root)
+        for name, file in local.items():
+            self.assertEqual(digests[name], release.file_hash(file))
+
+    def test_reused_windows_signature_must_match_sealed_package_and_key(self):
+        package = f"Chaathans-{VERSION}-full.nupkg"
+        name = package + ".sig"
+        signature = self.root / name
+        signature.write_bytes(b"y" * 88)
+        sealed = {name: sha256(b"x" * 88).hexdigest(), package: sha256(b"sealed package").hexdigest()}
+
+        def download(*args):
+            if args[0] == "gh":
+                (Path(args[args.index("--dir") + 1]) / name).write_bytes(b"x" * 88)
+
+        with patch.object(release, "command", side_effect=download) as command:
+            release.verify_native_signatures(self.root, VERSION, {name: signature}, sealed)
+            command.assert_called_with("node", "desktop/scripts/sign-mac-update.cjs", "verify-asset",
+                                       str(self.root / "verified-signatures" / name), sealed[package])
 
     def test_store_identity_msix_and_stale_version(self):
         msix, = (self.incoming / "chaathans-native-windows-x64").glob("*.msix")

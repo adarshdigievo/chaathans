@@ -674,6 +674,8 @@ export interface UpdateState {
   version: string;
   updateMode?: "github";
   githubReleasePageOnly?: boolean;
+  githubUpdateId?: string | null;
+  githubDmgId?: string | null;
   status: UpdateStatus;
   message: string;
   automatic: boolean;
@@ -757,7 +759,8 @@ export interface DesktopBridge {
   getUpdateState?(): Promise<UpdateState>;
   onUpdateAvailable?(callback: (version: string | null) => void): () => void;
   checkForUpdates(): Promise<UpdateState>;
-  downloadUpdate(): Promise<UpdateState>;
+  downloadUpdate(dmgId?: string): Promise<UpdateState>;
+  updateAndRestart?(id: string): Promise<UpdateState>;
   installUpdate(whenIdle?: boolean): Promise<UpdateState | void>;
   setAutomaticUpdates(enabled: boolean): Promise<UpdateState>;
   cancelPendingUpdate(): Promise<UpdateState>;

@@ -55,7 +55,17 @@
 .device-decision-buttons {padding:10px 16px;border-top:1px solid var(--border);flex-wrap:wrap;}
 @media(max-width:879px){.inspector-footer {display:block;padding:10px 16px;border-top:1px solid var(--border);}.inspector-tabs button,.inspector-surface-buttons button {width:44px;height:44px;}.browser-preview button {min-height:44px;}}
 
-.inspector-text-link {display:inline-flex;align-items:baseline;gap:3px;padding:0;color:var(--accent);text-decoration:underline;text-underline-offset:3px;}
+.inspector-text-link {
+  /* Reserve the icon's space so it cannot wrap onto a line of its own. */
+  --link-icon-space:1.17em;
+  display:inline-block; max-width:100%; min-height:0; padding:0; padding-inline-end:var(--link-icon-space);
+  font:inherit; text-align:start; overflow-wrap:anywhere;
+  color:var(--accent); text-decoration:underline; text-underline-offset:3px;
+}
+.inspector-text-link > svg.lucide {
+  width:.95em; height:.95em; vertical-align:-.13em; margin-inline-start:.22em;
+  margin-inline-end:calc(-1 * var(--link-icon-space));
+}
 
 .run-memory-list {list-style:none;padding:0;margin:8px 0;}
 .run-memory-list li {padding-block:12px;border-top:1px solid var(--border);}

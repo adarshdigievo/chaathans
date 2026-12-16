@@ -3,12 +3,14 @@
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
 import tomllib
+import zipfile
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -75,20 +77,40 @@ def distribution_names(version):
     return {f"chaathans-{version}.tar.gz", f"chaathans-{version}-py3-none-any.whl"}
 
 
-def inventory(directory, version):
+def update_key_hash():
+    return hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest()
+
+
+def verify_build_keys(directory):
+    # Selective matrix reruns can mix artifacts from different configurations.
+    for target in ("windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64"):
+        marker = directory / f"chaathans-native-{target}" / "update-key.sha256"
+        require(marker.is_file() and not marker.is_symlink() and marker.stat().st_size == 64
+                and marker.read_text(encoding="ascii") == update_key_hash(),
+                f"Update key changed for {target}. Rebuild all desktop packages.")
+
+
+def inventory(directory, version, *, sparkle=False):
+    verify_build_keys(directory)
     product = f"Chaathans-{version}"
     groups = {
         "chaathans-python": distribution_names(version),
-        "chaathans-native-windows-x64": {f"{product}-win-x64-Setup.exe", "*.msix"},
+        "chaathans-native-windows-x64": {f"{product}-win-x64-Setup.exe", f"{product}-full.nupkg", "*.msix"},
     }
+    if sparkle:
+        groups["chaathans-native-windows-x64"].add(f"{product}-full.nupkg.sig")
     for arch, deb_arch in (("x64", "amd64"), ("arm64", "arm64")):
         groups[f"chaathans-native-macos-{arch}"] = {
             f"{product}-{arch}.dmg", f"Chaathans-darwin-{arch}-{version}.zip",
         }
+        if sparkle:
+            groups[f"chaathans-native-macos-{arch}"].add(f"Chaathans-darwin-{arch}-{version}.zip.sig")
         groups[f"chaathans-native-linux-{arch}"] = {
             f"{product}-{arch}.AppImage", f"Chaathans-linux-{arch}-{version}.zip",
             f"chaathans_{version}_{deb_arch}.deb",
         }
+        if sparkle:
+            groups[f"chaathans-native-linux-{arch}"].add(f"{product}-{arch}.AppImage.sig")
     result = {}
     for group, expected in groups.items():
         folder = directory / group
@@ -98,6 +120,8 @@ def inventory(directory, version):
             if group == "chaathans-native-windows-x64" and file.name == f"{product} Setup.exe":
                 file = file.rename(folder / f"{product}-win-x64-Setup.exe")
             name = file.name
+            if name == "update-key.sha256" and group.startswith("chaathans-native-"):
+                continue  # CI build metadata stays out of the published release.
             if group == "chaathans-native-windows-x64" and name.endswith(".msix"):
                 require(name in {f"{product}-win-x64-local-unsigned.msix", f"{product}-win-x64-store.msix"},
                         f"Unrecognized MSIX {name}.")
@@ -162,8 +186,8 @@ def draft(tag, sha):
              "- On **Windows**, use the x64 Setup executable for direct installation. "
              "The installer and MSIX are unsigned.\n"
              "- On **Linux**, choose the Debian package or AppImage for your processor.\n\n"
-             "For direct desktop installs, open Settings → Updates to check GitHub. Chaathans can download "
-             "and verify a compatible installer before you open it. "
+             "Open **Settings → Updates** to check GitHub. Choose **Update and restart** when available "
+             "or download the installer for your system. "
              f"[Installation and signing details](https://github.com/{REPOSITORY}/blob/{tag}/docs/RELEASING.md#desktop-signing-and-updates)")
     return api("releases", "-X", "POST", "-f", f"tag_name={tag}", "-f", f"body={notes}",
                "-f", f"name=Chaathans {tag[1:]}", "-F", "draft=true", "-F", "generate_release_notes=true")
@@ -204,14 +228,20 @@ def stage_assets(release, local, directory):
         require(records.keys() == local.keys() | {CHECKSUMS}, "Sealed release has missing assets.")
         return verified_assets(records)
     require(release["draft"], "Published release has no valid SHA256SUMS.")
-    # Recover already uploaded files even if a repeated native build produced different bytes.
-    missing = {name: file for name, file in local.items() if records.get(name, {}).get("state") != "uploaded"}
+    # Keep Python bytes stable for PyPI. Refresh changed desktop artifacts
+    # together so an interrupted upload cannot retain a DMG or Setup with
+    # an older embedded update key or mix a package with another signature.
+    python_files = distribution_names(tag.removeprefix("v"))
+    missing = {name: file for name, file in local.items()
+               if records.get(name, {}).get("state") != "uploaded"
+               or (name not in python_files and digest(records[name]) != file_hash(file))}
     if missing:
         upload(tag, missing.values())
     records = asset_records(release["id"])
     require(records.keys() - {CHECKSUMS} == local.keys(), "Draft is missing build artifacts.")
     digests = {name: digest(records[name]) for name in local}
-    require(all(digests[name] == file_hash(file) for name, file in missing.items()), "Upload digest mismatch.")
+    require(all(digests[name] == file_hash(file) for name, file in local.items()
+                if name in missing or name not in python_files), "Upload digest mismatch.")
     marker = directory / CHECKSUMS
     marker.write_bytes(checksum_bytes(digests))
     upload(tag, [marker])
@@ -244,13 +274,71 @@ def prepare_python(tag, missing, digests, destination):
         require(file_hash(destination / name) == digests[name], f"Downloaded {name} differs from the sealed release.")
 
 
+def verify_mac_bundle(archive, public_key):
+    """The next updater must trust the same key as the archive signing job."""
+    with zipfile.ZipFile(archive) as bundle:
+        prefix = "Chaathans.app/Contents/"
+        plist = prefix + "Info.plist"
+        helper = prefix + "Helpers/ChaathansUpdater"
+        require(bundle.namelist().count(plist) == 1 and bundle.getinfo(plist).file_size <= 1024 * 1024,
+                "Expected one Mac app Info.plist.")
+        info = plistlib.loads(bundle.read(plist))
+        require(info.get("SUPublicEDKey", "") == public_key, "Packaged Sparkle key differs from release configuration.")
+        if public_key:
+            require(bundle.namelist().count(helper) == 1 and bundle.getinfo(helper).file_size > 0
+                    and bundle.getinfo(helper).external_attr >> 16 & 0o111,
+                    "Signed Mac update needs an executable Sparkle helper.")
+
+
+def verify_mac_archives(directory, version, *, sealed=None):
+    key = os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "")
+    for arch in ("arm64", "x64"):
+        name = f"Chaathans-darwin-{arch}-{version}.zip"
+        archive = directory / "incoming" / f"chaathans-native-macos-{arch}" / name
+        if sealed is not None:
+            # A retry can reuse a previously sealed draft with different bytes.
+            names = [name, name + ".sig"] if key else [name]
+            if any(file_hash(archive.with_name(n)) != sealed[n] for n in names):
+                folder = directory / f"verified-mac-{arch}"
+                folder.mkdir()
+                for asset in names:
+                    command("gh", "release", "download", f"v{version}", "--pattern", asset,
+                            "--dir", str(folder), "--repo", REPOSITORY)
+                    require(file_hash(folder / asset) == sealed[asset], "Downloaded Mac update differs from sealed draft.")
+                archive = folder / name
+        verify_mac_bundle(archive, key)
+        if sealed is not None and key:
+            command("node", "desktop/scripts/sign-mac-update.cjs", "verify", str(archive))
+
+
+def verify_native_signatures(directory, version, local, sealed):
+    # A sealed retry may legitimately reuse different installer bytes.
+    # Verify the signed name and digest against the sealed release itself.
+    for name, path in local.items():
+        if not name.endswith((".AppImage.sig", ".nupkg.sig")):
+            continue
+        if file_hash(path) != sealed[name]:
+            folder = directory / "verified-signatures"
+            folder.mkdir(exist_ok=True)
+            command("gh", "release", "download", f"v{version}", "--pattern", name,
+                    "--dir", str(folder), "--repo", REPOSITORY)
+            path = folder / name
+            require(file_hash(path) == sealed[name], "Downloaded signature differs from sealed draft.")
+        require(path.stat().st_size == 88, "Invalid update signature size.")
+        command("node", "desktop/scripts/sign-mac-update.cjs", "verify-asset", str(path),
+                sealed[name.removesuffix(".sig")])
+
+
 def stage(version, sha):
     directory = Path(os.environ["RUNNER_TEMP"])
     tag = f"v{version}"
-    local = inventory(directory / "incoming", version)
+    local = inventory(directory / "incoming", version, sparkle=bool(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY")))
     check_target(tag, sha, create=True)
     release = draft(tag, sha)
     digests = stage_assets(release, local, directory)
+    verify_mac_archives(directory, version, sealed=digests)
+    verify_native_signatures(directory, version, local, digests)
+    output("sparkle_key_hash", update_key_hash())
     missing = missing_distributions(version, digests)
     if missing:
         prepare_python(tag, missing, digests, directory / "pypi-dist")
@@ -301,9 +389,14 @@ def main():
         return
     version, sha = os.environ["RELEASE_VERSION"], os.environ["SOURCE_SHA"]
     require(re.fullmatch(VERSION, version) and re.fullmatch("[0-9a-f]{40}", sha), "Invalid release identity.")
-    if mode == "stage":
+    if mode == "verify-native":
+        directory = Path(os.environ["RUNNER_TEMP"])
+        verify_build_keys(directory / "incoming")
+        verify_mac_archives(directory, version)
+    elif mode == "stage":
         stage(version, sha)
     elif mode == "publish":
+        require(update_key_hash() == os.environ["SPARKLE_KEY_HASH"], "Update key changed after staging.")
         release_id = os.environ["RELEASE_ID"]
         require(re.fullmatch("[1-9][0-9]*", release_id), "Invalid release ID.")
         publish(version, sha, release_id, os.environ["CHECKSUMS_SHA256"])
