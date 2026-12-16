@@ -197,6 +197,8 @@ jobs:
           Copy-Item -LiteralPath $msix[0].FullName -Destination $installers.FullName
       - name: Verify AppImage replacement and relaunch in a disposable workspace
         if: runner.os == 'Linux' && inputs.enable_github_updates
+        env:
+          DEBUG: pw:browser
         run: dbus-run-session -- xvfb-run -a node desktop/scripts/smoke-native-restart.cjs
       - name: Verify Squirrel replacement and relaunch in a disposable workspace
         if: runner.os == 'Windows' && inputs.enable_github_updates

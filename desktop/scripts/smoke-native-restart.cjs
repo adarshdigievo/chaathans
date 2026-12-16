@@ -27,6 +27,19 @@ async function packages(root) {
   assert.equal(JSON.parse(fs.readFileSync(path.join(src, 'app/release.json'))).githubReleases, true);
   async function prepare(dir, v) {
     fs.cpSync(target, dir, {recursive:true, verbatimSymlinks:true});
+    // Ubuntu runners can restrict unprivileged user namespaces. The installed
+    // Debian package supplies the same Chromium sandbox with root ownership,
+    // which cannot be preserved when a user extracts the AppImage.
+    if (!windows && require('node:child_process').spawnSync('unshare', ['--user', 'true']).status !== 0) {
+      const helper = '/usr/lib/chaathans/chrome-sandbox';
+      const bundled = path.join(dir, 'chrome-sandbox');
+      const info = fs.statSync(helper);
+      assert.equal(info.uid, 0);
+      assert.equal(info.mode & 0o4777, 0o4755);
+      assert.ok(fs.readFileSync(helper).equals(fs.readFileSync(bundled)));
+      fs.unlinkSync(bundled);
+      process.env.CHROME_DEVEL_SANDBOX = helper;
+    }
     fs.writeFileSync(manifest, JSON.stringify({...pkg, version:v}));
     await asar.createPackage(src, path.join(dir, 'resources/app.asar'));
   }
@@ -73,9 +86,19 @@ async function smoke(root) {
   }));
   const reopened = path.join(root, 'reopened.json');
   const profile = path.join(root, 'data/desktop');
-  const client = await _electron.launch({ executablePath, args:['--mute-audio'], chromiumSandbox:true,
-    env:{...process.env, ...(!windows && { APPIMAGE_EXTRACT_AND_RUN:'1' })}, timeout:90000 });
+  let launcher = executablePath;
+  if (!windows) {
+    // Playwright prepends its debugging flags. The runtime reads only the
+    // first long option. Exercise the documented CLI-only, no-FUSE launch.
+    launcher = path.join(root, 'launch.sh');
+    fs.writeFileSync(launcher, '#!/bin/sh\nunset APPIMAGE_EXTRACT_AND_RUN\n' +
+      'exec "$(dirname "$0")/' + path.basename(executablePath) + '" --appimage-extract-and-run "$@"\n', {mode:0o755});
+  }
+  const client = await _electron.launch({ executablePath:launcher, args:['--mute-audio'],
+    chromiumSandbox:true, timeout:90000 });
   try {
+    // Playwright releases its original process handle when the old app quits.
+    const originalPid = await client.evaluate(() => process.pid);
     const page = await client.firstWindow({timeout:60000});
     await page.getByRole('button', {name:'Settings', exact:true}).click({timeout:45000});
     assert.equal(await page.evaluate(async () => (await fetch('/api/chats', {
@@ -90,7 +113,7 @@ async function smoke(root) {
       return false;
     }, {timeout:210000}).toBe(true);
     const result = JSON.parse(fs.readFileSync(reopened));
-    assert.notEqual(result.pid, client.process().pid);
+    assert.notEqual(result.pid, originalPid);
     assert.deepEqual(result, {version:next, health:200, pid:result.pid, execPath:reopenedPath, profile});
     await expect.poll(() => {
       try { process.kill(result.pid, 0); return false; } catch { return true; }

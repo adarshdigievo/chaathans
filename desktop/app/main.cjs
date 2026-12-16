@@ -346,8 +346,16 @@ async function setup() {
     backup: () => post('/api/desktop/update-backup', {}),
     restart: async nextImage => {
       quitting = true; stopPolling(); await host.stop(); exited = true;
-      if (nextImage) { app.relaunch({ execPath: nextImage }); app.quit(); }
-      else autoUpdater.quitAndInstall();
+      if (nextImage) {
+        // The type-2 runtime consumes --appimage-extract-and-run. Restore it
+        // first, before Electron's flags, when relaunching without FUSE.
+        const args = process.argv.slice(1);
+        if (path.basename(process.env.APPDIR || '').startsWith('appimage_extracted_')) {
+          args.unshift('--appimage-extract-and-run');
+        }
+        app.relaunch({ execPath: nextImage, args });
+        app.quit();
+      } else autoUpdater.quitAndInstall();
     },
   });
   async function projectFolder(id) {
