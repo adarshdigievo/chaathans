@@ -317,6 +317,8 @@ async function setup() {
       if (win && !win.isDestroyed()) win.webContents.send('updates:available', version);
     },
     directory: path.join(app.getPath('userData'), 'updates'), channel, squirrel, sparkle,
+    // The offscreen update fixture embeds its disposable profile in both apps.
+    customMacWorkspace: !offscreenTest && Boolean(process.env.CHAATHANS_DATA_DIR),
     macSigned: process.platform === 'darwin' && channel.macSigned === true && app.isInApplicationsFolder(),
     executablePath: process.execPath, openReleasePage: url => shell.openExternal(url),
     openDiskImage: async file => {
@@ -347,14 +349,25 @@ async function setup() {
     restart: async nextImage => {
       quitting = true; stopPolling(); await host.stop(); exited = true;
       if (nextImage) {
-        // The type-2 runtime consumes --appimage-extract-and-run. Restore it
-        // first, before Electron's flags, when relaunching without FUSE.
-        const args = process.argv.slice(1);
+        // The current AppDir vanishes on exit. Start the verified replacement
+        // directly, outside the old mount, after releasing the workspace lock.
+        const args = backgroundLaunch ? ['--background'] : [];
         if (path.basename(process.env.APPDIR || '').startsWith('appimage_extracted_')) {
           args.unshift('--appimage-extract-and-run');
         }
-        app.relaunch({ execPath: nextImage, args });
-        app.quit();
+        const env = { ...process.env };
+        delete env.APPIMAGE;
+        delete env.APPDIR;
+        delete env.ARGV0;
+        app.releaseSingleInstanceLock();
+        const child = require('node:child_process').spawn(nextImage, args, {
+          cwd: path.dirname(nextImage), detached: true, stdio: 'ignore', env,
+        });
+        child.once('error', () => {
+          if (!offscreenTest) dialog.showErrorBox('Open Chaathans manually', 'The updated AppImage could not be launched.');
+          app.quit();
+        });
+        child.once('spawn', () => { child.unref(); app.quit(); });
       } else autoUpdater.quitAndInstall();
     },
   });

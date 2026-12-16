@@ -135,8 +135,10 @@ async function smoke(root) {
 
 assert.ok(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted');
 assert.ok(windows || process.platform === 'linux');
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-restart-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-restart-')));
 smoke(root).catch(error => {
   console.error(error);
+  const launches = path.join(root, 'launches.txt');
+  if (fs.existsSync(launches)) console.error('Launched versions:', fs.readFileSync(launches, 'utf8'));
   process.exitCode = 1;
 }).finally(() => fs.rmSync(root, {recursive:true, force:true, maxRetries:8, retryDelay:250}));

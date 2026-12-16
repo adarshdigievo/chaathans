@@ -307,6 +307,19 @@ test('bad signature downloads never reach the Mac ZIP, workspace drain or native
   }
 });
 
+test('a shell-selected Mac workspace keeps the manual DMG instead of relaunching with a different profile', async t => {
+  const f = await upgradeFixture(t, {macSigned:true, openDiskImage:async () => {}}, 'Chaathans-darwin-arm64-1.10.0.zip');
+  const initial = await updates(f.deps).check();
+  assert.ok(initial.githubUpdateId);
+  const custom = updates({...f.deps, customMacWorkspace:true});
+  assert.equal(custom.state().githubUpdateId, null);
+  const offer = await custom.check();
+  assert.ok(offer.githubDmgId);
+  assert.equal(offer.githubUpdateId, null);
+  await custom.updateAndRestart(initial.githubUpdateId);
+  assert.deepEqual(f.calls, []);
+});
+
 test('a Mac disk image opens only on explicit request after a fresh check and a verified download', async t => {
   const f = await upgradeFixture(t, { platform: 'darwin' }, filenames[0]);
   const opened = [];
@@ -451,6 +464,7 @@ test('relaunch drops abandoned update files without restoring permission to inst
   const cache = path.join(f.deps.directory, 'github');
   assert.deepEqual(await fs.readdir(cache), [f.asset.name]);
   await fs.writeFile(path.join(cache, 'Chaathans-1.9.0-full.nupkg.0123456789abcdef.partial'), 'interrupted');
+  await fs.writeFile(path.join(cache, 'Chaathans.dmg.0123456789abcdef.partial'), 'interrupted DMG');
   await fs.writeFile(path.join(cache, 'Chaathans.dmg'), 'manual download');
   await fs.writeFile(path.join(cache, 'notes.zip'), 'unrelated');
   await fs.mkdir(path.join(cache, 'Chaathans-1.8.0-full.nupkg'));

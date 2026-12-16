@@ -15,13 +15,14 @@ function pruneGitHubStaging(cache) {
     entries = fs.readdirSync(cache, {withFileTypes:true});
   } catch { return; }
   for (const entry of entries) {
-    if (!entry.isFile() || !staged.test(entry.name)) continue;
+    if (!entry.isFile()) continue;
+    if (!staged.test(entry.name) && !/^Chaathans\.dmg\.[a-f0-9]{16}\.partial$/.test(entry.name)) continue;
     try { fs.unlinkSync(path.join(cache, entry.name)); } catch { /* Retry locked files on the next launch. */ }
   }
 }
 
 function updates({ version, platform, arch, directory, channel, appImage, msix, executablePath, squirrel, macSigned, sparkle,
-  autoUpdater, drain, backup, restart, saveInstaller, openDiskImage, openReleasePage, onAvailable, fetcher = fetch }) {
+  customMacWorkspace, autoUpdater, drain, backup, restart, saveInstaller, openDiskImage, openReleasePage, onAvailable, fetcher = fetch }) {
   const configFile = path.join(directory, 'settings.json');
   const cache = path.join(directory, 'github');
   let saved = {};
@@ -29,6 +30,12 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   const managed = msix || (platform === 'linux' && !appImage && Boolean(channel.manifest));
   const signed = Boolean(channel.manifest && channel.publicKey) && !managed;
   const github = channel.githubReleases === true && !channel.manifest && !managed;
+  // Launch Services does not preserve a shell's CHAATHANS_DATA_DIR. Keep
+  // these workspaces on the verified DMG path, even for a restored offer.
+  if (platform === 'darwin' && customMacWorkspace) {
+    macSigned = false;
+    sparkle = null;
+  }
   const target = { platform, arch, appImage, executablePath, squirrel, macSigned, sparkle };
   const enabled = signed || github;
   const baseMessage = msix ? 'Get updates from the Microsoft Store or the source of your MSIX package.'

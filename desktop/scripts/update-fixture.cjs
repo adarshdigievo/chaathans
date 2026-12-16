@@ -4,6 +4,7 @@ function fixture(root, next = '0.0.2') {
   const fs = require('node:fs');
   const path = require('node:path');
   const { app } = require('electron');
+  fs.appendFileSync(path.join(root, 'launches.txt'), app.getVersion() + '\n');
   process.env.CHAATHANS_DATA_DIR = path.join(root, 'data');
   process.env.CHAATHANS_TEST_OFFSCREEN = '1';
   process.env.CHAATHANS_AGENT_UPDATE_CHECKS = '0';
