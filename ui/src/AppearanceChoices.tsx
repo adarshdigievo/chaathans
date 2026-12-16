@@ -40,9 +40,10 @@ function TypographySettings({value, save, busy}: {value: Typography; save: Save;
       </select>
     </div>)}
     <div className="type-sample" role="group" aria-label="Font preview">
-      <strong style={{fontFamily:ui,fontSize:draft.ui_size}}>Project activity</strong>
-      <span style={{fontFamily:fontStack(draft.chat_font,ui),fontSize:draft.chat_size}}>All checks passed.</span>
-      <code style={{fontFamily:fontStack(draft.code_font,'"Geist Mono", monospace'),fontSize:draft.code_size}}>git status --short</code>
+      <small className="meta">Font preview</small>
+      <strong style={{fontFamily:ui,fontSize:draft.ui_size}}>Interface · Project activity</strong>
+      <span style={{fontFamily:fontStack(draft.chat_font,ui),fontSize:draft.chat_size}}>Chat · All checks passed.</span>
+      <code style={{fontFamily:fontStack(draft.code_font,'"Geist Mono", monospace'),fontSize:draft.code_size}}>Code · git status --short</code>
     </div>
     <div className="type-actions"><button type="button" className="primary" disabled={!changed} onClick={() => void save({typography:draft})}>Apply fonts</button>
       <button type="button" disabled={!canReset} onClick={reset}>Reset fonts</button></div>

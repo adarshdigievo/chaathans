@@ -14,7 +14,13 @@ On Linux, saving a SerpApi key across restarts requires an unlocked Secret Servi
 
 Start with a chat or open a folder. Sign in to the coding client you want to use on that host. The app includes Python, Node, its web client and the locked provider adapters. Closing the last window leaves watches running. Reopen the workspace from the Dock on macOS or the tray on Windows or Linux. Quit Chaathans to stop its local service.
 
-The default host data directory is `~/Library/Application Support/Chaathans` on macOS, `%LOCALAPPDATA%\Chaathans` on Windows and `$XDG_DATA_HOME/chaathans` on Linux. Linux defaults to `~/.local/share/chaathans`. For a disposable workspace, set `CHAATHANS_DATA_DIR` when launching the app or CLI. Each data directory has one active host.
+On Windows the native minimize, maximize and close controls share the workspace header. Use the menu button in the sidebar or press F10 to open the application menu.
+
+The default host data directory is `~/Library/Application Support/Chaathans` on macOS, `%LOCALAPPDATA%\ChaathansData` on Windows and `$XDG_DATA_HOME/chaathans` on Linux. Linux defaults to `~/.local/share/chaathans`. For a disposable workspace, set `CHAATHANS_DATA_DIR` when launching the app or CLI. Each data directory has one active host.
+
+Windows Setup can replace the entire `%LOCALAPPDATA%\Chaathans` installation directory. On the first ordinary launch, the desktop app or `chaathans serve` copies an existing default workspace to `%LOCALAPPDATA%\ChaathansData` and verifies the database. The original stays in place. Close other hosts first and allow enough disk space for a second copy. An existing destination database takes priority. If the destination contains other files without a database, back them up and clear the conflict before retrying.
+
+Back up the legacy folder outside the installation directory **before** reinstalling or uninstalling an older release that has never run this migration. Explicit `--data-dir` and `CHAATHANS_DATA_DIR` selections skip migration.
 
 ## Build and test
 

@@ -1,6 +1,33 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { previewTarget, previewRequest, previewBounds, previewLoadFailure } = require('../app/preview.cjs');
+const { createPreview, previewTarget, previewRequest, previewBounds, previewLoadFailure } = require('../app/preview.cjs');
+
+test('rendering preview recovery does not retry navigation until requested', async () => {
+  let attempts = 0;
+  const noop = () => {};
+  const session = { fromPartition: () => ({
+    setPermissionRequestHandler: noop, setPermissionCheckHandler: noop, setDevicePermissionHandler: noop,
+    setDisplayMediaRequestHandler: noop, on: noop, webRequest: { onBeforeRequest: noop, onHeadersReceived: noop },
+  }) };
+  class WebContentsView {
+    webContents = {
+      setWindowOpenHandler: noop, setWebRTCIPHandlingPolicy: noop, on: noop,
+      async loadURL() { if (++attempts === 1) throw Object.assign(Error(), {errno:-102}); },
+    };
+    setVisible() {}
+    setBounds() {}
+  }
+  const host = { once: noop, getContentSize: () => [800, 600], webContents: {on: noop, getZoomFactor: () => 1},
+    contentView: {addChildView: noop} };
+  const preview = createPreview(host, 'http://localhost:8000', { session, WebContentsView });
+  const request = { url: 'http://localhost:3000', revision: 1, bounds: {x:0, y:0, width:640, height:480} };
+  assert.equal((await preview.set(request)).unreachable, true);
+  request.bounds.height -= 80;
+  assert.equal((await preview.set(request)).unreachable, true);
+  assert.equal(attempts, 1);
+  assert.equal((await preview.set({...request, revision:2})).ok, true);
+  assert.equal(attempts, 2);
+});
 
 test('native preview accepts loopback development servers and excludes all spellings of the host port', () => {
   const host = 'http://127.0.0.1:4321';

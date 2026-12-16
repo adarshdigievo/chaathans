@@ -54,11 +54,14 @@ MAC_POLICY = """(version 1)(deny default)
 
 def init_worktree(directory, *, isolated_commands=False):
     """Index the filtered baseline in an independent Git repository with no remotes or commits."""
-    git = shutil.which("git", path=os.defpath)
+    git = shutil.which("git.exe") if os.name == "nt" else shutil.which("git", path=os.defpath)
     if not git:
         return False
     env = {"PATH": os.defpath, "HOME": str(directory), "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    if os.name == "nt":
+        windows = os.environ.get("SystemRoot", r"C:\Windows")
+        env.update(SystemRoot=windows, PATH=os.pathsep.join([str(Path(git).parent), str(Path(windows) / "System32")]))
     # The sandbox can see only this source tree. Older file-only agents instead
     # get a separate gitdir to keep Git objects out of their recursive searches.
     metadata = directory / ".git" if isolated_commands else Path(tempfile.mkdtemp(prefix="experiment-git-", dir=directory.parent))

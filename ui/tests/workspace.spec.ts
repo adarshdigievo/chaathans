@@ -17,7 +17,7 @@ const python = resolve(
     ? ".venv/Scripts/python.exe"
     : ".venv/bin/python",
 );
-const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
+const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
   fixtureAgent: [false, { option: true }],
   sidebarFixture: [false, { option: true }],
   actionFixture: [false, { option: true }],
@@ -38,7 +38,7 @@ const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent
     const entry = fixtureAgent || timelineFixture ? ["-c", [
       "from functools import partial",
       "import sys; sys.path.insert(0, 'tests')",
-      "from test_core_api import Runtime",
+      fixtureAgent === "offline-schedule" ? "from test_provider_signin import ScheduledCopilot as Runtime" : "from test_core_api import Runtime",
       "from chaathans import api, cli",
       ...(timelineFixture ? ["sys.path.insert(0, 'ui/tests/fixtures')", "from timeline_runtime import TimelineRuntime",
         "from pathlib import Path", "runtime = TimelineRuntime(Path(sys.argv[-1]).parent / 'finish-turn')"] : ["runtime = Runtime()"]),
@@ -190,6 +190,93 @@ test.describe("GitHub review decisions", () => {
 
 test.describe("streamed chat chronology", () => {
   test.use({timelineFixture:true});
+  test("Dynamic chat UI isolates a finished visual and keeps its answer when switched off", async ({page,workspace}) => {
+    await page.goto(workspace.url+"#/settings");
+    const sections = page.getByRole("navigation",{name:"Settings sections"});
+    await sections.getByRole("button",{name:"Experimental"}).click();
+    const toggle = page.getByRole("switch",{name:"Dynamic chat UI"});
+    await expect(toggle).not.toBeChecked();
+    await toggle.check();
+    await expect(toggle).toBeEnabled();
+    const origin = new URL(page.url()).origin;
+    const chat = await (await page.request.post(origin+"/api/chats", {data:{provider:"codex"}})).json();
+    const chatUrl = origin+"/#/chat?id="+chat.id;
+    await page.goto(chatUrl);
+    const answer = page.getByText("Doubling multiplies the value by two.", {exact:true});
+    const visual = page.locator(".chat-visual");
+    const frame = visual.frameLocator("iframe");
+    const double = frame.getByRole("button");
+    await page.getByRole("textbox",{name:"Message",exact:true}).fill("Illustrate doubling");
+    await page.getByRole("button",{name:"Send message",exact:true}).click();
+    try {
+      await expect(answer).toBeVisible();
+      await expect(visual).toHaveCount(0);
+    } finally { await writeFile(join(workspace.dir,"finish-turn"),"done"); }
+    await expect(double).toHaveText("2");
+    await double.click();
+    await expect(double).toHaveText("4");
+    const requests: string[] = [];
+    page.on("request",r=>{if (r.url().endsWith("/api/visual-probe")) requests.push(r.url());});
+    expect(await double.evaluate(async () => {
+      let parentBlocked = false;
+      try { void window.parent.document; } catch { parentBlocked = true; }
+      const blocked = await fetch("/api/visual-probe").then(()=>false,()=>true);
+      return {parentBlocked, blocked, origin:window.origin};
+    })).toEqual({parentBlocked:true,blocked:true,origin:"null"});
+    expect(requests).toEqual([]);
+    for (const colorScheme of ["dark","light"] as const) {
+      await page.emulateMedia({colorScheme});
+      await expect(frame.locator("html")).toHaveCSS("color-scheme",colorScheme);
+      if (colorScheme === "dark") await double.evaluate(() => { location.hash = "step2"; });
+      await expect.poll(() => double.evaluate(() => location.hash)).toBe("#step2");
+      await expect(frame.locator("html")).toHaveCSS("color-scheme",colorScheme);
+      await expect(double).toHaveText("4");
+    }
+    const reset = visual.getByRole("button",{name:"Reset visual"});
+    await page.evaluate(() => document.documentElement.style.setProperty("--accent", "#126a35"));
+    await expect(frame.locator("html")).toHaveCSS("accent-color", "rgb(18, 106, 53)");
+    await reset.click();
+    await expect(frame.locator("html")).toHaveCSS("accent-color", "rgb(18, 106, 53)");
+    // Detect the request itself. A load-event check cannot undo a network disclosure.
+    const outbound: string[] = [];
+    await page.route("https://example.invalid/**", async route => {
+      outbound.push(route.request().url());
+      await route.fulfill({contentType:"text/html",body:"Unexpected navigation"});
+    });
+    await double.evaluate(() => { location.href = "https://example.invalid/visual-probe"; });
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    expect(outbound).toEqual([]);
+    await reset.click();
+    await expect(double).toHaveText("2");
+    await double.evaluate(() => { location.href = "about:blank"; });
+    await expect(visual.locator("iframe")).toHaveCount(0);
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    await expect(answer).toBeVisible();
+    await page.route(/\/api\/messages\/[^/]+\/visual/, route=>route.fulfill({status:404,body:"Missing"}), {times:1});
+    await reset.click();
+    await expect(visual.getByRole("status")).toContainText("couldn’t load",{timeout:7000});
+    await expect(answer).toBeVisible();
+    await reset.click();
+    await expect(double).toHaveText("2");
+    const heading = visual.getByRole("button",{name:"Powers of two"});
+    await heading.click();
+    await expect(visual.locator("iframe")).toHaveCount(0);
+    await heading.click();
+    await expect(double).toBeVisible();
+    await page.setViewportSize({width:390,height:780});
+    await page.reload();
+    await expect(double).toHaveText("2");
+    await double.click();
+    await expect(double).toHaveText("4");
+    expect(await visual.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await page.goto(origin+"/#/settings");
+    await sections.getByRole("combobox",{name:"Settings section"}).selectOption("Experimental");
+    await toggle.uncheck();
+    await expect(toggle).toBeEnabled();
+    await page.goto(chatUrl);
+    await expect(answer).toBeVisible();
+    await expect(visual).toHaveCount(0);
+  });
   test("keeps a saved memory between the tool calls that preceded and followed it", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const chat = await (await page.request.post(new URL("/api/chats",page.url()).href,
@@ -1385,6 +1472,77 @@ test("one-off chats align with their heading and the welcome mark centers in bot
   await expect(page.getByRole("heading",{name:"No suggestions here"})).toBeVisible();
 });
 
+test("Appshot opens macOS settings only on request and lets the user retry capture", async ({page,workspace},info) => {
+  await page.addInitScript(() => {
+    let allowed = false;
+    (window as any).chaathansDesktop = {
+      platform:"darwin",
+      listWindows:async () => [],
+      captureWindow:async () => {
+        if (!allowed) throw Error("Error invoking remote method 'appshot:pick': Error: Screen Recording access is unavailable. Check Chaathans in System Settings, or choose a screenshot file.");
+        return {src:document.createElement("canvas").toDataURL(),title:"Fixture window",source:"Test capture"};
+      },
+      getAppshotSettings:async () => ({screenPermission:allowed ? "granted" : "denied"}),
+      openScreenRecordingSettings:async () => {
+        document.documentElement.dataset.settingsOpened="yes";
+        allowed=true;
+      },
+    };
+  });
+  await page.goto(workspace.url);
+  await page.getByLabel("Attach",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture a window…"}).click();
+  const dialog=page.getByRole("dialog",{name:"Appshot",exact:true});
+  const settings=dialog.getByRole("button",{name:"Open System Settings"});
+  await expect(dialog.getByRole("alert")).toContainText("Screen Recording");
+  await expect(dialog).not.toContainText("Error invoking remote method");
+  await expect(settings).toBeEnabled();
+  await expect(page.locator("html")).not.toHaveAttribute("data-settings-opened");
+  await dialog.screenshot({path:info.outputPath("screen-permission.png")});
+  await settings.click();
+  await expect(page.locator("html")).toHaveAttribute("data-settings-opened","yes");
+  await dialog.getByRole("button",{name:"Choose a window…"}).click();
+  await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
+  await expect(settings).toBeHidden();
+});
+
+test("Appshot distinguishes Mac picker cancellation from a restricted named capture and keeps file import available", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    let restricted=false;
+    (window as any).chaathansDesktop = {
+      platform:"darwin",
+      listWindows:async () => [{id:"sample",name:"Sample window"}],
+      captureWindow:async (_text:boolean,id?:string) => {
+        restricted=id==="sample";
+        throw Error("Error invoking remote method 'appshot:pick': Error: "+(restricted ? "Screen Recording access is unavailable." : "Window selection cancelled"));
+      },
+      getAppshotSettings:async () => ({screenPermission:restricted ? "restricted" : "granted"}),
+      openScreenRecordingSettings:async () => { throw Error("Error invoking remote method 'appshot:screen-settings': Error: Launch failed"); },
+    };
+  });
+  await page.goto(workspace.url);
+  await page.getByLabel("Attach",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture a window…"}).click();
+  const dialog=page.getByRole("dialog",{name:"Appshot",exact:true});
+  const settings=dialog.getByRole("button",{name:"Open System Settings"});
+  await expect(dialog.getByRole("alert")).toHaveText("Window selection cancelled");
+  await expect(settings).toBeHidden();
+  await dialog.getByRole("button",{name:"Select window by name…"}).click();
+  await dialog.getByRole("combobox",{name:"Window",exact:true}).selectOption("sample");
+  await dialog.getByRole("button",{name:"Capture selected window"}).click();
+  await expect(dialog.getByRole("alert")).toContainText(/restrict/i);
+  await expect(dialog.getByRole("button",{name:"Capture selected window"})).toBeHidden();
+  await settings.click();
+  await expect(dialog).toContainText("Privacy & Security");
+  await expect(dialog).not.toContainText("Error invoking remote method");
+  const chooser=page.waitForEvent("filechooser");
+  await dialog.getByRole("button",{name:"Choose screenshot file…"}).click();
+  const png=await page.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await chooser).setFiles({name:"sample.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+  await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
+  await expect(settings).toBeHidden();
+});
+
 test("Appshot attaches a reviewed image to an unsent draft without creating a chat", async ({page, workspace}) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "mediaDevices", {configurable:true,value:{getDisplayMedia: () => {
@@ -1400,6 +1558,7 @@ test("Appshot attaches a reviewed image to an unsent draft without creating a ch
   const capture = page.getByRole("dialog", {name:"Appshot",exact:true});
   await expect(page.locator("html")).toHaveAttribute("data-window-picker","called");
   await expect(capture.getByRole("alert")).toContainText("Window selection cancelled");
+  await expect(capture.getByRole("button",{name:"Open System Settings"})).toBeHidden();
   const bytes = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width=300;canvas.height=1200;
@@ -1701,6 +1860,7 @@ test("a project request installs global Kanban; watch evidence and approval poin
   await expect(page.locator(".board")).toContainText("First project");
   await expect(page.locator(".board")).toContainText("Second project");
   await page.getByRole("button", { name: "Watches", exact: true }).click();
+  await page.getByRole("button", {name:"All watches",exact:true}).click();
   await page.getByRole("button", { name: "New watch" }).click();
   const d = page.getByRole("dialog");
   await d.getByLabel("Watch source").selectOption("file");
@@ -2305,6 +2465,7 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
     expect(response.ok()).toBeTruthy();
     return response.json();
   }
+  await post("chats", {title:"İstanbul [roadmap]"});
   const chatIds: string[] = [];
   for (const name of ["Juniper SDK", "Field Notes"]) {
     const path = join(workspace.dir, name);
@@ -2318,6 +2479,8 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
   const dialog = page.getByRole("dialog", {name:"Search workspace"});
   await expect(page.getByRole("button", {name:/^Search/})).toBeVisible();
   await page.keyboard.press("Control+k");
+  await input.fill("[roadmap]");
+  await expect(dialog.getByRole("option", {selected:true}).locator("mark")).toHaveText("[roadmap]");
   await input.fill("Juniper");
   await expect(dialog.getByRole("option", {selected:true})).toHaveText("Juniper SDK");
   await input.press("ArrowDown");
@@ -2508,7 +2671,7 @@ test("agent onboarding requires confirmed missing foreground options and preserv
   });
   await page.goto(workspace.url);
   const input = page.getByLabel("Message",{exact:true});
-  const setup = page.getByRole("button",{name:"Agent settings",exact:true});
+  const setup = page.getByRole("button",{name:"Connect agent",exact:true});
   const disconnected = {id:"codex",name:"Codex",available:false,status:"signed_out"};
   for (const rows of [[], [disconnected, {id:"claude",status:"unknown",available:false}],
     [disconnected, {id:"claude",name:"Claude",status:"configured",available:true,subscription_available:false,credential_source:"environment"}]]) {
@@ -2558,7 +2721,7 @@ test("GitHub watch setup scopes assigned issues and explicitly approved revision
   await page.route("**/api/watches",async route=>{
     if(route.request().method()!=="POST") return route.continue();
     received.push(route.request().postDataJSON());
-    await route.fulfill({status:201,json:{id:"fixture-only"}});
+    await route.fulfill({status:201,json:{id:"fixture-only",project_id:project}});
   });
   await page.reload();
   await page.getByRole("button",{name:"New chat in Fixture project"}).click();
@@ -2760,6 +2923,41 @@ test("review a single diff hunk in the current draft or start a project draft fr
   expect(state.runs).toHaveLength(0);
 });
 
+function makeWatchDue(dir: string, id: string) {
+  // Advance only this saved watch. The host's normal scheduler, run and notification paths stay live.
+  execFileSync(python, ["-c", [
+    "import sqlite3, sys",
+    "with sqlite3.connect(sys.argv[1]) as db:",
+    "    db.execute(\"UPDATE objects SET data=json_set(data,'$.next_check_at',?) WHERE kind='watch' AND id=?\", ('2000-01-03T03:30:00.000+00:00',sys.argv[2]))",
+  ].join("\n"), join(dir, "state", "workspace.sqlite3"), id]);
+}
+
+test.describe("offline Copilot schedule", () => {
+  test.use({fixtureAgent: "offline-schedule"});
+  test("a network retry survives reload and leaves the owner free to send a message", async ({page, workspace}, info) => {
+    await page.goto(workspace.url);
+    const origin = new URL(page.url()).origin;
+    const chat = await (await page.request.post(origin + "/api/chats", {data: {
+      title: "Daily research", provider: "copilot",
+    }})).json();
+    const watch = await (await page.request.post(origin + "/api/watches", {data: {
+      kind: "schedule", chat_id: chat.id, prompt: "Check project changes", cron: "0 9 * * *", timezone: "Asia/Kolkata",
+    }})).json();
+    makeWatchDue(workspace.dir, watch.id);
+    await page.goto(origin + "/#/chat?id=" + chat.id);
+    const pending = page.getByRole("button", {name: /Network retry at/});
+    await expect(pending).toBeVisible({timeout: 15000});
+    await page.reload();
+    await expect(pending).toBeVisible();
+    await expect(page.getByText(/Sign in to the coding client/)).toHaveCount(0);
+    await page.getByRole("textbox", {name: "Message", exact: true}).fill("What changed?");
+    await page.getByRole("button", {name: "Send message", exact: true}).click();
+    await expect(page.getByText("hello world", {exact: true}).first()).toBeVisible();
+    await expect(pending).toBeVisible();
+    await page.screenshot({path: info.outputPath("schedule-network-retry.png")});
+  });
+});
+
 test.describe("one-off chat schedules", () => {
   test.use({fixtureAgent: true});
 
@@ -2796,12 +2994,7 @@ test.describe("one-off chat schedules", () => {
     expect(created.watches).toHaveLength(1);
     expect(created.watches[0]).toMatchObject({chat_id: owner.id, project_id: null});
 
-    // Advance only this saved watch. The host's normal scheduler, run and notification paths stay live.
-    execFileSync(python, ["-c", [
-      "import sqlite3, sys",
-      "with sqlite3.connect(sys.argv[1]) as db:",
-      "    db.execute(\"UPDATE objects SET data=json_set(data,'$.next_check_at',?) WHERE kind='watch' AND id=?\", ('2000-01-03T03:30:00.000+00:00',sys.argv[2]))",
-    ].join("\n"), join(workspace.dir, "state", "workspace.sqlite3"), created.watches[0].id]);
+    makeWatchDue(workspace.dir, created.watches[0].id);
     const bell = page.getByRole("button", {name: "Recent responses", exact: true});
     await expect(bell).toHaveAccessibleDescription(/1 unread/, {timeout: 15000});
     await bell.click();
@@ -2812,7 +3005,7 @@ test.describe("one-off chat schedules", () => {
     await expect(purpose).toContainText("Compare the changes in public pricing from this conversation.");
     const about = purpose.getByRole("button", {name:"About this task"});
     await about.press("Enter");
-    await expect(purpose.getByRole("link", {name:"Open watch"})).toHaveAttribute("href", new RegExp("chat=" + owner.id));
+    await expect(purpose.getByRole("link", {name:"Manage schedule"})).toHaveAttribute("href", new RegExp("chat=" + owner.id));
     await about.press("Escape");
     await expect(about).toHaveAttribute("aria-expanded","false");
     await expect(page.getByText("hello world", {exact: true}).first()).toBeVisible();
@@ -2865,7 +3058,7 @@ test("workspace Watches opens recurring jobs and keeps other watches available b
   await page.reload();
   const watches = page.getByRole("button",{name:"Watches",exact:true});
   await watches.click();
-  const jobs = page.getByRole("button",{name:"Recurring jobs",exact:true});
+  const jobs = page.getByRole("button",{name:"Schedules",exact:true});
   const all = page.getByRole("button",{name:"All watches",exact:true});
   await expect(jobs).toHaveAttribute("aria-pressed","true");
   const row = page.getByRole("region",{name:"Integration ideas"}).getByRole("listitem");
@@ -2919,7 +3112,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
   for (const item of cases) {
     const row = page.getByRole("region",{name:item.title,exact:true});
     await expect(row.getByText(item.reason,{exact:true})).toBeVisible();
-    await expect(row.getByText(item.status === "failed" ? "Failed" : "Blocked",{exact:true})).toBeVisible();
+    await expect(row.getByText(item.status === "failed" ? "Last run · Failed" : "Last run · Blocked",{exact:true})).toBeVisible();
   }
   const bell = page.getByRole("button",{name:"Recent responses",exact:true});
   await bell.click();
@@ -2934,7 +3127,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
   await expect(page).toHaveURL(new RegExp("id="+chats.get("blocked")+"&run=research-blocked"));
   await expect(bell).toHaveAccessibleDescription("1 unread result");
   await page.getByRole("button",{name:"Watches",exact:true}).click();
-  await page.getByRole("region",{name:"Launch research",exact:true}).getByRole("button",{name:"Open chat",exact:true}).click();
+  await page.getByRole("region",{name:"Launch research",exact:true}).getByRole("button",{name:"Open result",exact:true}).click();
   await expect(page).toHaveURL(new RegExp("id="+chats.get("failed")+"&run=research-failed"));
 });
 
@@ -2965,7 +3158,7 @@ test("Watches validates the first sample and links an explicitly run paused sche
   await page.getByRole("button",{name:"New watch"}).click();
   await form.getByLabel("Watch source").selectOption("schedule");
   await form.getByLabel("Agent instruction").fill("Inspect fixture releases");
-  await form.getByRole("button",{name:"Start watching"}).click();
+  await form.getByRole("button",{name:"Create schedule"}).click();
   await page.getByRole("button",{name:"Run now",exact:true}).click();
   await expect(page).toHaveURL(/#\/chat\?id=/);
   const state=await (await page.request.get(host+"/api/state")).json();
@@ -2982,16 +3175,17 @@ test("schedule owners can correct an instruction, pause, resume and remove it wi
   expect(project.ok()).toBeTruthy();
   await page.reload();
   await page.getByRole("button",{name:"Watches",exact:true}).click();
-  await page.getByRole("button",{name:"New watch"}).click();
+  await page.getByRole("button",{name:"New schedule"}).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Watch source").selectOption("schedule");
+  await expect(dialog.getByLabel("Watch source")).toHaveValue("schedule");
   await dialog.getByLabel("Agent instruction").fill("Check the draft.");
   const webSearch = dialog.getByRole("checkbox", {name:"Search the public web"});
   await expect(webSearch).not.toBeChecked();
   await webSearch.check();
   await dialog.getByLabel("Cron schedule").fill("0 8 * * 1");
   await dialog.getByLabel("Timezone").fill("UTC");
-  await dialog.getByRole("button",{name:"Start watching"}).click();
+  await expect(dialog.locator(".schedule-preview")).toContainText("Mondays at 08:00");
+  await dialog.getByRole("button",{name:"Create schedule"}).click();
   const projectWatches = page.getByRole("region",{name:"Juniper SDK",exact:true});
   const row = projectWatches.getByRole("listitem").filter({hasText:"Check the draft."});
   await row.getByRole("button",{name:"Edit schedule"}).click();
@@ -3006,11 +3200,12 @@ test("schedule owners can correct an instruction, pause, resume and remove it wi
   await dialog.getByLabel("Cron schedule").fill("30 10 * * 2");
   await dialog.getByRole("button",{name:"Save changes"}).click();
   const revised = projectWatches.getByRole("listitem").filter({hasText:"Review final notes."});
-  await expect(revised).toContainText("30 10 * * 2 · Asia/Kolkata");
+  await expect(revised).toContainText("Tuesdays at 10:30 · Asia/Kolkata");
+  await expect(revised.getByTitle("30 10 * * 2 · Asia/Kolkata")).toBeVisible();
   await revised.getByRole("button",{name:"Pause Review final notes."}).click();
   await expect(revised.getByText("Paused",{exact:true})).toBeVisible();
   await revised.getByRole("button",{name:"Resume Review final notes."}).click();
-  await expect(revised.getByText("Watching",{exact:true})).toBeVisible();
+  await expect(revised.getByText("Schedule active",{exact:true})).toBeVisible();
   await page.setViewportSize({width:320,height:670});
   await revised.getByRole("button",{name:"Edit schedule"}).click();
   await expect(webSearch).not.toBeChecked();
@@ -3022,9 +3217,9 @@ test("schedule owners can correct an instruction, pause, resume and remove it wi
   await dialog.getByRole("button",{name:"Remove schedule…",exact:true}).click();
   await dialog.getByRole("button",{name:"Remove schedule",exact:true}).click();
   await expect(revised).toHaveCount(0);
-  await expect(page.getByRole("button",{name:"New watch"})).toBeFocused();
+  await expect(page.getByRole("button",{name:"New schedule"})).toBeFocused();
   await page.reload();
-  await expect(page.getByRole("heading",{name:"No recurring jobs yet"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"No schedules yet"})).toBeVisible();
 });
 
 test("archive and restore a chat by keyboard without losing its history or draft", async ({page,workspace})=>{
@@ -3172,7 +3367,7 @@ test("recurring watch and digest links focus the exact run and return to their s
   }
 
   await page.goto(base+"/#/watches?project="+project.id); await page.reload();
-  const result = page.getByRole("button",{name:"Open chat",exact:true});
+  const result = page.getByRole("button",{name:"Open result",exact:true});
   await result.focus(); await page.keyboard.press("Enter");
   const scheduleRun = (title: string) => page.locator(".run-toggle").filter({has:page.getByTitle(title,{exact:true})});
   const latest = scheduleRun(second.run.title).filter({hasText:"Schedule triggered"});
@@ -3202,6 +3397,26 @@ test("recurring watch and digest links focus the exact run and return to their s
   await expect(assessment).toBeFocused();
 });
 
+test("large source previews keep line links bounded and open the cited page", async ({page,workspace}) => {
+  const folder = join(workspace.dir,"Long source");
+  await mkdir(folder);
+  await writeFile(join(folder,"rows.txt"),Array.from({length:20001},(_,i)=>"row "+(i+1)).join("\n"));
+  await page.goto(workspace.url);
+  const response = await page.request.post(new URL("/api/projects",page.url()).href,{data:{path:folder}});
+  expect(response.ok()).toBeTruthy();
+  const project = await response.json();
+  await page.goto(workspace.url+"#/files?project="+project.id+"&path=rows.txt&line=19345");
+  const source = page.getByLabel("File contents");
+  await expect(source.locator("mark")).toHaveText("row 19345");
+  expect(await source.locator("a").count()).toBeLessThanOrEqual(1000);
+  await page.getByRole("link",{name:"Next lines"}).click();
+  await expect(source.locator("mark")).toHaveText("row 20001");
+  await expect(page.getByRole("link",{name:"Next lines"})).toHaveCount(0);
+  await page.getByRole("link",{name:"Previous lines"}).click();
+  await expect(source.locator("mark")).toHaveText("row 19001");
+  await expect(source.locator("a").last()).toHaveAttribute("href",/line=20000$/);
+});
+
 test("project navigation keeps five full pages aligned and docks diffs on demand", async ({page,workspace},info) => {
   const folder = join(workspace.dir,"Juniper SDK");
   await mkdir(folder);
@@ -3223,7 +3438,13 @@ test("project navigation keeps five full pages aligned and docks diffs on demand
       await expect(heading).toBeVisible();
       if (label === "Files") {
         await main.getByRole("button",{name:/README.md/}).click();
-        await expect(main.getByLabel("File contents")).toContainText("Test the transport");
+        const source = main.getByLabel("File contents");
+        await expect(source).toContainText("Test the transport");
+        await main.getByRole("button",{name:"Source",exact:true}).click();
+        await source.getByRole("link",{name:"Link to line 3",exact:true}).click();
+        await expect(page).toHaveURL(/line=3/);
+        await expect(source.locator("mark")).toHaveText("Test the transport before publishing.");
+        await expect(source).toHaveText("# Juniper SDK\n\nTest the transport before publishing.\n");
       } else if (label === "Changes") {
         await main.getByRole("button",{name:/README.md/}).click();
         await expect(main.getByLabel("Unified diff")).toContainText("+# Juniper SDK");
@@ -4004,6 +4225,30 @@ test.describe("Run memory", () => {
     await expect(list).toContainText("Revised SDK policy.");
     await list.getByRole("button",{name:"Forget",exact:true}).click();
     await expect(page.getByText("No saved rules yet.")).toBeVisible();
+    const undo = page.getByRole("button",{name:"Undo",exact:true});
+    await undo.click();
+    await expect(list).toContainText("Revised SDK policy.");
+    await expect(list).toContainText("When editing the SDK.");
+    await expect(page.getByText("Rule restored.")).toBeVisible();
+    await list.getByRole("button",{name:"Forget",exact:true}).click();
+    await expect(undo).toBeEnabled();
+    const endpoint = api+"memories/"+memory.id;
+    const update = await page.request.patch(endpoint,{data:{content:"Edited in another window."}});
+    expect(update.ok()).toBeTruthy();
+    await undo.click();
+    await expect(page.getByRole("alert")).toContainText("This memory has changed");
+    await expect(undo).toHaveCount(0);
+    expect(await (await page.request.get(endpoint)).json()).toMatchObject({active:false,content:"Edited in another window."});
+    for (const content of ["Use tabs in makefiles.", "Prefer named exports."]) {
+      await page.request.post(api+"memories",{data:{content}});
+      await list.getByRole("button",{name:"Forget",exact:true}).click();
+      await expect(list.getByText(content)).toHaveCount(0);
+    }
+    await expect(undo).toHaveCount(2);
+    await undo.first().click();
+    await expect(list).toContainText("Use tabs in makefiles.");
+    await undo.click();
+    await expect(list).toContainText("Prefer named exports.");
   });
 
   test("the inspector shows supplied revisions and adds a targeted correction to an existing draft", async ({page,workspace}, info) => {
@@ -4228,6 +4473,13 @@ test.describe("suggested next prompts", () => {
 test.describe("touch prompt suggestions", () => {
   test.use({hasTouch:true, viewport:{width:390,height:844}});
   test("next prompts follow the last imported answer and never suggest quoted examples", async ({page, workspace}, info) => {
+    // A passive setup hint must not hide a draft suggestion on a fresh install.
+    await page.route("**/api/state", async route => {
+      const response = await route.fetch({headers:{...route.request().headers(), "if-none-match":""}});
+      const state = await response.json();
+      state.providers = [{id:"codex", name:"Codex", available:false, status:"unavailable"}];
+      await route.fulfill({response, headers:{...response.headers(), etag:""}, json:state});
+    });
     await page.goto(workspace.url);
     const host = new URL(page.url()).origin;
     const chat = await (await page.request.post(host+"/api/chats", {data:{title:"Queue isolation"}})).json();
@@ -4253,6 +4505,7 @@ test.describe("touch prompt suggestions", () => {
     const accept = page.getByRole("button", {name:"Use suggested prompt"});
     const editor = page.getByRole("textbox", {name:"Message",exact:true});
     const prompt = "Exercise the job_queue cancellation race.";
+    await expect(page.getByText("Connect an agent to send. Your draft stays here.")).toBeVisible();
     await expect(editor).toHaveAttribute("placeholder", prompt);
     await expect(accept).toHaveCount(1);
     await expect(accept).toHaveText("Use");
@@ -4272,7 +4525,7 @@ test.describe("touch prompt suggestions", () => {
       await page.reload();
       await expect(editor).toBeEditable();
       await expect(accept).toHaveCount(0);
-      await expect(editor).toHaveAttribute("placeholder","Message your agent…");
+      await expect(editor).toHaveAttribute("placeholder","Message your agent or type / for commands…");
     }
     latest = {...latest, role:"user", content:"A newer question is waiting."};
     await page.reload();
@@ -4344,8 +4597,9 @@ test("Settings keeps initiative help next to its control and refreshes installed
   await expect(help).toBeFocused();
   await expect(field).toBeVisible();
   const suggestionHelp = page.getByRole("button", {name:"About suggest follow-up work"});
+  await expect(page.getByText(/up to 4 model turns per UTC day/)).toBeVisible();
   await suggestionHelp.click();
-  await expect(page.locator(".setting-hint:visible")).toContainText("four model turns per UTC day");
+  await expect(page.locator(".setting-hint:visible")).toContainText("agent searches for provider releases");
   await suggestionHelp.press("Escape");
   await page.setViewportSize({width:828,height:808});
   const picker = navigation.getByRole("combobox", {name:"Settings section"});
@@ -5247,4 +5501,48 @@ test.describe("Side conversations", () => {
     await expect(page.getByRole("textbox",{name:"Message",exact:true})).toHaveValue("Unsent side question");
     expect(new URL(page.url()).hash).not.toContain(parent.id);
   });
+});
+
+test("Settings search focuses the limit editor and switching sections preserves unsaved personality edits", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  await page.getByRole("button",{name:/^Settings/}).click();
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  const textInset = () => search.evaluate(input => {
+    const icon = input.parentElement!.querySelector("svg")!;
+    return input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft) - icon.getBoundingClientRect().right;
+  });
+  expect(await textInset()).toBeGreaterThanOrEqual(4);
+  async function find(text:string) {
+    await search.fill(text);
+    await search.press("Enter");
+  }
+  await search.fill("Desktop notifications");
+  await expect(page.getByText("No matching settings")).toBeVisible();
+  await find("daily cap");
+  await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
+  await expect(page.getByRole("combobox",{name:"Per day"})).toHaveValue("0");
+  const draft = page.getByRole("textbox",{name:"Agent personality"});
+  await draft.fill("Keep each answer short.");
+  await page.evaluate(() => location.hash = "#/projects");
+  await expect(search).toHaveCount(0);
+  await page.evaluate(() => location.hash = "#/settings");
+  await find("color mode");
+  await expect(draft).toHaveCount(0);
+  await page.setViewportSize({width:390,height:740});
+  await find("personality");
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue("Keep each answer short.");
+  await expect(search).toBeInViewport();
+  expect(await textInset()).toBeGreaterThanOrEqual(4);
+  await page.getByRole("button",{name:"Discard",exact:true}).click();
+  await expect(draft).toHaveValue("");
+  await draft.fill("Show test results.");
+  await page.getByRole("button",{name:"Save personality"}).click();
+  await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+  await draft.press("End");
+  await draft.pressSequentially(" Include errors.");
+  await expect(draft).toHaveValue("Show test results. Include errors.");
+  await page.reload();
+  await find("agent personality");
+  await expect(draft).toHaveValue("Show test results.");
 });

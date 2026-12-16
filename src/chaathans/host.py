@@ -19,7 +19,7 @@ from .desktop_browser import DesktopBrowser
 from .desktop_notices import DesktopSounds, finding_completed
 from .desktop_terminal import DesktopTerminal
 from .preview_services import PreviewServices
-from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError
+from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline
 from . import experiment_patterns, experiment_results, experiment_workspace, goals, initiative, provider_signin
 from .interface_extensions import appearance_patch, settings_value
 from .models import DEFAULT_BACKGROUND_CONCURRENCY, Typography
@@ -28,7 +28,7 @@ from .memory import requested_rule, save_rule
 from .orchestration import turn_title
 from .store import Problem, now
 from .suggestion_planner import Planner, background_used
-from . import chat_commands, chat_files, permission_modes, tonight
+from . import chat_commands, chat_files, chat_visual, permission_modes, schedules, tonight
 from . import registry_runtime
 from .native_history import NativeHistory, folder_matches
 from .native_date_repair import mark_unknown_message_time
@@ -74,6 +74,7 @@ DEFAULTS = {
     "disabled_providers": [],
     "appshot_read_text": False,
     "chat_image_previews": True,
+    "dynamic_chat_ui": False,
     "browser_profile": "private",
     "availability": "available",
     "availability_until": None,
@@ -915,7 +916,7 @@ class Host:
                                   and not r.get("github_feedback_approval_id")}
             jobs = self.store.items("run", status="queued")
             jobs.sort(key=is_background_run)
-            held_for_owner = 0
+            held_jobs = 0
             for run in jobs:
                 background_job = is_background_run(run)
                 # Share four workers, with at most three interactive turns and
@@ -928,12 +929,12 @@ class Host:
                 if self.cancel_superseded_review(run):
                     continue
                 if (run.get("goal_id") or run.get("tonight_id")) and goals.has_work(self.store, "approval", run["chat_id"], goals.DECISIONS):
-                    held_for_owner += 1
+                    held_jobs += 1
                     owner_holds[run["chat_id"]] = run.get("project_id")
                     continue
                 if not run.get("review_of") and run["chat_id"] in occupied:
                     if run["chat_id"] in waiting_chats:
-                        held_for_owner += 1
+                        held_jobs += 1
                     continue
                 if not background_job and len(self.active) - len(background) >= 3:
                     continue
@@ -950,6 +951,14 @@ class Host:
                     if not requested_schedule and not orchestration.watch_enabled(watch, project, prefs):
                         self.finish(run, "cancelled", "This watch or its workspace paused the automatic turn.")
                         continue
+                    if retry_at := run.get("network_retry_at"):
+                        if watch.get("last_run_id") != run["source_run_id"] or not schedules.same_instruction(run, watch):
+                            self.finish(run, "cancelled", "The scheduled instruction changed before the network retry.")
+                            continue
+                        if retry_at > stamp:
+                            held_jobs += 1
+                            owner_holds[run["chat_id"]] = run.get("project_id")
+                            continue
                     if reason := proactive_freshness.queued_reason(self.store, run, watch):
                         self.finish(run, "cancelled", reason, proactive_outdated=reason)
                         continue
@@ -982,8 +991,8 @@ class Host:
                     self.wake.set()
                     continue
                 self.launch(run)
-            # Waiting for a person keeps that scope quiet. A live session still occupies a worker.
-            planner_busy = (len(jobs) > held_for_owner or any(r["status"] != "waiting" for r in active)
+            # Waiting for a person or the network keeps only that scope quiet.
+            planner_busy = (len(jobs) > held_jobs or any(r["status"] != "waiting" for r in active)
                             or len(self.active) >= 4 or len(background) >= prefs["background_concurrency"])
             self.suggestion_planner.tick(projects, planner_busy, datetime.fromisoformat(stamp), owner_holds)
             await self.role_watches.refresh(self.store, projects, loop_time)
@@ -1040,6 +1049,7 @@ class Host:
         identifier = run["id"]
         self.cancel_events[identifier] = asyncio.Event()
         self.store.update("run", identifier, status="running", started_at=run.get("started_at") or now(),
+                          **({"network_retry_at": None, "summary": ""} if run.get("network_retry_at") else {}),
                           **({"notebook_result": None} if run.get("notebook_target") else {}))
         task = asyncio.create_task(self.execute(identifier))
         self.active[identifier] = task
@@ -1494,7 +1504,7 @@ class Host:
         active_turns = [
             r
             for r in store.items("run", chat_id=identifier)
-            if r["status"] in BUSY and not r.get("review_of")
+            if r["status"] in BUSY and not r.get("review_of") and not r.get("network_retry_at")
             and not (r.get("goal_id") and r["status"] == "queued")
         ]
         live = next(
@@ -1691,7 +1701,7 @@ class Host:
         self.wake.set()
         return {"chat_id": identifier, "message": msg, "run": run}
 
-    def finish(self, run, status, summary, *, host_stopped=False, generated_chat_title=None, **details):
+    def finish(self, run, status, summary, *, host_stopped=False, generated_chat_title=None, visual=None, **details):
         self.desktop_terminal.cancel_run(run["id"])
         store = self.store
         with store.transaction():
@@ -1722,6 +1732,8 @@ class Host:
             if status == "completed" and current.get("github_feedback_approval_id"):
                 from . import github_feedback
                 details["feedback_retryable"] = github_feedback.missing_draft(store, current)
+            if current.get("network_retry_at"):
+                details["network_retry_at"] = None
             finished = store.update(
                 "run",
                 run["id"],
@@ -1746,6 +1758,11 @@ class Host:
                 tonight.settled(store, finished)
             chat = store.get("chat", run["chat_id"])
             title_change = {}
+            if status == "completed" and visual and self.saved_preferences()["dynamic_chat_ui"]:
+                message_id = finished["final_message_id"]
+                # The transcript carries only the title. Commit the document with its final reply.
+                store.add("chat_visual", identifier=message_id, chat_id=chat["id"], html=visual["html"])
+                store.update("message", message_id, visual_title=visual["title"])
             if status == "completed" and generated_chat_title and chat.get("title_source") == "prompt":
                 title_change = {"title": generated_chat_title, "title_source": "model", "title_updated_by_run_id": run["id"]}
             store.update("chat", run["chat_id"], **title_change)
@@ -2059,6 +2076,11 @@ class Host:
                 if isinstance(packet, dict) and packet.get("writer_source", {}).get("digest"):
                     extensions["pr_tests"] = True
             binding, cwd, directory = orchestration.session_binding(store, run, extensions)
+            # Visuals are a per-turn preference. They must not fork the native chat binding.
+            if (owner_turn and not run.get("native_command") and not run.get("revision_of")
+                    and (extensions.get("native_owner_tools") or run["provider"] in {"claude", "codex"})
+                    and self.saved_preferences()["dynamic_chat_ui"]):
+                extensions["dynamic_chat_ui"] = True
             native = store.setting("native:" + binding, {})
             registered = run["provider"].startswith("custom-")
             provider_row = next(p for p in providers if p["id"] == run["provider"])
@@ -2111,6 +2133,7 @@ class Host:
             prompt, context_hash = prepare_prompt(resume_id, "catch_up" if resume_id else "new_session")
             request_title = False
             suggested_title = None
+            visual = None
 
             def fresh_prompt():
                 return prepare_prompt(None, "native_reload_failed")[0]
@@ -2127,8 +2150,18 @@ class Host:
             async def emit(event):
                 nonlocal worker_source
                 check_window()
-                nonlocal reply, progress_after_reply, suggested_title
+                nonlocal reply, progress_after_reply, suggested_title, visual
                 kind = event.get("type")
+                if kind == "show_visual":
+                    if not extensions.get("dynamic_chat_ui") or not self.saved_preferences()["dynamic_chat_ui"]:
+                        return {"error": "Visuals are unavailable in this turn. Answer in text."}
+                    if visual:
+                        return {"error": "This reply already has a visual. Finish the written answer."}
+                    try:
+                        visual = chat_visual.validate(event.get("arguments"))
+                    except ValueError as exc:
+                        return {"error": str(exc)}
+                    return {"ok": True, "display": "Below your final answer. Explain the takeaway in text."}
                 if kind == "set_chat_title":
                     if not request_title or store.get("chat", run["chat_id"]).get("title_source") != "prompt":
                         return {"error": "This chat already has a title."}
@@ -2681,6 +2714,7 @@ class Host:
                 **({key: result[key] for key in ("review_summary", "review_changes_requested") if key in result}
                    if review_outcome == "assessed" else {}),
                 generated_chat_title=suggested_title,
+                visual=visual if answer.strip() else None,
                 final_message_id=reply["id"],
                 session_id=session_id,
                 stop_reason=result.get("stop_reason"),
@@ -2700,6 +2734,9 @@ class Host:
                 else "You stopped this run.",
                 host_stopped=self.stopping,
             )
+        except AgentStartupOffline as exc:
+            if not schedules.defer_offline(store, run):
+                self.finish(run, "failed", str(exc))
         except AgentAuthenticationRequired:
             provider_signin.require_signin(store, run.get("provider"), "adapter", run["chat_id"])
             detail = ("Open Settings → Agents, test this registry agent's connection, and sign in to continue."

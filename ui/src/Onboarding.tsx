@@ -1,3 +1,4 @@
+import { BackgroundRunLimits } from "./BackgroundRunLimits";
 import { DestinationField, projectChoices } from "./DestinationField";
 import { ArrowLeft, ArrowRight, Check, ChevronRight, FolderOpen, History, Layers, Telescope } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -179,6 +180,19 @@ export function Onboarding({data, refresh, leave, openChat}: {
           checked={(pendingInitiative ?? pref.initiative) === level.value} onChange={() => chooseInitiative(level.value)}/>
           <span><strong>{level.name}</strong><small>{level.detail}</small></span></label>)}
       </fieldset>
+      {(pendingInitiative ?? pref.initiative) === "high" &&
+        <details className="setup-limits">
+          <summary><ChevronRight className="disclosure-mark" aria-hidden="true"/>
+            <span>{pref.background_concurrency ?? 3} at once · {pref.background_daily_limit ? pref.background_daily_limit + " per day" : "No daily limit"}</span>
+            <span className="setup-limit-link">Change limits</span>
+          </summary>
+          <BackgroundRunLimits concurrency={pref.background_concurrency ?? 3} daily={pref.background_daily_limit ?? 0}
+            busy={busy} save={(values, saved) => perform(async () => {
+              await api("/preferences","PATCH",values);
+              await refresh();
+              saved?.();
+            })}/>
+        </details>}
       <DestinationField label="Project" className="setup-select" disabled={busy} value={newFolder ? "new-folder" : project?.id || ""}
         change={chooseProject} groups={[{choices:[{id:"",name:"Choose later"},{id:"new-folder",name:"Open a local folder…"}]},
           {label:"Projects",choices:projectChoices(data.projects)}]}/>

@@ -182,7 +182,7 @@ export function RegisteredAdapters({
             <input
               required
               value={path}
-              placeholder="/absolute/path/to/agent"
+              placeholder="/opt/tools/reviewer"
               onChange={(e) => {
                 setPath(e.target.value);
                 setTrust(false);
@@ -194,13 +194,17 @@ export function RegisteredAdapters({
             <textarea
               value={args}
               rows={2}
-              placeholder="--acp"
+              placeholder={"--mode\nreview"}
               onChange={(e) => {
                 setArgs(e.target.value);
                 setTrust(false);
               }}
             />
           </label>
+          <div className="adapter-preview"><strong>{path || args ? "Command preview" : "Example command"}</strong>
+            <code>{[path || (args ? "…" : "/opt/tools/reviewer"), ...(args || path ? args.split("\n").filter(Boolean) : ["--mode","review"])]
+              .map(part => /^[a-zA-Z0-9_./:=+-]+$/.test(part) ? part : JSON.stringify(part)).join(" ")}</code>
+          </div>
           <DestinationField label="Trusted scope" required value={scope} change={value=>{setScope(value);setTrust(false);}}
             groups={[{choices:[{id:"",name:"Choose a scope"},{id:"workspace",name:"Workspace · every chat"}]},
               {label:"Projects",choices:projectChoices(projects)}]}/>

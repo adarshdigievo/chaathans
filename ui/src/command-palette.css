@@ -25,3 +25,5 @@
 }
 @media(pointer: coarse) and (hover: none) { .palette-keys { display: none; } }
 @media(forced-colors: active) { .palette-results [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; } }
+
+.palette-results mark {background:color-mix(in srgb,var(--accent) 20%,transparent);color:inherit;border-radius:2px}

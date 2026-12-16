@@ -19,6 +19,7 @@ export interface Preferences {
   background_concurrency?: number | null;
   background_daily_limit?: number | null;
   chat_image_previews?: boolean;
+  dynamic_chat_ui?: boolean;
   browser_profile?: "private" | "saved";
   show_top_tabs?: boolean;
   sidebar_recent_chats?: boolean;
@@ -215,6 +216,7 @@ export interface RunQuestion {
   };
 }
 export interface Run {
+  network_retry_at?: string | null;
   review_outcome?: "assessed" | "unavailable" | "unconfirmed";
   review_summary?: string;
   review_changes_requested?: boolean;
@@ -378,6 +380,7 @@ export interface LearnedMemoryReceipt {
   undone?: boolean;
 }
 export interface Message {
+  visual_title?: string;
   model_name?: string;
   effort_name?: string;
   mode?: string;
@@ -697,6 +700,7 @@ export type AgentTerminalRequest = {id:string; chat_id:string; action:string; la
 export interface DesktopBridge {
   previewNotificationSound?(kind: "input" | "completion"): Promise<void>;
   toggleWindowMaximized?():Promise<void>;
+  showApplicationMenu?():Promise<void>;
   onBrowserRequest?(listener:(request:BrowserRequest)=>void):()=>void;
   setBrowserChat?(chatId:string|null):Promise<void>;
   acceptBrowserRequest?(id:string):Promise<boolean>;
@@ -846,6 +850,10 @@ export function runStatusLabel(status: string) {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Unknown";
 }
 export function assignmentStatusLabel(run: Run) {
+  if (run.status === "queued" && run.network_retry_at) {
+    const time = new Date(run.network_retry_at).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+    return `Network retry at ${time}`;
+  }
   if (run.review_source_coverage === "partial" && ["blocked", "completed"].includes(run.status)) return "Partial source coverage";
   if (run.review_source_coverage === "packet_only" && run.status === "completed" && run.review_outcome === "assessed") return "Assessed from packet";
   if (run.status === "completed" && (run.review_of || run.helper_of || run.origin === "review")) {

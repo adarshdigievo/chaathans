@@ -3,15 +3,15 @@ import { copyDraftFiles } from "./chatFiles";
 import { Archive, ArchiveRestore, ChevronRight, Search, Trash2 } from "lucide-react";
 import { useRef, useEffect, useState } from "react";
 import { Dialog, Empty } from "./controls";
-import { api, asText, type Chat, type Project } from "./types";
+import { api, asText, relative, type Chat, type Project } from "./types";
 
-export function ArchiveAction({chat, blocked, complete, label}: {
-  chat: Chat; blocked?: string; complete: () => void; label?: string;
+export function ArchiveAction({chat, blocked, review, complete, label}: {
+  chat: Chat; blocked?: string; review?: () => void; complete: () => void; label?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const restore = !!chat.archived;
-  return <div>
+  return <div className={blocked ? "archive-blocked" : undefined}>
     <button type="button" className="secondary" disabled={busy || Boolean(blocked)}
       aria-label={label} aria-busy={busy || undefined} onClick={async () => {
         if (busy) return;
@@ -24,7 +24,7 @@ export function ArchiveAction({chat, blocked, complete, label}: {
       {restore ? <ArchiveRestore aria-hidden="true"/> : <Archive aria-hidden="true"/>}
       {restore ? "Restore chat" : "Archive chat"}
     </button>
-    {blocked && <p className="meta">{blocked}</p>}
+    {blocked && <p className="meta">{blocked}{review && <button type="button" className="chat-inline-action" onClick={review}>Review approval</button>}</p>}
     {error && <p role="alert" className="inline-error">{error}</p>}
   </div>;
 }
@@ -47,7 +47,10 @@ export function ArchivedChats({chats, projects, removedProjects = [], open, rest
     {archived.length ? <>
       <label className="list-search archive-search"><Search aria-hidden="true"/><input type="search" aria-label="Filter archived chats" placeholder="Filter by chat or project" value={query} onChange={e=>setQuery(e.target.value)}/></label>
       {visible.map(chat=><div className="settings-row archive-chat-row" key={chat.id}>
-        <div><button className="archive-chat-title" onClick={()=>open(chat.id)}><span>{chat.title}</span><ChevronRight aria-hidden="true"/></button><p className="meta">{[scope(chat), chat.archive_reason].filter(Boolean).join(" · ")}</p></div>
+        <div><button className="archive-chat-title" onClick={()=>open(chat.id)}><span>{chat.title}</span><ChevronRight aria-hidden="true"/></button><p className="meta">{[scope(chat), chat.archive_reason].filter(Boolean).join(" · ")}
+          {chat.archived_at && <> · <time tabIndex={0} dateTime={chat.archived_at} title={new Date(chat.archived_at).toLocaleString()}>
+            Archived {relative(chat.archived_at)}<span aria-hidden="true"> · {new Date(chat.archived_at).toLocaleString()}</span>
+          </time></>}</p></div>
         <div className="actions">
         <ArchiveAction chat={chat} blocked={removedProjects.some(p=>p.id===chat.project_id) ? "Reopen the project folder to restore this chat." : undefined} label={"Restore " + chat.title + " · " + scope(chat)} complete={()=>restored(chat.id)}/>
         <button className="secondary" type="button" aria-label={"Delete "+chat.title+" · "+scope(chat)} onClick={()=>{

@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const {macCaptureError} = require('../app/appshots.cjs');
 const { _electron, expect } = require(require.resolve('@playwright/test',{paths:[path.resolve(__dirname,'../../ui')]}));
 
 async function nativeWindowShot(app, destination) {
@@ -184,11 +185,15 @@ async function run() {
     console.log('Private local CDP found an actual button and captured the selected element.');
 
     // The source chooser lists window names. Only the generated fixture supplies pixels.
-    const fixture=await app.evaluate(async({BrowserWindow, ipcMain}, hidden)=>{
+    const fixture=await app.evaluate(async({BrowserWindow, ipcMain}, {hidden, failure})=>{
       if (hidden) {
         // Exercise screenshot review without ever invoking the system window picker.
         ipcMain.removeHandler('appshot:pick');
-        ipcMain.handle('appshot:pick', () => { throw Error('System window capture is unavailable in offscreen tests.'); });
+        ipcMain.handle('appshot:pick', () => { throw Error(failure); });
+        if (process.platform==='darwin') {
+          ipcMain.removeHandler('appshot:settings');
+          ipcMain.handle('appshot:settings', () => ({screenPermission:'denied'}));
+        }
       }
       const w=new BrowserWindow({title:'Chaathans capture fixture',width:620,height:300,show:!hidden,focusable:!hidden,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
       // Loading the document can finish before a hidden window has a frame to capture.
@@ -199,7 +204,7 @@ async function run() {
       await Promise.all([painted,w.loadURL('data:text/html,'+encodeURIComponent('<title>Chaathans capture fixture</title><h1>CHAATHANS WINDOW FIXTURE</h1><p>Redact this sample label</p>'))]);
       if (!hidden) {w.show();w.focus();}
       return {id:w.id,source:hidden ? '' : w.getMediaSourceId()};
-    }, offscreen);
+    }, {hidden:offscreen, failure:process.platform==='darwin' ? macCaptureError(false,'denied').message : 'System window capture is unavailable in offscreen tests.'});
     const file=path.join(dir,'chosen-window.png');
     let osCaptured=false;
     if(process.platform==='darwin' && /^window:\d+:/.test(fixture.source)) {
@@ -227,6 +232,16 @@ async function run() {
     const msg=page.getByRole('textbox',{name:'Message',exact:true});
     await msg.fill('Please check the redacted capture.');
     await launchCapture();
+    if (process.platform==='darwin' && offscreen) {
+      const settings=review.getByRole('button',{name:'Open System Settings'});
+      await expect(settings).toBeEnabled();
+      await expect(review).not.toContainText('Error invoking remote method');
+      const pane='x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
+      assert.notEqual(await opened(),pane);
+      await settings.click();
+      await expect.poll(opened).toBe(pane);
+      console.log('Appshot permission action requested the macOS Screen Recording pane.');
+    }
     if(process.platform==='darwin' && !offscreen) {
       await review.getByRole('checkbox',{name:'Read visible text from the image'}).check();
       await review.getByRole('button',{name:'Select window by name…'}).click();

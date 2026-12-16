@@ -111,7 +111,7 @@ def test_native_worktree_uses_current_local_files_without_original_git_refs(tmp_
     assert private_git.parent == native and not private_git.is_relative_to(work)
     assert Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=work, text=True).strip()) == work
     assert subprocess.check_output(["git", "remote"], cwd=work) == b""
-    assert subprocess.check_output(["git", "show", ":engine.py"], cwd=work) == b"uncommitted\n"
+    assert subprocess.check_output(["git", "show", ":engine.py"], cwd=work) == (project / "engine.py").read_bytes()
     assert (work / "untracked.md").read_text() == "also current" and not (work / ".env").exists()
     (work / "engine.py").write_text("candidate\n")
     assert (project / "engine.py").read_text() == "uncommitted\n" and (project / ".git/index").read_bytes() == original_index

@@ -152,8 +152,9 @@ export function Suggestions({data,route,go,refresh,openSettings}: {data:State;ro
         <details className="suggestion-prompt"><summary><ChevronRight aria-hidden="true"/>Draft prompt</summary><p>{item.prompt}</p></details>
         <div className="suggestion-actions">
           <button className="secondary" disabled={!!busy} ref={el => { if (el) buttons.current.set(item.id, el); else buttons.current.delete(item.id); }}
-            onClick={() => void act(item,"start")}><SquarePen aria-hidden="true"/>Start draft</button>
+            onClick={() => void act(item,"start")}><SquarePen aria-hidden="true"/>Open draft</button>
           <button disabled={!!busy} onClick={() => void act(item,"dismiss")}>Dismiss</button>
+          <small className="meta">Review the prompt before sending.</small>
         </div>
       </li>;
     })}</ul> : paused ?

@@ -115,7 +115,19 @@ def start(action, directory, scope, key_name, argv_json, cols, rows, *, report_f
         # applying its cwd, including ./tools/check and relative PATH entries.
         os.chdir(path)
         try:
-            return run(path, cols, rows, argv=operation["argv"], report_failure=report_failure)
+            argv = operation["argv"]
+            if os.name == "nt" and not os.path.dirname(argv[0]) and Path(argv[0]).suffix.lower() in ("", ".exe"):
+                # CreateProcess checks the service's executable directory before
+                # PATH. Never run the embedded, isolated Python for a user command.
+                name = argv[0] if argv[0].lower().endswith(".exe") else argv[0] + ".exe"
+                for folder in os.get_exec_path():
+                    candidate = Path(folder.strip('"')) / name
+                    if candidate.is_absolute() and candidate.is_file():
+                        argv = [str(candidate), *argv[1:]]
+                        break
+                else:
+                    raise FileNotFoundError(name)
+            return run(path, cols, rows, argv=argv, report_failure=report_failure)
         except FileNotFoundError:
             if report_failure and executable_missing(operation["argv"][0], path):
                 raise ExecutableNotFound from None

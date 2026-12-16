@@ -1,5 +1,6 @@
 """GitHub Copilot ACP sessions and their native permission setting."""
 
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -13,6 +14,23 @@ from pathlib import Path
 from . import acp_workspace
 from .acp_transport import AgentError
 
+
+async def github_reachable():
+    """Copilot can report ACP auth_required when its account lookup is offline."""
+    # Only public github.com accounts are supported. A missing CA bundle or
+    # a blocked API subdomain alone shouldn't suppress the sign-in prompt.
+    # Split the five-second budget across TCP connections and send no data.
+    # A captive portal can accept TCP too. In that ambiguous case, keep the
+    # original authentication prompt instead of delaying sign-in for two hours.
+    for host in ("api.github.com", "github.com"):
+        try:
+            async with asyncio.timeout(2.5):
+                _, writer = await asyncio.open_connection(host, 443)
+        except OSError:
+            continue
+        writer.close()
+        return True
+    return False
 
 
 def _account_status():
@@ -366,6 +384,7 @@ def configure_extensions(argv, env, setup, directory, extensions):
                 continue
             # The native CLI can match the server; an ACP prompt may expose only a bare tool name.
             for marker, tool in (("chat-title-capable", "set_chat_title"),
+                                 ("visual-capable", "show_visual"),
                                  ("chat-search-capable", "search_project_chats"),
                                  ("checkout-capable", "inspect_checkout"), ("task-capable", "task_workspace")):
                 if (directory / "workspace-proposals" / marker).is_file():

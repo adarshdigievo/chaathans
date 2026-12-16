@@ -77,7 +77,12 @@ export function AttentionInbox({ data, items, route, go, refresh }: { data: Stat
     <h1 tabIndex={-1}>Needs you</h1>
     <p className="attention-scope" role="status" aria-label="Inbox scope and count">{counts} · {route.project ? project?.name || "Unavailable project" : "All projects and one-off chats"}
       {route.project && <button onClick={() => go({ view: "approvals" })}>View all</button>}</p>
-    {scoped.length ? <ul className="attention-list">{scoped.map(item => {
+    {scoped.length ? [false,true].map(optional => {
+      const rows = scoped.filter(item => (item.kind === "experiment") === optional);
+      if (!rows.length) return null;
+      return <section key={String(optional)}>
+        {optional && <h2 className="section-head">Optional experiments</h2>}
+        <ul className="attention-list">{rows.map(item => {
       const { label, action, Icon } = kinds[item.kind];
       const { projectName, chatName, chat } = origin(data, item);
       const expanded = selectedKey === item.key;
@@ -92,22 +97,24 @@ export function AttentionInbox({ data, items, route, go, refresh }: { data: Stat
           onClick={() => go(expanded ? { view: "approvals", project: route.project } : inboxRoute(item, route.project))}>
           {item.kind === "signin" ? <span className="attention-icon"><AgentMark id={item.provider.id}/></span> : <Icon className="attention-icon" aria-hidden="true"/>}
           <span className="attention-content">
-            <strong>{item.approval ? approvalPath(item.title,item.approval.path).content : item.title}</strong>
+            <strong id={detailsId+"-title"}>{item.approval ? approvalPath(item.title,item.approval.path).content :
+              expanded && item.kind === "question" ? item.run.question?.message || item.title : item.title}</strong>
             <span className="approval-inbox-meta">{item.kind === "signin"
               ? <small>{chat ? projectName+" · "+chatName : "Workspace sign-in"}</small>
               : <>{item.approval ? <ApprovalStatusTag status={item.approval.status} label={draftStatus}/> : <span className="attention-type">{filesLabel || label}</span>}<small>{measured && measured + " · "}{projectName}{item.kind === "experiment" ? " · Completed experiment" : " · " + chatName}</small></>}
             </span>
           </span>
-          <span className="attention-action">{!item.approval && !expanded && action}{expanded ? <ChevronDown/> : <ChevronRight/>}</span>
+          <span className="attention-action">{!expanded && action}{expanded ? <ChevronDown/> : <ChevronRight/>}</span>
         </button>
         {expanded && <div className="attention-form" id={detailsId} tabIndex={-1} role="group" aria-label={item.title}>
           {item.kind === "signin" && <AgentSignIn key={item.provider.id} provider={item.provider} refresh={refresh} inInbox/>}
           {(item.kind === "question" || item.kind === "permission") && item.run.question && <Question key={item.run.id + ":" + item.run.question.id} run={item.run} question={item.run.question}
+            labelledBy={item.kind === "question" ? detailsId+"-title" : undefined}
             agent={item.run.provider ? providerName(data.providers, item.run.provider) : undefined} refresh={refresh}/>}
           {item.kind === "review" && <RetryHeldReview run={item.run} refresh={refresh}/>}
           {item.kind === "experiment" && <>
-            {item.run.experiment_result && <ExperimentChecks result={item.run.experiment_result}/>}
-            <p>The experiment finished in a private workspace. Apply the changes you want to keep in your project.</p>
+            {item.run.experiment_result && <ExperimentChecks result={item.run.experiment_result} approvals={item.files}/>}
+            <p>Changes stay in the private copy until you apply them.</p>
             <ExperimentFileActions run={item.run} approvals={item.files} changed={refresh}/>
             {item.files.map(a => <details key={a.id} className="experiment-file-disclosure" open={item.files.length === 1 || route.id === "approval-" + a.id}>
               <DisclosureSummary>{a.path || a.title}</DisclosureSummary>
@@ -118,7 +125,9 @@ export function AttentionInbox({ data, items, route, go, refresh }: { data: Stat
           {!item.approval && chat && !chat.archived && <button className="attention-chat" onClick={() => go(item.kind === "signin" ? {view:"chat",id:chat.id} : decisionRoute(data, item))}>Open chat<ArrowRight/></button>}
         </div>}
       </li>;
-    })}</ul> : !waiting.length && <Empty icon={Inbox} title="All caught up">Questions and approvals will appear here.</Empty>}
+    })}</ul>
+      </section>;
+    }) : !waiting.length && <Empty icon={Inbox} title="All caught up">Questions and approvals will appear here.</Empty>}
     {waiting.length > 0 && <details className="settings-group">
       <DisclosureSummary>Drafts in progress ({waiting.length})</DisclosureSummary>
       <ul className="attention-list">{waiting.map(a => <li key={a.id}>
@@ -186,7 +195,16 @@ function digestEntry(data: State, pending: Item[], item: DigestItem, project: st
 
 export function DigestEntries({ data, items, go }: {data: State; items: Item[]; go: Go}) {
   const reviews = experimentReviews(data);
-  return <>{data.digest?.projects.map(group => {
+  const entries = data.digest?.projects.flatMap(group => group.items) ?? [];
+  const pending = entries.filter(entry =>
+    digestEntry(data,items,entry,undefined).target?.view === "approvals");
+  const counts = [pending.filter(x=>x.kind === "approval").length, pending.filter(x=>x.kind === "question").length,
+    entries.filter(x=>x.kind === "result").length];
+  return <>
+    <p className="digest-counts">{counts.map((n,i)=>n+" "+["approval","question","result"][i]+(n===1 ? "" : "s")).join(" · ")}
+      {pending.length > 0 && <button className="chat-inline-action" onClick={()=>go({view:"approvals"})}>Open Needs you</button>}
+    </p>
+    {data.digest?.projects.map(group => {
     const project = data.projects.find(p => p.id === group.project_id);
     const name = project?.name || (group.project_id ? group.name : "One-off chats");
     return <section className="digest-group" key={group.project_id || "standalone"}>

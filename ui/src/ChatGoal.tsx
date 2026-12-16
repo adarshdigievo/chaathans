@@ -44,7 +44,7 @@ export function GoalDialog({ chatId, close, changed }: {chatId: string | (() => 
     }}>
       <Field label="Objective"><textarea autoFocus required maxLength={8000} value={objective} onChange={e => setObjective(e.target.value)} /></Field>
       <Field label="Done when (optional)"><textarea maxLength={4000} value={criteria} onChange={e => setCriteria(e.target.value)} /></Field>
-      <details className="goal-limits"><summary>Timing and limits</summary>
+      <details className="goal-limits"><summary>Timing and limits <span className="meta">Every {minutes} min · Up to {limit} {limit === 1 ? "turn" : "turns"}</span></summary>
         <Field label="Minutes between turns"><input type="number" required min={1} max={1440} value={minutes} onChange={e => setMinutes(e.target.valueAsNumber || 0)} /></Field>
         <Field label="Maximum turns"><input type="number" required min={1} max={200} value={limit} onChange={e => setLimit(e.target.valueAsNumber || 0)} /></Field>
       </details>

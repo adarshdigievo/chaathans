@@ -30,6 +30,15 @@ async function main() {
     }));
     assert.equal(view.native, process.platform); assert.equal(view.node, 'undefined');
     assert.equal(view.api, 200); assert.ok(view.rendered.length > 20);
+    if (process.platform === 'win32') {
+      const menu = await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        return { hidden: !win.isMenuBarVisible(), autoHide: win.isMenuBarAutoHide() };
+      });
+      assert.deepEqual(menu, { hidden: true, autoHide: true });
+      await page.waitForSelector('.windows-overlay .workbar');
+      await page.getByRole('button', { name: 'Application menu (F10)' }).waitFor();
+    }
     // Exercise the packaged preload and trusted IPC signature with muted output.
     for (const cue of ['input', 'completion']) {
       await page.evaluate(kind => window.chaathansDesktop.previewNotificationSound(kind), cue);
@@ -84,6 +93,25 @@ async function main() {
     const {id: projectId} = await created.json();
     assert.ok(projectId, 'Opening a local project must return its ID');
     await page.getByRole('heading', { name: path.basename(project), exact: true }).waitFor();
+    if (process.platform === 'win32') {
+      const win = await app.browserWindow(page);
+      const size = await win.evaluate(w => w.getSize());
+      // Project tools add more header buttons. At high zoom they must still
+      // clear the native captions, even at the minimum window width.
+      const fits = () => {
+        const area = navigator.windowControlsOverlay.getTitlebarAreaRect();
+        const bar = document.querySelector('.workbar');
+        return area.width > 0 && area.right < innerWidth &&
+          bar.getBoundingClientRect().bottom >= area.height - 1 &&
+          bar.querySelector('.right').getBoundingClientRect().right <= area.right + 1;
+      };
+      assert.ok(await page.evaluate(fits));
+      await win.evaluate(w => { w.setSize(400, 600); w.webContents.setZoomFactor(1.5); });
+      await page.waitForFunction(() => innerWidth < 300);
+      await page.waitForFunction(fits);
+      await win.evaluate((w, [width, height]) => { w.webContents.setZoomFactor(1); w.setSize(width, height); }, size);
+      await page.waitForFunction(() => innerWidth > 719);
+    }
     await page.getByRole('button', { name: 'New chat in ' + path.basename(project), exact: true }).click();
     await page.getByLabel('Attach', { exact: true }).click();
     const chooser = page.waitForEvent('filechooser');

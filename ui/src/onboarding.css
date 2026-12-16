@@ -75,3 +75,13 @@
   .setup-page details > summary {min-height:44px;}
   .setup-page select {height:max(44px, 2em);}
 }
+
+.setup-levels:has(+ .setup-limits) {margin-bottom:0}
+.setup-limits {font-size:var(--text-small)}
+.setup-page .setup-limits > summary {display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;padding:3px 5px}
+.setup-limits > summary .disclosure-mark {width:16px;height:16px;margin:0}
+.setup-limits > summary:hover .setup-limit-link {text-decoration:underline}
+.setup-limits summary::-webkit-details-marker {display:none}
+.setup-limit-link {color:var(--accent)}
+.setup-limits .background-run-limits {margin-block:8px 0;background:none;padding:0}
+.setup-limits .run-limit-fields input {appearance:auto;width:100%;height:var(--control-height);margin:0}

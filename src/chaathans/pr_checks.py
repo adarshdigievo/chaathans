@@ -310,6 +310,12 @@ def issue_source(project, watch, repository):
             algo = hashlib.sha256 if len(oid) == 64 else hashlib.sha1
             if algo(f"blob {len(body)}\0".encode() + body).hexdigest().encode() == oid:
                 source[name] = record
+            elif os.name == "nt" and b"\r\n" in body:
+                # A clean Windows checkout may use CRLF for an LF blob. Only
+                # provide canonical bytes if the full committed object ID agrees.
+                canonical = body.replace(b"\r\n", b"\n")
+                if algo(f"blob {len(canonical)}\0".encode() + canonical).hexdigest().encode() == oid:
+                    source[name] = pr_review_source.tree_record(name, canonical)
     except (OSError, ValueError, RuntimeError):
         return {}, "Could not verify committed source in the project's local checkout."
     return source, f"Included {len(source)} eligible, unchanged tracked files at local HEAD {revision}."
@@ -414,7 +420,11 @@ async def stage_review_tree(project, repo, pull, revision, destination):
     if not blobs:
         raise SourceError("There are no eligible test inputs at the reviewed commit.")
     await asyncio.to_thread(write_test_tree, blobs, destination)
-    return {"origin":origin, "files":len(blobs), "omitted":omitted}
+    scope = {"origin":origin, "files":len(blobs), "omitted":omitted}
+    if os.name == "nt":
+        # Windows chmod cannot retain the Git executable bit in the staged tree.
+        scope["executables"] = {name for name, (_, executable) in blobs.items() if executable}
+    return scope
 
 
 async def prepare_owner_pr_feedback(store, run):
@@ -505,7 +515,10 @@ async def prepare_review_source(store, run, sensor, row, revision):
         if changed is None:
             # Old receipts listed eligible changed files below the patch summary.
             changed = coverage.get("content", "").partition("\n")[2].split(", ")
-        shared, notes = await asyncio.to_thread(pr_review_source.project, source, captured, set(filter(None, changed)))
+        shared, notes = await asyncio.to_thread(
+            pr_review_source.project, source, captured, set(filter(None, changed)),
+            executables=scope.get("executables"),
+        )
         fixture = artifacts.save(store.directory, json.dumps(shared).encode())
         detail = (f"Review workspace at {revision}: {len(shared)} readable files. "
                   f"Tests use the original {scope['files']} regular files from {scope['origin']} "

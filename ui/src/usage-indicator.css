@@ -23,3 +23,6 @@
   .side-footer .quota-popover {max-width:100%}
   .quota-trigger,.quota-indicator.in-composer .quota-trigger {min-height:44px}
 }
+
+.quota-meter {height:3px;border-radius:2px;overflow:hidden;background:var(--border);margin-block:4px}
+.quota-meter span {display:block;height:100%;background:var(--accent)}
