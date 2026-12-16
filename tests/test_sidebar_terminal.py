@@ -29,6 +29,28 @@ def test_failure_markers_can_span_every_pty_chunk_boundary(message, kind):
     assert len(scan.tail) < 64
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows executable search order")
+@pytest.mark.parametrize("name", ["python", "python.exe"])
+def test_sidebar_resolves_project_python_before_embedded_runtime(tmp_path, monkeypatch, name):
+    from chaathans import project_shell, sidebar_terminal
+
+    project = tmp_path / "Café project"
+    project.mkdir()
+    (project / "python.exe").touch()
+    interpreter = tmp_path / "Python installation/python.exe"
+    interpreter.parent.mkdir()
+    interpreter.touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(interpreter.parent))
+    monkeypatch.setattr(project_shell, "run", lambda *args, **kwargs: kwargs["argv"])
+    command = ["-B", "-m", "unittest", "test_example"]
+    request = ("run_command", project, "a" * 32, "", json.dumps([name, *command]), 80, 24)
+    assert sidebar_terminal.start(*request) == [str(interpreter), *command]
+    monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError):
+        sidebar_terminal.start(*request)
+
+
 def test_private_paste_before_prompt_never_reaches_terminal_output(tmp_path):
     # The simulated native vault deliberately prints the supplied value. Neither
     # the child PTY output nor its diagnostics should cross the public bridge.

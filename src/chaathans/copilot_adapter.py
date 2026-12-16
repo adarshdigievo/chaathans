@@ -384,6 +384,7 @@ def configure_extensions(argv, env, setup, directory, extensions):
                 continue
             # The native CLI can match the server; an ACP prompt may expose only a bare tool name.
             for marker, tool in (("chat-title-capable", "set_chat_title"),
+                                 ("visual-capable", "show_visual"),
                                  ("chat-search-capable", "search_project_chats"),
                                  ("checkout-capable", "inspect_checkout"), ("task-capable", "task_workspace")):
                 if (directory / "workspace-proposals" / marker).is_file():

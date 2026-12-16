@@ -105,3 +105,10 @@
 }
 .inspector-side .approval-inspector-actions {justify-content:flex-end;flex-wrap:wrap;}
 .inspector-side .approval-inspector-actions button {max-width:100%;white-space:normal;}
+
+.inspector-side,.inspector-sheet {container: inspector-frame / inline-size}
+@container inspector-frame (max-width: 500px) {
+  .inspector-header:has(.inspector-surface-buttons) {display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:6px}
+  .inspector-header:has(.inspector-surface-buttons) > .icon {grid-column:2;grid-row:1}
+  .inspector-header .inspector-tools:has(.inspector-surface-buttons) {grid-column:1/-1;grid-row:2;justify-self:start;max-width:100%}
+}

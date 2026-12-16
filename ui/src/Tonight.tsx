@@ -56,6 +56,7 @@ export function TonightDialog({projects, project, chat, chatId, initial = "", cl
   const scopedProject = projects.find(item => item.id === scope);
   const scopeName = chatId || scope === "chat" ? chat?.title || (project ? "New chat in " + project.name : "New one-off chat")
     : scopedProject ? "New chat in " + scopedProject.name : "New one-off chat";
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const starts = timing === "now" ? new Date() : new Date(start);
   const ends = new Date(end);
   function validate() {
@@ -92,7 +93,7 @@ export function TonightDialog({projects, project, chat, chatId, initial = "", cl
     <form onSubmit={event => { event.preventDefault(); void submit(); }}>
       {review ? <section className="tonight-preview" aria-label="Plan preview">
         <strong className="tonight-task">{instruction}</strong>
-        <div><Clock3 aria-hidden="true"/><span>{timing === "now" ? "Start now" : formatTime(starts)} → {formatTime(ends)}</span></div>
+        <div><Clock3 aria-hidden="true"/><span>{timing === "now" ? "Start now" : formatTime(starts)} → {formatTime(ends)} · {zone}</span></div>
         <div><Laptop aria-hidden="true"/><span>{host || "This host"} · {scopeName}</span></div>
         {keepAwake && <div><PlugZap aria-hidden="true"/><span>Keep awake on AC power during this plan</span></div>}
         {quiet && <div><Moon aria-hidden="true"/><span>Quiet until the plan ends</span></div>}
@@ -111,6 +112,7 @@ export function TonightDialog({projects, project, chat, chatId, initial = "", cl
           </select></Field>
           <Field label="End by"><input required type="datetime-local" value={end} onChange={event => setEnd(event.target.value)}/></Field>
         </div>
+        <p className="meta">Times in {zone}{Number.isFinite(ends.getTime()) && ends.toDateString() !== starts.toDateString() ? " · Ends " + ends.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"}) : ""}</p>
         {timing === "later" && <Field label="Start at"><input required type="datetime-local" value={start}
           onChange={event => setStart(event.target.value)}/></Field>}
         <Field label="What should the agent report back?"><textarea rows={2} maxLength={2000} value={digest}

@@ -368,6 +368,7 @@ def project_repo(store, project_id, repository):
             "--get",
             "remote.origin.url",
         ],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=5,

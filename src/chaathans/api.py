@@ -7,6 +7,7 @@ import hashlib
 import os
 import secrets
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -52,7 +53,7 @@ from .models import (
     WatchEdit,
 )
 from .paths import git_project
-from . import chat_files, project_picker, source_checkout, visual_attachments
+from . import chat_files, chat_visual, project_picker, source_checkout, visual_attachments
 from .store import Problem, Store, now
 from .watches import deadline
 
@@ -853,6 +854,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     async def send_message(identifier: str, body: MessageCreate, request: Request):
         return await host().message(identifier, body, from_desktop(request), owner_submitted=True)
 
+    @app.get("/api/messages/{identifier}/visual")
+    async def visual(identifier: str, request: Request):
+        if request.headers.get("sec-fetch-dest") != "iframe" or not host().saved_preferences()["dynamic_chat_ui"]:
+            raise Problem(404, "Open a visual in a chat with Dynamic chat UI enabled.")
+        return chat_visual.document(db(), identifier)
+
     @app.post("/api/messages/{identifier}/undo-memory")
     async def undo_learned_preference(identifier: str, memory_id: str | None = None):
         from .memory_proposals import undo_feedback
@@ -1061,6 +1068,11 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.post("/api/runs/{identifier}/answer")
     async def answer(identifier: str, body: dict):
         return host().answer(identifier, body)
+
+    @app.get("/api/schedules/preview")
+    async def schedule_preview(cron: str = Query(max_length=256), zone: str = Query(max_length=128)):
+        due = await asyncio.to_thread(schedules.next_occurrence, cron.strip(), zone.strip(), datetime.now(timezone.utc))
+        return {"next_run": due}
 
     @app.post("/api/watches", status_code=201)
     async def create_watch(request: WatchCreate):

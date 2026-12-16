@@ -115,6 +115,10 @@ if (inbox === "--list-tools") {
       {argv:{type:"array",minItems:1,items:{type:"string"}}, runner:{enum:["configured"]}}, []],
     ["set_chat_title", "Set a short sidebar title that summarizes the user's task in this conversation. Use plain text.",
       {title:{type:"string",minLength:1,maxLength:72}}, ["title"]],
+    ["show_visual", "Optionally attach one compact explanatory diagram, chart or interactive demo below your final answer. Use only when it adds understanding. For an interactive concept, let the user change a parameter or step through it. No files or permanent tools. State the takeaway in your answer without pasting the HTML.",
+      {title:{type:"string",minLength:1,maxLength:80,description:"Short plain title. The host provides the title and reset control."},
+       html:{type:"string",minLength:1,maxLength:12000,description:"Self-contained HTML fragment, up to 12 KB. Inline style, SVG and vanilla script work. Fit a narrow chat, ideally under 420px tall. Use responsive widths, accessible labels and the provided CSS variables --text, --muted, --accent, --border, --surface. No viewport heights, external assets, network, links, sensitive data, free-text fields or workspace actions."}},
+      ["title","html"]],
     ["inspect_checkout", "Read the current project checkout through the Chaathans Git inspector. Use head for its branch and commit, status for staged, unstaged and untracked paths, or diff for one project file. This reads local state and makes no changes.",
       {action:{enum:["head","status","diff"]},path:{type:"string",maxLength:1000},scope:{enum:["all","staged","unstaged","untracked"]}}, ["action"]],
     ["workspace_terminal", "Run a command in the sidebar of this desktop chat. Use the named directory and Git actions, or run_command with the program and each argument in argv. The owner reviews custom commands once. For save_credential pass only a key_name, such as SDK_TEST_KEY. The user enters the value privately and receives a vault reference. Terminal output stays in the sidebar. Set report_failure:true on a custom command to ask the owner to share a recognized failure category. If the user types in the terminal, only its exit status is returned. Use wait_ms:0 to get a request_id immediately. Poll wait with that ID for status or exit code. Running means the process started. For a development server, inspect its loopback URL with workspace_browser. Use stop with the same ID to terminate your running custom command, then wait for its exit. Only for an explicit keep-running request, pass keep_alive with a name and the requested deadline (until, with time zone). Restart throughout the requested period by default. Only set max_restarts to a number if the user specifies a retry count; null also means retry until the deadline or Stop. Omit until for an open-ended request. The approved preview lives beyond this turn. Use list_previews for status and the reported loopback origin (if printed); inspect it with workspace_browser. Use stop_preview in this chat to end recovery.",
@@ -323,6 +327,7 @@ if (inbox === "--list-tools") {
       (tool) => (!["list_peer_models", "ask_peer", "ask_peers", "read_peer"].includes(tool.name) || fs.existsSync(path.join(inbox, "peer-capable")))
         && (tool.name !== "read_review_file" || fs.existsSync(path.join(inbox, "frozen-review-capable")))
         && (tool.name !== "set_chat_title" || fs.existsSync(path.join(inbox, "chat-title-capable")))
+        && (tool.name !== "show_visual" || fs.existsSync(path.join(inbox, "visual-capable")))
         && (tool.name !== "inspect_checkout" || fs.existsSync(path.join(inbox, "checkout-capable")))
         && (!["describe_interface","customize_interface"].includes(tool.name) || fs.existsSync(path.join(inbox, "peer-capable")))
         && (tool.name !== "propose_project_automation" || fs.existsSync(path.join(inbox, "project-automation-capable")))
@@ -341,6 +346,8 @@ if (inbox === "--list-tools") {
       throw Error("Unknown workspace tool");
     if (params.name === "set_chat_title" && !fs.existsSync(path.join(inbox, "chat-title-capable")))
       throw Error("This chat is not waiting for a title.");
+    if (params.name === "show_visual" && !fs.existsSync(path.join(inbox, "visual-capable")))
+      throw Error("Visuals are unavailable in this turn.");
     if (params.name === "inspect_checkout" && !fs.existsSync(path.join(inbox, "checkout-capable")))
       throw Error("Open an interactive chat in the Git project you want to inspect.");
     if (params.name === "read_github_feedback") {
@@ -394,7 +401,7 @@ if (inbox === "--list-tools") {
       throw Error("Commands require a disposable experiment workspace.");
     const interfaceProposal = params.name === "customize_interface" && ["settings", "project_sidebar"].includes(params.arguments?.kind);
     const liveProposal = params.name === "propose_rule" || (params.name === "propose_watch" && fs.existsSync(path.join(inbox, "peer-capable")));
-    if (task || frozenRead || prTests || experiment || interfaceProposal || liveProposal || ["set_chat_title", "list_peer_models", "ask_peer", "ask_peers", "read_peer", "search_project_chats", "describe_interface", "notebook_pages", "workspace_browser", "workspace_terminal", "inspect_checkout"].includes(params.name)) {
+    if (task || frozenRead || prTests || experiment || interfaceProposal || liveProposal || ["set_chat_title", "show_visual", "list_peer_models", "ask_peer", "ask_peers", "read_peer", "search_project_chats", "describe_interface", "notebook_pages", "workspace_browser", "workspace_terminal", "inspect_checkout"].includes(params.name)) {
       const search = params.name === "search_project_chats";
       if (search && !fs.existsSync(path.join(inbox, "chat-search-capable")))
         throw Error("Project chat search is unavailable in this session");
@@ -416,7 +423,7 @@ if (inbox === "--list-tools") {
       if (Buffer.byteLength(body) > (params.name === "notebook_pages" ? 256000 : interfaceProposal || liveProposal ? 64000 : 16000))
         throw Error("Workspace request is too long");
       fs.writeFileSync(base + ".part", body, { mode: 0o600, flag: "wx" });
-      const extension = {task_workspace:".task", read_review_file:".frozen", propose_rule:".memory", propose_watch:".watch", run_pr_tests:".prtests", read_pr_file:".prfile", set_chat_title:".title", workspace_terminal:".terminal", inspect_checkout:".checkout", run_experiment_command:".experiment", workspace_browser:".browser", search_project_chats:".search", describe_interface:".interface", customize_interface:".customization", notebook_pages:".pages", list_peer_models:".peer", ask_peer:".peer", ask_peers:".peer", read_peer:".peer"}[params.name];
+      const extension = {task_workspace:".task", read_review_file:".frozen", propose_rule:".memory", propose_watch:".watch", run_pr_tests:".prtests", read_pr_file:".prfile", set_chat_title:".title", show_visual:".visual", workspace_terminal:".terminal", inspect_checkout:".checkout", run_experiment_command:".experiment", workspace_browser:".browser", search_project_chats:".search", describe_interface:".interface", customize_interface:".customization", notebook_pages:".pages", list_peer_models:".peer", ask_peer:".peer", ask_peers:".peer", read_peer:".peer"}[params.name];
       fs.renameSync(base + ".part", base + extension);
       try {
         const phases = experiment && params.arguments?.compare ? 2 : 1;

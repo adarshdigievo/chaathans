@@ -9,7 +9,7 @@
 .experiment-commands ul {padding-inline-start:15px;}
 .experiment-metrics {width:100%; border-collapse:collapse; margin:8px 0; text-align:start; font-size:var(--text-small);}
 .experiment-metrics th, .experiment-metrics td {text-align:end; padding:4px; border-block-end:1px solid var(--border); font-variant-numeric:tabular-nums; overflow-wrap:anywhere;}
-.experiment-metrics th:first-child {text-align:start;}
+.experiment-metrics th:first-child {text-align:start;padding-inline-start:0;}
 .experiment-metrics thead, .experiment-metrics small {color:var(--muted); font-weight:400;}
 .experiment-metrics small {display:block;}
 .experiment-checks summary {display:flex; align-items:baseline; gap:6px; padding-block:4px; cursor:pointer; list-style:none; font-size:var(--text-small);}
@@ -21,7 +21,7 @@
 .experiment-exit {margin-inline-start:auto; flex-shrink:0; color:var(--muted); font-variant-numeric:tabular-nums;}
 .experiment-exit[data-outcome="passed"] {color:var(--ok);}
 .experiment-exit[data-outcome="failed"] {color:var(--danger);}
-.experiment-files ul {margin:4px 0; padding-inline-start:20px; font-size:var(--text-small);}
+.experiment-files ul {margin:4px 0; list-style:none; padding:0; font-size:var(--text-small);}
 .experiment-decision-label, .experiment-feedback span {font-size:var(--text-small); color:var(--muted);}
 .experiment-feedback {display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-block-start:10px;}
 .experiment-feedback button {display:inline-flex; align-items:center; gap:5px;}
@@ -38,3 +38,17 @@
 .watch-dismiss-options {position:relative; font-size:var(--text-small); color:var(--muted);}
 .watch-dismiss-options summary {cursor:pointer; padding:4px;}
 .watch-dismiss-options[open] button {position:relative; display:block; margin-block:4px; white-space:normal;}
+
+.experiment-files li {display:flex;align-items:baseline;gap:4px;flex-wrap:wrap;padding-block:3px;min-width:0}
+.experiment-patch {margin-inline-start:auto;max-width:100%}
+.experiment-patch[open] {width:100%}
+.experiment-patch summary,.experiment-warning button {color:var(--accent);font-size:inherit;padding:0;min-height:0}
+.experiment-patch pre.diff-view {max-height:18rem;overflow:auto;max-width:100%}
+.experiment-warning {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;color:var(--danger);font-size:var(--text-small);margin:10px 0;overflow-wrap:anywhere}
+@container chat-pane (max-width:480px) {
+  .experiment-metrics td,.experiment-metrics th {padding:2px}
+  .experiment-result {padding-block-start:5px}
+  .experiment-metrics {margin-block:4px}
+  .experiment-feedback {margin-block-start:6px}
+  .experiment-metrics {font-size:max(11px, var(--text-small) - 1px)}
+}

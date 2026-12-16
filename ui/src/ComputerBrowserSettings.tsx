@@ -99,6 +99,12 @@ export function ComputerBrowserSettings({preferences, save, busy, configureTools
           <Camera aria-hidden="true"/>Capture a window
         </button>
       </header>
+      {mac && bridge?.getAppshotSettings && <div className="settings-row">
+        <div><strong>Screen Recording</strong><p>{settings?.screenPermission === "denied" ? "Access denied. Allow Chaathans in System Settings, then try capturing again." : settings ? screenStatus[settings.screenPermission] : "Checking macOS permission…"}</p></div>
+        {bridge.openScreenRecordingSettings && <button type="button" className="secondary" onClick={() => {
+          void bridge.openScreenRecordingSettings!().catch(cause => setError(asText(cause)));
+        }}>Open System Settings</button>}
+      </div>}
       <div className="settings-row">
         <label htmlFor="chat-image-previews"><strong>Show image previews in chat</strong></label>
         <input id="chat-image-previews" type="checkbox" role="switch" disabled={busy}
@@ -121,12 +127,6 @@ export function ComputerBrowserSettings({preferences, save, busy, configureTools
       </div>}
       {hint && <p role="status" className="meta">{hint}</p>}
       {(settings?.shortcutError || (settings?.shortcut && !settings.shortcutActive)) && <p role="status" className="inline-error">{settings.shortcutError || "Shortcut inactive. Choose a different combination."}</p>}
-      {mac && bridge?.getAppshotSettings && <div className="settings-row">
-        <div><strong>Screen Recording</strong><p>{settings ? screenStatus[settings.screenPermission] : "Checking macOS permission…"}</p></div>
-        {bridge.openScreenRecordingSettings && <button type="button" className="secondary" onClick={() => {
-          void bridge.openScreenRecordingSettings!().catch(cause => setError(asText(cause)));
-        }}>Open System Settings</button>}
-      </div>}
       {mac && bridge?.captureWindow && <div className="settings-row">
         <div><strong>Read visible text</strong><p>Include editable text recognized in the captured image.</p></div>
         <input type="checkbox" role="switch" aria-label="Include visible text in Appshots" disabled={busy}

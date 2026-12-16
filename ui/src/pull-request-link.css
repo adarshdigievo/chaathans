@@ -46,3 +46,14 @@
 @media (pointer: coarse) {
   .work-pr-link { min-height: 40px; }
 }
+
+.chat-run-status .status-count {display:none}
+@container workspace-heading (max-width: 760px) {
+  .workbar :is(.crumb-project,.crumb-sep), .workbar .header-actions:not(:popover-open) .tool-button span {display:none}
+  .workbar .title {flex:1;max-width:none}
+}
+@container workspace-heading (max-width: 470px) {
+  .mac .workbar .surface-launcher .surface-primary {display:none}
+  .chat-run-status .status-count {display:inline}
+  .chat-run-status .status-label {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}

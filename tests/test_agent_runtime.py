@@ -185,6 +185,8 @@ for line in sys.stdin:
 
 @pytest.fixture
 def native(tmp_path, monkeypatch):
+    # The adapter is a stub. Never link a developer's real Codex account into its session.
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "fixture-codex"))
     project = tmp_path / "project"
     project.mkdir()
     store = tmp_path / "state"
@@ -574,6 +576,102 @@ def test_restore_uses_advertised_capabilities(native, resume, load, error, metho
             await runtime.close_sessions()
 
     asyncio.run(exercise())
+
+
+def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native):
+    native["session_dir"].mkdir()
+    (native["session_dir"] / "restore.json").write_text('{"capabilities": {}}')
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            previous = None
+            for enabled in (False, True, True, False):
+                result = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit, resume_id=previous,
+                                                 extensions={"dynamic_chat_ui": True} if enabled else {})
+                assert ("show_visual" in json.loads(result["text"])[1]["text"]) == enabled
+                assert previous is None or result["session_id"] == previous
+                previous = result["session_id"]
+                assert not list(native["session_dir"].glob("*/workspace-proposals/visual-capable"))
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert (native["session_dir"] / "lifecycle").read_text().splitlines() == ["session/new", "session/load", "session/load"]
+
+
+def test_visual_toggle_bounds_session_restore_and_cleans_up(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+
+    async def emit(_event):
+        pass
+
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    async def run():
+        try:
+            first = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit)
+            monkeypatch.setattr(runtime.Session, "open", stalled)
+            monkeypatch.setattr(runtime, "SESSION_REOPEN_TIMEOUT", 0.05)
+            with pytest.raises(AgentError, match="timed out.*visual"):
+                await asyncio.wait_for(runtime.run_agent(
+                    **native, prompt="inspect-blocks", emit=emit, resume_id=first["session_id"],
+                    extensions={"dynamic_chat_ui": True}), 3)
+            assert not list(root.glob("*/workspace-proposals/visual-capable"))
+            assert not any(directory.is_relative_to(root) for directory in runtime.SESSIONS)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+
+
+def test_visual_toggle_without_restore_does_not_advertise_an_uncached_tool(native):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "restore.json").write_text('{"capabilities":{"loadSession":false}}')
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            for enabled in (False, True):
+                result = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit,
+                                                 extensions={"dynamic_chat_ui": enabled})
+                assert "show_visual" not in json.loads(result["text"])[1]["text"]
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert (root / "lifecycle").read_text().splitlines() == ["session/new"]
+
+
+def test_native_command_does_not_reload_visual_session(native):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "command-catalog").touch()
+    (root / "restore.json").write_text('{"capabilities":{}}')
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            options = {"native_owner_tools": True, "dynamic_chat_ui": True}
+            for command in (None, "/status", None):
+                result = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit, native_command=command,
+                                                 extensions={"native_owner_tools": True} if command else options)
+                if not command:
+                    assert "show_visual" in json.loads(result["text"])[1]["text"]
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert (root / "lifecycle").read_text().splitlines() == ["session/new"]
 
 
 @pytest.mark.parametrize(("provider", "name"), [("codex", "Codex"), ("claude", "Claude")])
@@ -1044,7 +1142,8 @@ def test_disposable_source_filters_links_private_files_and_credentials(tmp_path)
     outside.write_text("outside")
     (p / "linked.py").symlink_to(outside)
     os.link(outside, p / "hard.py")
-    os.mkfifo(p / "fifo.txt")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(p / "fifo.txt")
     (p / ".git").mkdir()
     (p / ".git" / "a.txt").write_text("hidden")
     (p / "config.json").write_text(

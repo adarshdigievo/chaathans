@@ -171,7 +171,8 @@ def changed_quote_digest(project_path, cwd, finding):
     if not candidate.is_absolute() or candidate.resolve() != candidate:
         return False
     registered = git_actions.git(project, "worktree", "list", "--porcelain", "-z", env=project_inspect.LOCAL_GIT_ENV)
-    if b"worktree " + os.fsencode(candidate) not in registered.split(b"\0"):
+    # Git for Windows reports worktree paths with forward slashes.
+    if b"worktree " + os.fsencode(candidate.as_posix()) not in registered.split(b"\0"):
         return False
     root = project_inspect.checkout_root(candidate)
     file = project_inspect.read_file(root, finding["file"])

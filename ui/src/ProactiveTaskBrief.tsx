@@ -1,3 +1,4 @@
+import { cadence } from "./scheduleTime";
 import { Info } from "lucide-react";
 import { useId, useState } from "react";
 import { routeHash, type ChatDetail, type Run, type State, type Watch } from "./types";
@@ -126,6 +127,8 @@ export function ProactiveTaskBrief({chat, data, run}: {chat:ChatDetail; data:Sta
   const brief = proactiveTaskBrief(chat, data, run);
   if (!brief) return null;
   const watch = brief.watch;
+  const schedule = watch?.kind === "schedule" && !watch.role_retired;
+  const link = watch && routeHash({view:"watches", id:watch.id, project:watch.project_id || undefined, chat:watch.chat_id || undefined});
   return <section className="proactive-task-brief" aria-label="Task purpose" onKeyDown={event => {
     if (event.key === "Escape" && expanded) {
       event.preventDefault();
@@ -135,13 +138,16 @@ export function ProactiveTaskBrief({chat, data, run}: {chat:ChatDetail; data:Sta
   }}>
     <div className="task-brief-heading"><strong>{brief.label}</strong>
       <button className="icon" type="button" title="About this task" aria-label="About this task" aria-expanded={expanded}
-        aria-controls={helpId} onClick={() => setExpanded(!expanded)}><Info aria-hidden="true" size={15}/></button></div>
+        aria-controls={helpId} onClick={() => setExpanded(!expanded)}><Info aria-hidden="true" size={15}/></button>
+      {schedule && <><span>{[cadence(watch.cron),watch.timezone].filter(Boolean).join(" · ")}</span>
+        <a href={link}>Manage schedule</a></>}
+    </div>
     <p className={expanded ? "" : "task-brief-collapsed"}>{brief.task}</p>
     {brief.verification && <p className="meta" role="status">{brief.verification}</p>}
     {brief.result && <p className={"task-brief-finding" + (expanded ? "" : " task-brief-collapsed")}><strong>Result</strong> {brief.result}</p>}
     <div id={helpId} className="task-brief-help" hidden={!expanded}>
       <p>{brief.why}</p>
-      {watch && !watch.role_retired && <a href={routeHash({view:"watches", id:watch.id, project:watch.project_id || undefined, chat:watch.chat_id || undefined})}>Open watch</a>}
+      {watch && !watch.role_retired && !schedule && <a href={link}>Open watch</a>}
     </div>
   </section>;
 }

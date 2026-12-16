@@ -1,3 +1,4 @@
+import { DiffBlock } from "./controls";
 import { suggestedPrompt } from "./suggestedPrompt";
 import { draftStorage } from "./draftStorage";
 import { AttachMenu, ComposerAgentMenu } from "./ComposerMenus";
@@ -33,6 +34,7 @@ import { progressSections, RunProgress, WorkingTime } from "./RunProgress";
 import { ActivePreviews } from "./ActivePreviews";
 import { ProactiveTaskBrief } from "./ProactiveTaskBrief";
 import { TurnMeta } from "./TurnMeta";
+import { ChatVisual } from "./ChatVisual";
 import { ChatActionButton, ResponseActions, ResponseCodeBlock } from "./ResponseActions";
 import { ExtensionPreview } from "./ExtensionDocument";
 import { ExtensionLaunchers } from "./InterfaceExtensions";
@@ -134,6 +136,8 @@ export function ApprovalCard({
   const [instructions, setInstructions] = useState("");
   const inspector = useInspectorSource(a.title);
   const title = approvalPath(a.title, a.path);
+  const patch = inInbox && a.kind === "file_edit" && a.diff ? a.diff.trimEnd().split("\n") : [];
+  const previewLines = 12;
   const description = approvalPath(a.description || "", a.path);
   const push = a.tool === "draft_git_action" && a.value?.action === "push" ? a.value : null;
   const githubReply = a.tool === "draft_github_reply";
@@ -151,7 +155,7 @@ export function ApprovalCard({
         ? "Approve and push to origin"
         : a.tool === "customize_interface" && a.value?.kind === "project_sidebar" ? "Apply sidebar changes"
         : prCheckout ? "Apply to PR checkout"
-        : a.kind === "file_edit" && (run?.experiment || run?.github_work) ? "Apply to project" : "Approve local action";
+        : a.kind === "file_edit" && (run?.experiment || run?.github_work) ? "Apply to project" : patch.length ? "Apply file edit" : "Approve local action";
   async function decide(verb: string, payload: {comment?: string} = {}) {
     setPending(true);
     setError("");
@@ -194,6 +198,10 @@ export function ApprovalCard({
         {a.followup_watch ? <FollowupWatchPreview approval={a} finding={a.followup_watch}/> : preview ?? (a.description && <p className="approval-review-description">{description.content}</p>)}
       </>}
       {a.path && !title.matched && !description.matched && <code className="approval-path">{a.path}</code>}
+      {patch.length > 0 && <div className="inbox-diff">
+        <DiffBlock text={patch.slice(0, previewLines).join("\n")}/>
+        {patch.length > previewLines && <small className="meta">{patch.length-previewLines} more lines in the full diff</small>}
+      </div>}
       {inInbox && run?.experiment_result && <ExperimentChecks result={run.experiment_result}/>}
       {a.status === "unconfirmed" && <p>Chaathans lost confirmation. Check the destination before creating another draft.</p>}
       <div className="approval-review-footer">
@@ -211,7 +219,7 @@ export function ApprovalCard({
             draftFollowup("Recheck " + JSON.stringify(a.path || a.title) + " against the current checkout. Test the proposed change again and show me the updated diff and results for review.")
           }>Draft a follow-up</button>}
           <button className="approval-review-details" aria-expanded={inspector.active} onClick={e => inspector.toggle(e.currentTarget)}>
-            <ChevronRight className="disclosure-mark" aria-hidden="true" />{inspector.active ? "Close details" : (run?.experiment || run?.github_work) && a.diff ? "View diff" : "Review details"}
+            <ChevronRight className="disclosure-mark" aria-hidden="true" />{inspector.active ? "Close details" : patch.length ? "View full diff" : (run?.experiment || run?.github_work) && a.diff ? "View diff" : "Review details"}
           </button>
           {openChat && <button className="approval-review-chat" aria-label="Open chat" title="Open chat" onClick={openChat}><MessageSquare aria-hidden="true"/></button>}
           {a.followup_run_id && <a href={routeHash({view:"chat",id:a.chat_id,run:a.followup_run_id})}>Open follow-up</a>}
@@ -1401,6 +1409,9 @@ export function Transcript({
               {m.mode === "answer" && m.question && <blockquote className="answered-question">{m.question}</blockquote>}
               {m.role === "assistant" ? !updatedDecision && (revised ? <details className="earlier-watch-result">
                 <summary>Original result</summary>{agentText}</details> : agentText) : userBody}
+              {data.preferences.dynamic_chat_ui && finishedReply && m.visual_title && !updatedDecision &&
+                r?.status === "completed" && r.final_message_id === m.id &&
+                <ChatVisual messageId={m.id} title={m.visual_title}/>}
               {!m.sourceId && (m.memory_undo || m.learned_memories?.length) ?
                 <FeedbackReceipts message={m} memories={data.memories} changed={changed}/> : null}
               {!m.sourceId && m.proposal && !pinnedIds.has(m.proposal.approval_id || "") && renderProposal(m)}
@@ -1493,6 +1504,7 @@ function RelatedChats({
     );
   return (
     <Dialog title="Add related chats" onClose={onClose}>
+      <p className="meta context-limit">Each selected chat shares excerpts from its last 4 messages, up to 1,200 characters per message.</p>
       <input
         className="search-input"
         aria-label="Find a chat"
@@ -1543,6 +1555,8 @@ function RelatedChats({
 export function Composer({
   footerRef,
   signInNotice,
+  openAgentSetup,
+  goToQuestion,
   startsImportedSession,
   configuredModel,
   configuredEffort,
@@ -1578,6 +1592,8 @@ export function Composer({
 }: {
   footerRef?: Ref<HTMLDivElement>;
   signInNotice?: React.ReactNode;
+  openAgentSetup?: () => void;
+  goToQuestion?: () => void;
   startsImportedSession?: boolean;
   configuredModel?: string;
   configuredEffort?: string;
@@ -1761,7 +1777,7 @@ export function Composer({
   const [dismissedPrompt, dismissPrompt] = useState<string>();
   const replyId = promptHistory?.at(-1)?.id;
   const followup = useMemo(() => suggestedPrompt(promptHistory, chatRuns), [promptHistory, chatRuns]);
-  const ghost = replyId && replyId !== dismissedPrompt && !busy && !posting && !running && !signInNotice
+  const ghost = replyId && replyId !== dismissedPrompt && !busy && !posting && !running
     && draft.ready && !draftText && !attached.length && !draft.files.length ? followup : undefined;
   function acceptPrompt() {
     if (!ghost || latestText.current) return;
@@ -1901,7 +1917,7 @@ export function Composer({
       setPosting(false);
     }
   }
-  const agentProps={providers,provider,selection,savedSelections:agentChoices,fullAccess:requested === "full",
+  const agentProps={providers,provider,selection,openAgentSetup,configuredEffort,savedSelections:agentChoices,fullAccess:requested === "full",
     configuredModel:selectedModel || undefined,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
   const attachment=<AttachMenu busy={busy || posting || !draft.ready} chooseFiles={()=>fileInput.current?.click()}
     chooseChat={()=>setPicking(true)} hasChats={related.length>0}/>;
@@ -1909,6 +1925,10 @@ export function Composer({
   return (
     <div className="compose-wrap">
       {signInNotice}
+      {goToQuestion && queueSelected && <p className="compose-session-notice setup-hint">
+        <span>This follow-up will wait for your answer.</span>
+        <button className="chat-inline-action" type="button" onClick={goToQuestion}>Go to question</button>
+      </p>}
       {startsImportedSession && <p id={hintId + "-session"} className="compose-session-notice">
         Your next message starts a new session using this chat as context.
       </p>}
@@ -1960,7 +1980,7 @@ export function Composer({
           rows={2}
           maxLength={64000}
           placeholder={
-            restoring ? "Opening draft…" : queueSelected ? "Write a follow-up for the next turn…" : running ? "Guide the current run…" : ghost || "Message your agent…"
+            restoring ? "Opening draft…" : queueSelected ? "Write a follow-up for the next turn…" : running ? "Guide the current run…" : ghost || "Message your agent or type / for commands…"
           }
           value={prose}
           onChange={(e) => {

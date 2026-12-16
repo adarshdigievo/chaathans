@@ -51,7 +51,9 @@ export function ExperimentCoverage({projects, watches, save, openWatches}: {
   const project = projects.find(p => p.id === selected);
   const qualifiers = folderQualifiers(projects);
   return <details className="settings-group">
-    <DisclosureSummary>Local experiments <span className="meta">{eligible.length} of {projects.length} projects eligible</span></DisclosureSummary>
+    <DisclosureSummary><span className="section-summary"><strong>Local experiments</strong>
+      {eligible.length > 0 && <small>{eligible.slice(0,3).map(p=>p.name).join(", ")}{eligible.length>3 ? " +"+(eligible.length-3)+" more" : ""}</small>}
+    </span><span className="meta">{eligible.length} of {projects.length} projects eligible</span></DisclosureSummary>
     {projects.length ? <>
       <DestinationField label="Project" value={project?.id ?? ""} change={setSelected} groups={[
         {choices:[{id:"",name:"Choose a project…"}]},

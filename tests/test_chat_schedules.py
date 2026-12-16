@@ -1,4 +1,6 @@
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -280,3 +282,16 @@ def test_failed_automatic_report_can_be_read_then_retried_and_next_tick_runs(tmp
         tick()
         eventually(lambda: (http.get(url).json()["latest_result_id"] != failed_id))
         assert len(recent()) == 2
+
+def test_schedule_preview_uses_selected_zone_without_creating_a_watch(tmp_path):
+    with client(tmp_path / "state", Runtime()) as http:
+        before = http.get("/api/state").json()["watches"]
+        zone = "Asia/Kolkata"
+        endpoint = "/api/schedules/preview"
+        response = http.get(endpoint, params={"cron": "30 10 * * 2", "zone": zone})
+        assert response.is_success
+        local = datetime.fromisoformat(response.json()["next_run"]).astimezone(ZoneInfo(zone))
+        assert (local.weekday(), local.hour, local.minute) == (1, 10, 30)
+        for cron, tz in [("bad cron", zone), ("0 9 * * *", "Invalid/Timezone")]:
+            assert http.get(endpoint, params={"cron": cron, "zone": tz}).status_code == 422
+        assert http.get("/api/state").json()["watches"] == before

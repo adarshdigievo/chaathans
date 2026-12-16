@@ -101,6 +101,8 @@ function WorkSection({section, filters, refresh, force, account, open, connectio
             <Icon className={"gw-mark gw-mark-"+state} aria-label={state+" "+(item.kind === "pr" ? "pull request" : "issue")} role="img"/>
             <span><strong>{item.title} <span className="gw-number">#{item.number}</span></strong>
               <small>{item.repository}{item.updated_at && <><span aria-hidden="true"> · </span><time dateTime={item.updated_at} title={new Date(item.updated_at).toLocaleString()}>{relative(item.updated_at)}</time></>}</small>
+              {item.kind === "pr" && <small>{[item.author && "@"+item.author,
+                item.comments+" "+(item.comments===1 ? "comment" : "comments")].filter(Boolean).join(" · ")}</small>}
             </span>
           </button>
         </li>;

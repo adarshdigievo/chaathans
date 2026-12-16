@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,74 @@ from chaathans.paths import digest
 from chaathans.store import Problem, Store
 from test_core_api import Runtime, client, eventually, post, recommend_review
 from test_git_actions import repo, run as git
+
+
+def test_github_checkout_line_endings_do_not_hide_other_changes():
+    from chaathans.drafts import windows_github_base
+
+    expected = digest(b"first\nsecond\n")
+    assert windows_github_base(b"first\r\nsecond\r\n", expected) == (os.name == "nt")
+    assert not windows_github_base(b"first\r\nsecond!\r\n", expected)
+    assert not windows_github_base(b"first\r\nsecond", expected)
+    assert not windows_github_base(b"binary\0\r\n", digest(b"binary\0\n"))
+    assert not windows_github_base(None, expected)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows checkout line endings")
+@pytest.mark.parametrize("source", ["local", "github", "feedback"])
+def test_windows_draft_keeps_crlf_and_records_actual_digest(tmp_path, monkeypatch, source):
+    from contextlib import closing
+    from chaathans import drafts
+
+    root = tmp_path / "project"
+    root.mkdir()
+    target = root / "run.cmd"
+    target.write_bytes(b"@echo off\r\necho old\r\n")
+    original = target.read_bytes()
+    expected = b"@echo off\r\necho new\r\n"
+    monkeypatch.setattr(drafts, "matches_github_project", lambda *args: True)
+    with closing(Store(tmp_path / "data")) as store:
+        project = store.add("project", path=str(root.resolve()), name="test")
+        run = store.add("run", project_id=project["id"], chat_id="chat", status="completed",
+                        github_work={"local": None, "github": "issue", "feedback": "feedback_fix"}[source])
+        base = original if source == "local" else original.replace(b"\r\n", b"\n")
+        if source == "feedback":
+            monkeypatch.setattr(drafts.github_drafts, "original", lambda *args: (base, {"ref": "test"}))
+            monkeypatch.setattr(drafts.github_drafts, "checkout_hint", lambda _: "Ready")
+            monkeypatch.setattr(drafts.github_drafts, "require_checkout", lambda *args: root)
+        proposal = drafts.create_draft(store, run, {"path": "run.cmd", "base_sha256": digest(base),
+                                                   "content": "@echo off\necho new\n"})
+        assert proposal["status"] != "stale"
+        assert "-@echo off" not in proposal["diff"]
+        if source == "local":
+            assert proposal["content"].encode() == expected
+        store.update("approval", proposal["id"], status="pending")
+        receipt = drafts.apply_draft(store, proposal["id"])
+        assert target.read_bytes() == expected
+        assert receipt["result_sha256"] == digest(expected)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows checkout line endings")
+@pytest.mark.parametrize("name, original, requested", [
+    ("run.sh", b"#!/bin/sh\r\ntrue\r\n", "#!/bin/sh\ntrue\n"),
+    ("notes.txt", b"one\r\ntwo\r\n", "one\ntwo\n"),
+])
+def test_windows_preserves_requested_lf_for_shell_scripts_and_normalization(tmp_path, name, original, requested):
+    from contextlib import closing
+    from chaathans import drafts
+
+    project = tmp_path / "project"
+    project.mkdir()
+    target = project / name
+    target.write_bytes(original)
+    with closing(Store(tmp_path / "data")) as store:
+        item = store.add("project", path=str(project.resolve()), name="test")
+        run = store.add("run", project_id=item["id"], chat_id="chat", status="completed")
+        proposal = drafts.create_draft(store, run, {"path": name, "base_sha256": digest(target.read_bytes()),
+                                                   "content": requested})
+        assert proposal["content"] == requested
+        drafts.apply_draft(store, proposal["id"])
+        assert target.read_bytes() == requested.encode()
 
 
 def seed(store, project, chat, value, **writer_fields):

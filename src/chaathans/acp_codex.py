@@ -280,8 +280,15 @@ enabled = false
             config += f"[mcp_servers.{json.dumps(server['name'])}.{table}]\n"
             for item in items:
                 config += f"{json.dumps(item['name'])} = {json.dumps(item['value'], ensure_ascii=False)}\n"
+    if os.name == "nt":
+        # Private CODEX_HOME profiles have no elevated sandbox setup. MXC supports
+        # named, restricted read profiles without sharing user sandbox state.
+        config += '\n[windows]\nsandbox = "mxc"\n'
+        for key in ("SystemDrive", "WINDIR", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "COMSPEC"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     config_path = home / "config.toml"
-    config_path.write_text(config)
+    config_path.write_text(config, encoding="utf-8")
     config_path.chmod(0o600)
     env.update(
         CODEX_PATH=str(cli),

@@ -28,7 +28,7 @@
 .question-choices label:has(input:checked){background:var(--selected)}
 .question-choices label:hover,.compose-attach button:hover,.picker-providers button:hover,.model-results button:hover{background:var(--hover)}
 @media(pointer:coarse){.queued-item button,.compose-attach summary,.compose-agent-trigger,.question .question-choices label{min-height:40px;}}
-.chat-action-list{display:grid;gap:2px}.chat-action-list button{display:flex;align-items:center;gap:10px;text-align:left;border:0;background:transparent;padding:9px 6px;width:100%;color:inherit}.chat-action-list button:hover{background:var(--hover)}
+.chat-action-list{display:grid;gap:2px}.chat-action-list button{display:flex;justify-content:flex-start;align-items:center;gap:10px;text-align:left;border:0;background:transparent;padding:9px 6px;width:100%;color:inherit}.chat-action-list button:hover{background:var(--hover)}
 .grouped-tools>summary,.run-evidence-results summary{display:flex;gap:7px;align-items:center;min-height:32px}.grouped-tools>summary small,.run-evidence-results summary small{margin-left:auto;color:var(--muted)}.grouped-tools>summary strong,.run-evidence-results summary strong{font-size:var(--text-small);font-weight:550}.grouped-tools>summary svg,.run-evidence-results summary svg{flex:none}.run-evidence-results>details{border-bottom:1px solid var(--border);padding:6px 0}.choice-description{display:block;color:var(--muted)}
 .chat-permission-options { display:grid; min-inline-size:0; margin:0; padding:0; border:0; overflow-wrap:anywhere; }
 .chat-permission-options fieldset { margin-block-start:8px; }
@@ -94,7 +94,7 @@
 }
 .compose-agent-trigger .agent-mark,.picker-providers .agent-mark { width:16px; height:16px; }
 
-.model-results:has(button, .catalog-pending) .model-search-empty { display:none; }
+.model-results:has(> button, .catalog-pending) .model-search-empty { display:none; }
 .model-results button small, .model-results .catalog-pending { color:var(--muted); font-size:var(--text-small); }
 .message .byline { flex-wrap:wrap; row-gap:2px; }
 .byline > strong { overflow-wrap:anywhere; min-width:0; }
@@ -236,3 +236,23 @@ button.attachment-preview {
 .configured-model-row > button:first-child { flex: 1; min-width: 0; }
 .model-results .configured-model-info { width: 28px; min-width: 28px; padding: 4px; justify-content: center; }
 .dialog .configured-model-help { flex: none; margin: 7px 0 0; line-height: 1.4; text-wrap: pretty; }
+
+.context-limit {margin:0 0 12px;line-height:1.5}
+.question-requirement {margin-inline-start:7px;font-weight:400;color:var(--muted);font-size:var(--text-small)}
+.goal-limits summary .meta {margin-inline-start:6px;font-weight:400}
+
+.configured-model-row button span,.picker-efforts label span {min-width:0;overflow-wrap:anywhere}
+.configured-model-row button small,.picker-efforts label small {display:block;color:var(--muted);font-weight:400;font-size:var(--text-small)}
+.picker-efforts > small {display:block;line-height:1.5;overflow-wrap:anywhere}
+.model-results .model-search-empty button {display:inline;color:var(--accent);padding:0;min-height:0;width:auto}
+@media (max-width:540px) {
+  .dialog:has(.composer-model-picker) {height:min(480px,calc(100dvh - 16px))}
+  .composer-model-picker .picker-providers button {gap:4px;padding-inline:5px;font-size:var(--text-small)}
+  .picker-providers .provider-prefix {display:none}
+  .picker-efforts label small {display:inline;margin-left:4px}
+  .dialog:has(.composer-model-picker) .dialog-actions {flex-wrap:wrap;gap:4px}
+}
+
+@media (max-width:350px) {
+  .composer-model-picker .picker-providers button {gap:3px;padding-inline:3px}
+}

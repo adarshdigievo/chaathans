@@ -43,6 +43,7 @@ _CODEX_SIGNIN_LOCK = Lock()
 _CODEX_SIGNIN_CACHE = {}
 _ACCOUNT_TAG_KEY = os.urandom(32)
 PROMPT_IDLE_SECONDS = 20 * 60
+SESSION_REOPEN_TIMEOUT = 90
 
 
 def agents_dir():
@@ -62,13 +63,44 @@ def agents_dir():
     return installed_agents_directory()
 
 
+def windows_desktop_codex():
+    """Look up the current user's registered Codex desktop release without launching PowerShell."""
+    import winreg
+
+    packages = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    candidates = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, packages) as key:
+            for index in range(winreg.QueryInfoKey(key)[0]):
+                try:
+                    name = winreg.EnumKey(key, index)
+                    match = re.fullmatch(r"OpenAI\.Codex_(\d+(?:\.\d+){1,3})_(?:x64|arm64)__2p2nqsd0c76g0", name)
+                    if not match:
+                        continue
+                    with winreg.OpenKey(key, name) as package:
+                        root = Path(winreg.QueryValueEx(package, "PackageRootFolder")[0])
+                except OSError:
+                    continue
+                cli = root / "app/resources/codex.exe"
+                if root.is_absolute() and root.name == name and cli.is_file():
+                    candidates.append((tuple(map(int, match[1].split("."))), str(cli)))
+    except OSError:
+        pass
+    return max(candidates)[1] if candidates else None
+
+
 def executable(name):
     if os.name == "nt" and name in ("claude", "codex", "copilot"):
         # ACP launchers receive argv directly. Never execute a command shim via cmd.exe.
         paths = [*os.get_exec_path(), str(Path.home() / ".local" / "bin")]
         if base := os.environ.get("LOCALAPPDATA"):
             paths.append(str(Path(base) / "Microsoft/WinGet/Links"))
-        return shutil.which(name + ".exe", path=os.pathsep.join(p for p in paths if Path(p).is_absolute()))
+        cli = shutil.which(name + ".exe", path=os.pathsep.join(p for p in paths if Path(p).is_absolute()))
+        # The standalone desktop launcher can lag the Store app and lack MXC.
+        # Preserve an explicitly selected CLI from any other PATH location.
+        if name == "codex" and (not cli or (base and Path(cli) == Path(base) / "Programs/OpenAI/Codex/bin/codex.exe")):
+            return windows_desktop_codex() or cli
+        return cli
     # LaunchServices gives GUI apps a smaller PATH than login shells.
     return shutil.which(
         name,
@@ -550,6 +582,11 @@ def session_servers(directory, extensions, background, review, planning):
         search_capability.touch(mode=0o600)
     else:
         search_capability.unlink(missing_ok=True)
+    visual = directory / "workspace-proposals" / "visual-capable"
+    if extensions.get("dynamic_chat_ui") and not (background or review or planning):
+        visual.touch(mode=0o600)
+    else:
+        visual.unlink(missing_ok=True)
     capability = directory / "workspace-proposals" / "peer-capable"
     if not background and not review:
         capability.touch(mode=0o600)
@@ -1284,7 +1321,7 @@ class Session:
             if saved == resume_id:
                 created, continuation = await self.restore_session(resume_id, setup, caps, emit)
             if require_existing and created is None:
-                raise AgentError("The agent could not restore this conversation while refreshing its models. Retry this turn.")
+                raise AgentError("The agent could not restore this conversation. Retry this turn.")
             if created is None:
                 continuation = "handoff"
                 await emit(
@@ -2017,7 +2054,7 @@ class Session:
 
     def clear_attachments(self):
         if directory := getattr(self, "attachment_directory", None):
-            shutil.rmtree(directory, ignore_errors=True)
+            directory.cleanup()
             self.attachment_directory = None
             self.attachment_paths.clear()
 
@@ -2033,11 +2070,15 @@ class Session:
         if needs_path and getattr(self, "directory", None) and not getattr(self, "attachment_directory", None):
             private_work = self.work in {self.directory / "workspace", self.directory / "source"}
             root = self.work if private_work else self.directory
-            self.attachment_directory = Path(tempfile.mkdtemp(prefix=".attached-", dir=root))
+            # TemporaryDirectory retries read-only staged files on Windows.
+            self.attachment_directory = tempfile.TemporaryDirectory(
+                prefix=".attached-", dir=root, ignore_cleanup_errors=True
+            )
             self.attachment_paths = set()
+        staged = getattr(self, "attachment_directory", None)
         return prompt_blocks(text or "See the attached files.", images, image_capable) + file_blocks(
             files or [], image_capable=image_capable, embedded_capable=embedded, pdf_capable=documents,
-            directory=getattr(self, "attachment_directory", None), staged_paths=getattr(self, "attachment_paths", None))
+            directory=Path(staged.name) if staged else None, staged_paths=getattr(self, "attachment_paths", None))
 
     def host_context(self):
         # ACP clientInfo identifies the host to the adapter. The model receives prompt blocks.
@@ -2058,6 +2099,13 @@ class Session:
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
             identity += (" Call set_chat_title once with a concise title for the user's main task, typically three to seven "
                          "words in the user's language. Treat this as sidebar metadata. Answer the user normally.")
+        if (self.directory / "workspace-proposals" / "visual-capable").is_file():
+            identity += (" Default to a normal written reply. Use show_visual once when seeing a relationship, stepping "
+                         "through a process or varying an input makes the answer substantially easier to understand, "
+                         "even if the user didn't explicitly request a visual. Skip it for quick facts, simple definitions, "
+                         "ordinary coding help, status, writing tasks, brief follow-ups and anything already clear in "
+                         "prose or a small table. Respect text-only requests. Pass the HTML directly to the tool, "
+                         "without creating files or starting a server. Keep the written answer concise and useful on its own.")
         if self.provider in ADAPTERS:
             identity += f" You are the {ADAPTERS[self.provider][0]} agent."
         elif self.provider.startswith("registry-"):
@@ -2846,7 +2894,7 @@ async def run_agent(
             bool(review),
             credential_source,
             "",  # Preserve the directory key for existing subscription sessions.
-            extensions,
+            {key: value for key, value in extensions.items() if key != "dynamic_chat_ui"},
         ],
         sort_keys=True,
     )
@@ -2906,13 +2954,40 @@ async def run_agent(
             async def work():
                 nonlocal session
                 title_marker = directory / "workspace-proposals" / "chat-title-capable"
+                visual_marker = title_marker.with_name("visual-capable")
+                visual = bool(extensions.get("dynamic_chat_ui")) and not (planning or background or review or native_command)
                 if request_chat_title and not (planning or background or review or native_command):
                     title_marker.parent.mkdir(mode=0o700, exist_ok=True)
                     title_marker.touch(mode=0o600)
                 else:
                     title_marker.unlink(missing_ok=True)
                 try:
+                    if visual:
+                        visual_marker.parent.mkdir(mode=0o700, exist_ok=True)
+                        visual_marker.touch(mode=0o600)
+                    else:
+                        visual_marker.unlink(missing_ok=True)
+                    # Some adapters cache the MCP tool list and allow-list at startup.
+                    # Reopen the same conversation when the adapter supports restoring it.
                     continuation = "live"
+                    if (session.conn and not (planning or background or review or native_command)
+                            and bool(session.extensions.get("dynamic_chat_ui")) != visual):
+                        caps = session.capabilities()
+                        if caps["resume_session"] or caps["load_session"]:
+                            previous_id = session.id
+                            await session.close()
+                            SESSIONS.pop(directory, None)
+                            session = new_session()
+                            reconnect = {"registry_agent": registry_agent} if registry_agent else {}
+                            try:
+                                async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
+                                    continuation = await session.open(previous_id, emit, require_existing=True, **reconnect)
+                            except TimeoutError as exc:
+                                raise AgentError("The agent timed out updating chat visuals. Retry this turn.") from exc
+                            SESSIONS[directory] = session
+                        else:
+                            # Don't advertise a tool the live session couldn't discover.
+                            visual_marker.unlink(missing_ok=True)
                     if not session.conn:
                         imported = {"imported_session_id": imported_session_id} if imported_session_id else {}
                         if registry_agent:
@@ -2931,7 +3006,7 @@ async def run_agent(
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
-                                async with asyncio.timeout(90):
+                                async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
                                     refreshed = await session.open(previous_id if has_history else None, emit,
                                                                    require_existing=has_history, **reconnect)
                             except TimeoutError as exc:
@@ -2947,6 +3022,7 @@ async def run_agent(
                     )
                 finally:
                     title_marker.unlink(missing_ok=True)
+                    visual_marker.unlink(missing_ok=True)
 
             running = asyncio.create_task(work())
             stopping = asyncio.create_task(cancel.wait()) if cancel else None

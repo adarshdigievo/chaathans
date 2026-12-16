@@ -18,3 +18,7 @@
 .agent-command-actions button:not(.chat-action) {display:inline-flex;gap:5px;align-items:center;font-size:var(--text-small)}
 .agent-command-actions svg {width:14px;height:14px}
 .agent-action-body pre { background: var(--bg); border: 1px solid var(--border); border-radius: var(--control-radius); padding: 8px; margin: 5px 0; overflow-wrap: anywhere; overflow: auto; max-height: 24rem; }
+
+.agent-result-header {display:flex;align-items:center;justify-content:space-between;font-size:var(--text-small);color:var(--muted)}
+.agent-result-header + pre {margin-top:0}
+.agent-action-toggle small {font-variant-numeric:tabular-nums}
