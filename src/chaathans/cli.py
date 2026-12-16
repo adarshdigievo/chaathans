@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import socket
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -20,8 +21,26 @@ def default_directory():
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Chaathans"
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Chaathans"
+        # Keep in sync with windowsDataDirectory in desktop/app/host.cjs.
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        current, legacy = local / "ChaathansData", local / "Chaathans"
+        if not (current / "workspace.sqlite3").exists() and (legacy / "workspace.sqlite3").exists():
+            return legacy
+        return current
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "chaathans"
+
+
+def desktop_parent_stream():
+    stream = sys.stdin.buffer
+    if sys.platform != "win32":
+        return stream
+    # A pending Windows pipe read can block a child process that inherits
+    # the same stdin handle. Keep the parent heartbeat on a private descriptor.
+    fd = stream.fileno()
+    parent = os.fdopen(os.dup(fd), "rb", buffering=0)
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), fd)
+    return parent
 
 
 async def serve(args):
@@ -31,6 +50,8 @@ async def serve(args):
 
     token = secrets.token_urlsafe(40)
     desktop_child = os.environ.get("CHAATHANS_DESKTOP_CHILD") == "1"
+    if desktop_child:
+        parent = desktop_parent_stream()
     app = create_app(args.data_dir, token, desktop_child=desktop_child)
     config = uvicorn.Config(
         app,
@@ -80,9 +101,11 @@ async def serve(args):
 
             def watch_parent():
                 try:
-                    while sys.stdin.buffer.read(1):
+                    while parent.read(1):
                         pass
                 finally:
+                    if sys.platform == "win32":
+                        parent.close()
                     if not loop.is_closed():
                         loop.call_soon_threadsafe(stop_desktop)
 
@@ -98,7 +121,11 @@ def main():
     host = commands.add_parser("serve", help="Start a local workspace host")
     host.add_argument("--host", choices=("127.0.0.1", "::1", "localhost"), default="127.0.0.1")
     host.add_argument("--port", type=int, default=0)
-    host.add_argument("--data-dir", type=Path, default=default_directory())
+    host.add_argument("--data-dir", type=Path)
+    if sys.platform == "win32":
+        migration = commands.add_parser("_migrate-windows-data", help=argparse.SUPPRESS)
+        migration.add_argument("local", type=Path)
+        migration.add_argument("--show-progress", action="store_true")
     agents = commands.add_parser("agents", help="Manage headless coding-agent adapters")
     agents.add_argument("action", choices=["install"])
     extensions = commands.add_parser("extensions", help="List or import workspace extensions")
@@ -132,6 +159,21 @@ def main():
             operation.add_argument("cols", type=int)
             operation.add_argument("rows", type=int)
     args = parser.parse_args()
+    default_host = args.command == "serve" and args.data_dir is None
+    if args.command == "_migrate-windows-data" or (
+        default_host and sys.platform == "win32" and not os.environ.get("CHAATHANS_DATA_DIR")
+    ):
+        from .windows_data import migrate
+
+        try:
+            migrate(default_directory().parent if default_host else args.local,
+                    show_progress=not default_host and args.show_progress)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            parser.exit(1, f"Cannot copy the legacy Windows workspace: {exc}\n")
+        if not default_host:
+            return
+    if default_host:
+        args.data_dir = default_directory()
     if args.command in ("_desktop-agent-terminal", "_terminal-operation"):
         from . import sidebar_terminal
         values = (args.operation, args.directory, args.scope, args.key_name)

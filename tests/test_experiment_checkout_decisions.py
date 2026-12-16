@@ -20,7 +20,7 @@ def test_idle_multifile_experiment_preserves_owner_edits_and_learns_only_real_de
     before = {path: {"text": "value = 1\n", "sha256": digest(b"value = 1\n")} for path in paths}
     candidate = {path: {"text": "value = 2\n", "sha256": digest(b"value = 2\n")} for path in paths}
     for path in paths:
-        (root / path).write_text(before[path]["text"])
+        (root / path).write_bytes(before[path]["text"].encode())
     (root / "eval.py").write_text("print(1)\n")
 
     started, capture, captured, finish = (Event() for _ in range(4))

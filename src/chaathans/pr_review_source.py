@@ -57,24 +57,25 @@ def original_records(files):
             and hashlib.sha256(file_bytes(item)).hexdigest() == item["sha256"]}
 
 
-def project(source, captured, changed):
+def project(source, captured, changed, *, executables=None):
     """Read only a host-created tree of regular files. Prioritize changed paths over context."""
     files = original_records(captured)
     notes = []
     staged = {p.relative_to(source).as_posix(): p for p in source.rglob("*") if p.is_file()}
     for name in dict.fromkeys([*sorted(changed), *sorted(staged)]):
         path = staged.get(name)
+        executable = name in executables if executables is not None else path and path.stat().st_mode & 0o100
         if not source_path(name):
             reason = "invalid repository path"
         elif path is None:
             reason = "available from pinned file capture" if name in files else "absent at this head or excluded during staging"
         elif name in files:
-            if path.stat().st_mode & 0o100:
+            if executable:
                 files[name] = {**files[name], "executable": True}
             reason = "available"
         else:
             item = tree_record(name, path.read_bytes())
-            if path.stat().st_mode & 0o100:
+            if executable:
                 item["executable"] = True
             files[name] = item
             reason = "available"

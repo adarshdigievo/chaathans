@@ -686,6 +686,7 @@ export type AgentTerminalRequest = {id:string; chat_id:string; action:string; la
 export interface DesktopBridge {
   previewNotificationSound?(kind: "input" | "completion"): Promise<void>;
   toggleWindowMaximized?():Promise<void>;
+  showApplicationMenu?():Promise<void>;
   onBrowserRequest?(listener:(request:BrowserRequest)=>void):()=>void;
   setBrowserChat?(chatId:string|null):Promise<void>;
   acceptBrowserRequest?(id:string):Promise<boolean>;

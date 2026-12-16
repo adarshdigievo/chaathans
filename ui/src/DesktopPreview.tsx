@@ -49,7 +49,7 @@ export function DesktopPreview({ url, revision = 0, onResult }: { url: string; r
       const signature = JSON.stringify(bounds);
       if (signature === last) return;
       last = signature;
-      void setPreview!({ url, bounds, revision }).then(reply => {
+      void setPreview!({ url, bounds, revision: revision + retry }).then(reply => {
         if (!active || last !== signature || !bounds) return;
         if (onResult) onResult(url, reply);
         else setError(reply.ok ? "" : reply.message || "Could not load this local site.");

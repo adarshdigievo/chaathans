@@ -61,13 +61,44 @@ def agents_dir():
     return installed_agents_directory()
 
 
+def windows_desktop_codex():
+    """Look up the current user's registered Codex desktop release without launching PowerShell."""
+    import winreg
+
+    packages = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    candidates = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, packages) as key:
+            for index in range(winreg.QueryInfoKey(key)[0]):
+                try:
+                    name = winreg.EnumKey(key, index)
+                    match = re.fullmatch(r"OpenAI\.Codex_(\d+(?:\.\d+){1,3})_(?:x64|arm64)__2p2nqsd0c76g0", name)
+                    if not match:
+                        continue
+                    with winreg.OpenKey(key, name) as package:
+                        root = Path(winreg.QueryValueEx(package, "PackageRootFolder")[0])
+                except OSError:
+                    continue
+                cli = root / "app/resources/codex.exe"
+                if root.is_absolute() and root.name == name and cli.is_file():
+                    candidates.append((tuple(map(int, match[1].split("."))), str(cli)))
+    except OSError:
+        pass
+    return max(candidates)[1] if candidates else None
+
+
 def executable(name):
     if os.name == "nt" and name in ("claude", "codex", "copilot"):
         # ACP launchers receive argv directly. Never execute a command shim via cmd.exe.
         paths = [*os.get_exec_path(), str(Path.home() / ".local" / "bin")]
         if base := os.environ.get("LOCALAPPDATA"):
             paths.append(str(Path(base) / "Microsoft/WinGet/Links"))
-        return shutil.which(name + ".exe", path=os.pathsep.join(p for p in paths if Path(p).is_absolute()))
+        cli = shutil.which(name + ".exe", path=os.pathsep.join(p for p in paths if Path(p).is_absolute()))
+        # The standalone desktop launcher can lag the Store app and lack MXC.
+        # Preserve an explicitly selected CLI from any other PATH location.
+        if name == "codex" and (not cli or (base and Path(cli) == Path(base) / "Programs/OpenAI/Codex/bin/codex.exe")):
+            return windows_desktop_codex() or cli
+        return cli
     # LaunchServices gives GUI apps a smaller PATH than login shells.
     return shutil.which(
         name,
@@ -2004,7 +2035,7 @@ class Session:
 
     def clear_attachments(self):
         if directory := getattr(self, "attachment_directory", None):
-            shutil.rmtree(directory, ignore_errors=True)
+            directory.cleanup()
             self.attachment_directory = None
             self.attachment_paths.clear()
 
@@ -2020,11 +2051,15 @@ class Session:
         if needs_path and getattr(self, "directory", None) and not getattr(self, "attachment_directory", None):
             private_work = self.work in {self.directory / "workspace", self.directory / "source"}
             root = self.work if private_work else self.directory
-            self.attachment_directory = Path(tempfile.mkdtemp(prefix=".attached-", dir=root))
+            # TemporaryDirectory retries read-only staged files on Windows.
+            self.attachment_directory = tempfile.TemporaryDirectory(
+                prefix=".attached-", dir=root, ignore_cleanup_errors=True
+            )
             self.attachment_paths = set()
+        staged = getattr(self, "attachment_directory", None)
         return prompt_blocks(text or "See the attached files.", images, image_capable) + file_blocks(
             files or [], image_capable=image_capable, embedded_capable=embedded, pdf_capable=documents,
-            directory=getattr(self, "attachment_directory", None), staged_paths=getattr(self, "attachment_paths", None))
+            directory=Path(staged.name) if staged else None, staged_paths=getattr(self, "attachment_paths", None))
 
     def host_context(self):
         # ACP clientInfo identifies the host to the adapter. The model receives prompt blocks.

@@ -1,7 +1,28 @@
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { isInstallerEvent } = require('./installer.cjs');
+
+function migrateWindowsData(executable, serviceArgs, folder, showProgress = false) {
+  const args = [...serviceArgs, '_migrate-windows-data', folder];
+  if (showProgress) args.push('--show-progress');
+  execFileSync(executable, args, { windowsHide: true, stdio: 'pipe' });
+}
+
+function windowsDataDirectory(local, migrate, event) {
+  // Squirrel can replace the entire Chaathans installation on reinstall.
+  // The Python host owns the workspace lock and the SQLite snapshot.
+  const current = path.join(local, 'ChaathansData');
+  const legacy = path.join(local, 'Chaathans');
+  // --squirrel-firstrun is a real launch and must use the migrated profile.
+  if (isInstallerEvent(event)) return legacy;
+  if (!fs.existsSync(path.join(current, 'workspace.sqlite3')) && fs.existsSync(path.join(legacy, 'workspace.sqlite3'))) {
+    migrate(local);
+    if (!fs.existsSync(path.join(current, 'workspace.sqlite3'))) throw new Error('Workspace migration incomplete.');
+  }
+  return current;
+}
 
 function parseHandshake(line) {
   const { url, port } = JSON.parse(line);
@@ -184,4 +205,4 @@ function syncAwake(blocker, id, activity, onBattery, now = Date.now()) {
   return id;
 }
 
-module.exports = { hostEnv, isTrusted, isWorkspaceDocument, parseHandshake, startService, syncAwake, workspaceService };
+module.exports = { windowsDataDirectory, migrateWindowsData, hostEnv, isTrusted, isWorkspaceDocument, parseHandshake, startService, syncAwake, workspaceService };

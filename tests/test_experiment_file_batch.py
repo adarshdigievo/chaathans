@@ -101,7 +101,7 @@ def test_batch_recovers_interrupted_file_before_retry_or_decline(tmp_path, appro
         url, files, _, root = seed(http, tmp_path)
         def interrupted_write():
             http.app.state.host.store.update("approval", files[0], applying=True)
-            (root/"first.py").write_text("candidate\n")
+            (root/"first.py").write_bytes(b"candidate\n")
         http.portal.call(interrupted_write)
     with client(tmp_path/"data") as http:
         response = http.post(url, json={"decision":"approve" if approve_again else "reject", "approval_ids":files})

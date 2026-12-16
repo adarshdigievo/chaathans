@@ -60,6 +60,18 @@ def test_checkout_role_pausing_scope_changes_and_deletion(tmp_path, monkeypatch)
         assert eventually(changed)["id"] != maintainer["id"]
 
 
+def test_role_discovery_never_inherits_the_desktop_parent_pipe(tmp_path, monkeypatch):
+    folder = checkout(tmp_path / "watch", "https://github.com/org/fixture.git")
+    run = subprocess.run
+
+    def detached(*args, **kwargs):
+        assert kwargs.get("stdin") == subprocess.DEVNULL
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", detached)
+    assert role_watches.github_remotes({"path": str(folder)}) == {"origin": "org/fixture"}
+
+
 def test_checked_remote_identity(tmp_path):
     folder = checkout(tmp_path / "repo", "ssh://git@github.com/My-Org/My-Repo.git")
     git = ["git", "-C", str(folder), "remote"]

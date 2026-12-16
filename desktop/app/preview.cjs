@@ -163,7 +163,9 @@ function createPreview(window, hostOrigin, { session, WebContentsView }) {
     if (!bounds && !current) return { ok: true };
     let entry = current;
     if (!entry || new URL(entry.href).origin !== target.origin) entry = open(target);
-    else if (entry.href !== target.href || entry.revision !== request.revision || (entry.failure && bounds)) load(entry,target);
+    // Showing the recovery controls changes the bounds. Only navigation or an
+    // explicit retry should start another request, never that layout change.
+    else if (entry.href !== target.href || entry.revision !== request.revision) load(entry,target);
     entry.revision = request.revision;
     entry.bounds = bounds;
     if (bounds) entry.view.setBounds(bounds);

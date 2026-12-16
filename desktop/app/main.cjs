@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { desktopNotices } = require('./notifications.cjs');
 const { chimePlayer, desktopSounds } = require('./notification-sounds.cjs');
-const { hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
+const { windowsDataDirectory, migrateWindowsData, hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
 const { projectShells, openSystemTerminal } = require('./project-shell.cjs');
 const { projectDevScript, startProjectDevShell } = require('./project-dev-script.cjs');
 const { websiteBrowser } = require('./website-browser.cjs');
@@ -43,19 +43,36 @@ if (process.platform === 'win32' && !process.windowsStore) {
   app.setAppUserModelId(squirrel ? 'com.squirrel.Chaathans.Chaathans' : 'dev.chaathans.desktop');
 }
 app.enableSandbox();
-const dataDir = process.env.CHAATHANS_DATA_DIR || (
-  process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support', packaged ? 'Chaathans' : 'Chaathans Development') :
-  process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'Chaathans') :
-  path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'chaathans')
-);
+const root = path.resolve(__dirname, '../..');
+const resources = process.resourcesPath;
+const embeddedPython = path.join(resources, 'runtime/python/python.exe');
+const portable = packaged && process.platform === 'win32' && fs.existsSync(embeddedPython);
+const executable = portable ? embeddedPython : packaged
+  ? path.join(resources, 'runtime', process.platform === 'win32' ? 'chaathans-service.exe' : 'chaathans-service')
+  : path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+const serviceArgs = portable ? ['-I', '-m', 'chaathans.cli'] : packaged ? [] : ['-m', 'chaathans.cli'];
+
+function windowsWorkspace() {
+  const local = process.env.LOCALAPPDATA || app.getPath('appData');
+  return windowsDataDirectory(local, folder => {
+    migrateWindowsData(executable, serviceArgs, folder, !offscreenTest && !backgroundLaunch);
+  }, process.windowsStore ? undefined : process.argv[1]);
+}
+
+let dataDir;
 try {
+  dataDir = process.env.CHAATHANS_DATA_DIR || (
+    process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support', packaged ? 'Chaathans' : 'Chaathans Development') :
+    process.platform === 'win32' ? windowsWorkspace() :
+    path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'chaathans')
+  );
   // Create the chat database's parent privately before Chromium creates its profile.
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   app.setPath('userData', path.join(dataDir, 'desktop'));
 } catch {
   if (offscreenTest || backgroundLaunch) console.error('Chaathans could not open the workspace.');
-  else dialog.showErrorBox('Chaathans could not open the workspace', `Check that you can write to this folder:
-${dataDir}`);
+  else dialog.showErrorBox('Chaathans could not open the workspace', dataDir ? `Check that you can write to this folder:
+${dataDir}` : 'Could not copy the existing workspace to ChaathansData. Close other Chaathans hosts, check disk space and make sure the destination is empty. The original workspace was kept.');
   app.exit(1);
 }
 let win, trustedSession, origin, initialUrl, host, updater, timer, tray;
@@ -154,6 +171,10 @@ async function openWindow({background = false} = {}) {
     show: false, ...(offscreenTest ? {focusable:false, skipTaskbar:true} : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#181715' : '#faf9f7',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 13 } } : {}),
+    ...(process.platform === 'win32' ? {
+      titleBarStyle: 'hidden', autoHideMenuBar: true,
+      titleBarOverlay: { height: 40, color: 'transparent', symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#000000' },
+    } : {}),
     icon: path.join(__dirname, '../assets/chaathans.png'),
     webPreferences: { session: trustedSession, preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false,
@@ -212,15 +233,7 @@ async function setup() {
   if (process.platform === 'darwin' && process.defaultApp) {
     app.dock.setIcon(nativeImage.createFromPath(path.join(__dirname, '../assets/chaathans.png')));
   }
-  const root = path.resolve(__dirname, '../..');
   trustedHandler('notifications:preview-sound', kind => chimes.play(kind));
-  const resources = process.resourcesPath;
-  const embeddedPython = path.join(resources, 'runtime/python/python.exe');
-  const portable = packaged && process.platform === 'win32' && fs.existsSync(embeddedPython);
-  const executable = portable ? embeddedPython : packaged
-    ? path.join(resources, 'runtime', process.platform === 'win32' ? 'chaathans-service.exe' : 'chaathans-service')
-    : path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
-  const serviceArgs = portable ? ['-I', '-m', 'chaathans.cli'] : packaged ? [] : ['-m', 'chaathans.cli'];
   const node = process.platform === 'win32' ? 'node.exe' : 'node';
   const env = hostEnv(packaged ? path.join(resources, 'runtime/agents') : path.join(root, 'agents'),
     packaged ? path.join(resources, 'runtime', node) : path.join(root, 'desktop/node_modules/node/bin', node), dataDir);
@@ -246,6 +259,15 @@ async function setup() {
   });
   trustedHandler('drafts:files', (scope, entries) => drafts.files(scope, entries));
   trustedHandler('workspace:reconnect', async () => { await host.reconnect(); });
+  if (process.platform === 'win32') {
+    trustedHandler('workspace:application-menu', () => {
+      Menu.getApplicationMenu()?.popup({ window: win, x: 8, y: 40 });
+    });
+    trustedHandler('workspace:caption-theme', (color, symbolColor) => {
+      const rgb = value => typeof value === 'string' && /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(value);
+      if (rgb(color) && rgb(symbolColor)) win.setTitleBarOverlay({ color, symbolColor });
+    });
+  }
   trustedHandler('workspace:toggle-maximized', () => {
     if (win.isFullScreen()) return;
     if (win.isMaximized()) win.unmaximize();

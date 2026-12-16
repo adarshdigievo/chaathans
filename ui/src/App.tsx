@@ -55,6 +55,7 @@ NotebookPen,
 LoaderCircle,
 Lightbulb,
 MessageSquare,
+Menu,
 PanelLeftClose,
 PanelLeftOpen,
 Plus,
@@ -413,6 +414,11 @@ export function App() {
       if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         setMobile(false);
+        return;
+      }
+      if (e.key === "F10" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && window.chaathansDesktop?.showApplicationMenu) {
+        e.preventDefault();
+        if (!e.repeat) void window.chaathansDesktop.showApplicationMenu();
         return;
       }
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -880,6 +886,8 @@ export function App() {
           }
         }}>
         <div className="side-title">
+          {window.chaathansDesktop?.showApplicationMenu && <IconButton icon={Menu} label="Application menu (F10)"
+            onClick={() => void window.chaathansDesktop?.showApplicationMenu?.()} />}
           <IconButton
             icon={PanelLeftClose}
             label="Hide sidebar"

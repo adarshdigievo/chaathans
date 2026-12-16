@@ -1,5 +1,24 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// The workspace theme can differ from the system theme, including after startup.
+if (process.platform === 'win32') {
+  window.addEventListener('DOMContentLoaded', () => {
+    const root = document.documentElement;
+    // Electron exposes the overlay geometry even when the CSS display mode is browser.
+    const overlay = navigator.windowControlsOverlay;
+    const layout = () => root.classList.toggle('windows-overlay', !!overlay?.visible);
+    overlay?.addEventListener('geometrychange', layout);
+    layout();
+    const update = () => {
+      if (!root.dataset.theme) return;
+      const style = getComputedStyle(root);
+      void ipcRenderer.invoke('workspace:caption-theme', style.backgroundColor, style.color);
+    };
+    new MutationObserver(update).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    update();
+  }, { once: true });
+}
+
 let captureListener, capturePending = false;
 ipcRenderer.on('appshot:shortcut', () => {
   if (captureListener) captureListener();
@@ -8,6 +27,7 @@ ipcRenderer.on('appshot:shortcut', () => {
 
 contextBridge.exposeInMainWorld('chaathansDesktop', Object.freeze({
   platform: process.platform,
+  ...(process.platform === 'win32' ? { showApplicationMenu: () => ipcRenderer.invoke('workspace:application-menu') } : {}),
   toggleWindowMaximized: () => ipcRenderer.invoke('workspace:toggle-maximized'),
   reconnectWorkspace: () => ipcRenderer.invoke('workspace:reconnect'),
   previewNotificationSound: kind => ipcRenderer.invoke('notifications:preview-sound', kind),
