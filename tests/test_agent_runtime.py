@@ -185,6 +185,8 @@ for line in sys.stdin:
 
 @pytest.fixture
 def native(tmp_path, monkeypatch):
+    # The adapter is a stub. Never link a developer's real Codex account into its session.
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "fixture-codex"))
     project = tmp_path / "project"
     project.mkdir()
     store = tmp_path / "state"
@@ -576,8 +578,7 @@ def test_restore_uses_advertised_capabilities(native, resume, load, error, metho
     asyncio.run(exercise())
 
 
-def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native, monkeypatch):
-    monkeypatch.setenv("CODEX_HOME", str(native["session_dir"] / "fixture-codex"))
+def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native):
     native["session_dir"].mkdir()
     (native["session_dir"] / "restore.json").write_text('{"capabilities": {}}')
 
@@ -604,7 +605,6 @@ def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native, monkey
 def test_visual_toggle_bounds_session_restore_and_cleans_up(native, monkeypatch):
     root = native["session_dir"]
     root.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(root / "fixture-codex"))
 
     async def emit(_event):
         pass
@@ -629,10 +629,9 @@ def test_visual_toggle_bounds_session_restore_and_cleans_up(native, monkeypatch)
     asyncio.run(run())
 
 
-def test_visual_toggle_without_restore_does_not_advertise_an_uncached_tool(native, monkeypatch):
+def test_visual_toggle_without_restore_does_not_advertise_an_uncached_tool(native):
     root = native["session_dir"]
     root.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(root / "fixture-codex"))
     (root / "restore.json").write_text('{"capabilities":{"loadSession":false}}')
 
     async def emit(_event):
@@ -651,10 +650,9 @@ def test_visual_toggle_without_restore_does_not_advertise_an_uncached_tool(nativ
     assert (root / "lifecycle").read_text().splitlines() == ["session/new"]
 
 
-def test_native_command_does_not_reload_visual_session(native, monkeypatch):
+def test_native_command_does_not_reload_visual_session(native):
     root = native["session_dir"]
     root.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(root / "fixture-codex"))
     (root / "command-catalog").touch()
     (root / "restore.json").write_text('{"capabilities":{}}')
 
