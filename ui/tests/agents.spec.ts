@@ -1968,6 +1968,23 @@ test("About shows and copies the running Python host version", async ({page, wor
   await expect(page.locator("body")).toHaveAttribute("data-copied-version", version);
 });
 
+test("Settings search waits for desktop update availability before opening the switch", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {chaathansDesktop:{
+      platform:"win32",
+      getUpdateState:async()=>{
+        await new Promise(resolve => setTimeout(resolve,300));
+        return {status:"idle",automatic:true,version:"1.4.0",notes:"",message:"Ready"};
+      },
+    }});
+  });
+  await page.goto(workspace.url+"#/settings");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("Check automatically");
+  await search.press("Enter");
+  await expect(page.getByRole("switch",{name:"Check automatically"})).toBeFocused();
+});
+
 test("Settings search omits controls unavailable on a managed desktop", async ({page,workspace}) => {
   await page.addInitScript(() => {
     Object.assign(window, {chaathansDesktop:{

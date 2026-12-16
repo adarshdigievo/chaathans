@@ -324,11 +324,11 @@ const UPDATE_STAGE: Partial<Record<UpdateState["status"], string>> = {
   installing: "Installing",
 };
 /** Mounted only while its tab shows, so the desktop is polled only then. */
-function Updates({ data }: { data: State }) {
+function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
   const bridge = window.chaathansDesktop;
   const native =
     bridge && typeof bridge.getUpdateState === "function" ? bridge : null;
-  const [state, setState] = useState<UpdateState | null>(null),
+  const [state, setState] = useState<UpdateState | null>(snapshot ?? null),
     [error, setError] = useState(""),
     [unread, setUnread] = useState(""),
     [pending, setPending] = useState(false);
@@ -641,13 +641,16 @@ export function Settings({
     ["Updates", Download],
     ["About", Info],
   ] as const;
-  function switchTab(t: string) {
+  // A search hit already has a verified feed. Render its switch in time for keyboard focus.
+  const [updateSnapshot,setUpdateSnapshot] = useState<UpdateState>();
+  function switchTab(t: string, snapshot?:UpdateState) {
     if (onLeaveLinkedTab && ((openAgentUpdates && t !== "Agents") || (initial === "Updates" && t !== "Updates"))) {
       onLeaveLinkedTab(t);
       return;
     }
     setToolPreset(null);
     nav.current?.closest(".page-scroll")?.scrollTo({top:0, behavior:"instant"});
+    setUpdateSnapshot(snapshot);
     setTab(t);
     setError("");
     setAdding(false);
@@ -996,7 +999,7 @@ export function Settings({
             </Row>
           )}
           {tab === "Updates" && (window.chaathansDesktop
-            ? <Updates data={data} />
+            ? <Updates data={data} snapshot={updateSnapshot} />
             : <HostUpdates data={data} busy={busy} act={act} />)}
           {tab === "About" && <About/>}
           {error && (

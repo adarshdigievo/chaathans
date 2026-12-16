@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { appshotControls } from "./ComputerBrowserSettings";
 import type { UpdateState } from "./types";
 
@@ -47,7 +47,7 @@ function revealSetting(section: string, title: string) {
   row.scrollIntoView({block:"center"});
 }
 
-export function SettingsSearch({select, hostUpdates}: {select:(section:string)=>void; hostUpdates:boolean}) {
+export function SettingsSearch({select, hostUpdates}: {select:(section:string,snapshot?:UpdateState)=>void; hostUpdates:boolean}) {
   const [query,setQuery] = useState("");
   const [index,setIndex] = useState(0);
   const [open,setOpen] = useState(false);
@@ -55,15 +55,26 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string)=>
   const terms = query.trim().toLowerCase().split(/\s+/);
   const bridge = window.chaathansDesktop;
   const controls = appshotControls();
-  const [desktopUpdates,setDesktopUpdates] = useState(false);
+  const [desktopUpdates,setDesktopUpdates] = useState<UpdateState | null>();
+  const chooseWhenReady = useRef(false);
   const visible = open && !!query.trim();
-  const needsFeed = visible && terms.every(term => topics.Updates.some(row => ("updates " + row.join(" ").toLowerCase()).includes(term)));
+  function matchesQuery(section:string, title:string, aliases?:string) {
+    const text = [section,title,aliases].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
+  }
+  const needsFeed = visible && !!bridge?.getUpdateState && topics.Updates.some(row => matchesQuery("Updates", ...row));
   useEffect(() => {
-    if (!needsFeed || !bridge?.getUpdateState) return;
+    if (!needsFeed || !bridge?.getUpdateState) {
+      setDesktopUpdates(undefined);
+      return;
+    }
     let active = true;
     void bridge.getUpdateState().then(state => {
-      if (active) setDesktopUpdates(hasUpdateFeed(state));
-    }).catch(() => { if (active) setDesktopUpdates(false); });
+      if (!active) return;
+      const feed = hasUpdateFeed(state) ? state : null;
+      setDesktopUpdates(feed);
+      if (feed && chooseWhenReady.current) openResult("Updates", "Check automatically", feed);
+    }).catch(() => { if (active) setDesktopUpdates(null); });
     return () => { active = false; };
   }, [bridge,needsFeed]);
   const matches = Object.entries(topics).flatMap(([section,entries]) =>
@@ -73,34 +84,39 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string)=>
       if (title === "Read visible text" && !controls.visibleText) return false;
       if (title === "Global shortcut" && !controls.shortcut) return false;
       if (title === "Check automatically" && !(bridge ? desktopUpdates : hostUpdates)) return false;
-      const text = [section,title,aliases].join(" ").toLowerCase();
-      return terms.every(term => text.includes(term));
+      return matchesQuery(section,title,aliases);
     }).map(([title])=>({section,title})));
-  function choose(i:number) {
-    const result = matches[i];
-    if (!result) return;
+  const checking = needsFeed && desktopUpdates === undefined;
+  function openResult(section:string, title:string, snapshot?:UpdateState) {
+    chooseWhenReady.current = false;
     setOpen(false);
     setQuery("");
     setIndex(0);
-    select(result.section);
-    requestAnimationFrame(()=>revealSetting(result.section,result.title));
+    select(section,snapshot);
+    requestAnimationFrame(()=>revealSetting(section,title));
+  }
+  function choose(i:number) {
+    const result = matches[i];
+    if (result) openResult(result.section,result.title,result.section === "Updates" ? desktopUpdates ?? undefined : undefined);
+    else if (checking) chooseWhenReady.current = true;
   }
   return <div className="settings-search" onBlur={e=>{
-    if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+    if (!e.currentTarget.contains(e.relatedTarget)) { chooseWhenReady.current = false; setOpen(false); }
   }}>
     <Search size={15} aria-hidden="true"/>
     <input type="search" role="combobox" aria-label="Find a setting" placeholder="Find a setting"
       aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? list : undefined}
       aria-activedescendant={visible && matches[index] ? list+"-"+index : undefined}
       value={query} onFocus={()=>setOpen(true)}
-      onChange={e=>{setOpen(true); setQuery(e.target.value); setIndex(0);}}
+      onChange={e=>{chooseWhenReady.current = false; setOpen(true); setQuery(e.target.value); setIndex(0);}}
       onKeyDown={e=>{
         if (e.nativeEvent.isComposing) return;
         if (e.key === "Escape" && query) {
-          e.stopPropagation(); e.preventDefault(); setOpen(false); setQuery(""); setIndex(0);
+          e.stopPropagation(); e.preventDefault(); chooseWhenReady.current = false; setOpen(false); setQuery(""); setIndex(0);
         }
-        if (!visible || !matches.length) return;
-        if (e.key === "Enter") { e.preventDefault(); choose(index); }
+        if (!visible) return;
+        if (e.key === "Enter") { e.preventDefault(); choose(index); return; }
+        if (!matches.length) return;
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           const next = (index+(e.key==="ArrowDown" ? 1 : -1)+matches.length)%matches.length;
@@ -114,7 +130,7 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string)=>
           id={list+"-"+i} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(i)}>
           {title}<small>{section}</small>
         </button>)}
-      {!matches.length && <p role="status" className="meta">No matching settings</p>}
+      {!matches.length && <p role="status" className="meta">{checking ? "Checking available settings…" : "No matching settings"}</p>}
     </div>}
   </div>;
 }
