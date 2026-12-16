@@ -19,6 +19,7 @@ export interface Preferences {
   background_concurrency?: number | null;
   background_daily_limit?: number | null;
   chat_image_previews?: boolean;
+  dynamic_chat_ui?: boolean;
   browser_profile?: "private" | "saved";
   show_top_tabs?: boolean;
   sidebar_recent_chats?: boolean;
@@ -378,6 +379,7 @@ export interface LearnedMemoryReceipt {
   undone?: boolean;
 }
 export interface Message {
+  visual_title?: string;
   model_name?: string;
   effort_name?: string;
   mode?: string;

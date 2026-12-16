@@ -33,6 +33,7 @@ import { progressSections, RunProgress, WorkingTime } from "./RunProgress";
 import { ActivePreviews } from "./ActivePreviews";
 import { ProactiveTaskBrief } from "./ProactiveTaskBrief";
 import { TurnMeta } from "./TurnMeta";
+import { ChatVisual } from "./ChatVisual";
 import { ChatActionButton, ResponseActions, ResponseCodeBlock } from "./ResponseActions";
 import { ExtensionPreview } from "./ExtensionDocument";
 import { ExtensionLaunchers } from "./InterfaceExtensions";
@@ -1401,6 +1402,9 @@ export function Transcript({
               {m.mode === "answer" && m.question && <blockquote className="answered-question">{m.question}</blockquote>}
               {m.role === "assistant" ? !updatedDecision && (revised ? <details className="earlier-watch-result">
                 <summary>Original result</summary>{agentText}</details> : agentText) : userBody}
+              {data.preferences.dynamic_chat_ui && finishedReply && m.visual_title && !updatedDecision &&
+                r?.status === "completed" && r.final_message_id === m.id &&
+                <ChatVisual messageId={m.id} title={m.visual_title}/>}
               {!m.sourceId && (m.memory_undo || m.learned_memories?.length) ?
                 <FeedbackReceipts message={m} memories={data.memories} changed={changed}/> : null}
               {!m.sourceId && m.proposal && !pinnedIds.has(m.proposal.approval_id || "") && renderProposal(m)}

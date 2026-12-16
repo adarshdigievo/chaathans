@@ -190,6 +190,93 @@ test.describe("GitHub review decisions", () => {
 
 test.describe("streamed chat chronology", () => {
   test.use({timelineFixture:true});
+  test("Dynamic chat UI isolates a finished visual and keeps its answer when switched off", async ({page,workspace}) => {
+    await page.goto(workspace.url+"#/settings");
+    const sections = page.getByRole("navigation",{name:"Settings sections"});
+    await sections.getByRole("button",{name:"Experimental"}).click();
+    const toggle = page.getByRole("switch",{name:"Dynamic chat UI"});
+    await expect(toggle).not.toBeChecked();
+    await toggle.check();
+    await expect(toggle).toBeEnabled();
+    const origin = new URL(page.url()).origin;
+    const chat = await (await page.request.post(origin+"/api/chats", {data:{provider:"codex"}})).json();
+    const chatUrl = origin+"/#/chat?id="+chat.id;
+    await page.goto(chatUrl);
+    const answer = page.getByText("Doubling multiplies the value by two.", {exact:true});
+    const visual = page.locator(".chat-visual");
+    const frame = visual.frameLocator("iframe");
+    const double = frame.getByRole("button");
+    await page.getByRole("textbox",{name:"Message",exact:true}).fill("Illustrate doubling");
+    await page.getByRole("button",{name:"Send message",exact:true}).click();
+    try {
+      await expect(answer).toBeVisible();
+      await expect(visual).toHaveCount(0);
+    } finally { await writeFile(join(workspace.dir,"finish-turn"),"done"); }
+    await expect(double).toHaveText("2");
+    await double.click();
+    await expect(double).toHaveText("4");
+    const requests: string[] = [];
+    page.on("request",r=>{if (r.url().endsWith("/api/visual-probe")) requests.push(r.url());});
+    expect(await double.evaluate(async () => {
+      let parentBlocked = false;
+      try { void window.parent.document; } catch { parentBlocked = true; }
+      const blocked = await fetch("/api/visual-probe").then(()=>false,()=>true);
+      return {parentBlocked, blocked, origin:window.origin};
+    })).toEqual({parentBlocked:true,blocked:true,origin:"null"});
+    expect(requests).toEqual([]);
+    for (const colorScheme of ["dark","light"] as const) {
+      await page.emulateMedia({colorScheme});
+      await expect(frame.locator("html")).toHaveCSS("color-scheme",colorScheme);
+      if (colorScheme === "dark") await double.evaluate(() => { location.hash = "step2"; });
+      await expect.poll(() => double.evaluate(() => location.hash)).toBe("#step2");
+      await expect(frame.locator("html")).toHaveCSS("color-scheme",colorScheme);
+      await expect(double).toHaveText("4");
+    }
+    const reset = visual.getByRole("button",{name:"Reset visual"});
+    await page.evaluate(() => document.documentElement.style.setProperty("--accent", "#126a35"));
+    await expect(frame.locator("html")).toHaveCSS("accent-color", "rgb(18, 106, 53)");
+    await reset.click();
+    await expect(frame.locator("html")).toHaveCSS("accent-color", "rgb(18, 106, 53)");
+    // Detect the request itself. A load-event check cannot undo a network disclosure.
+    const outbound: string[] = [];
+    await page.route("https://example.invalid/**", async route => {
+      outbound.push(route.request().url());
+      await route.fulfill({contentType:"text/html",body:"Unexpected navigation"});
+    });
+    await double.evaluate(() => { location.href = "https://example.invalid/visual-probe"; });
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    expect(outbound).toEqual([]);
+    await reset.click();
+    await expect(double).toHaveText("2");
+    await double.evaluate(() => { location.href = "about:blank"; });
+    await expect(visual.locator("iframe")).toHaveCount(0);
+    await expect(visual.getByRole("status")).toContainText("couldn’t load");
+    await expect(answer).toBeVisible();
+    await page.route(/\/api\/messages\/[^/]+\/visual/, route=>route.fulfill({status:404,body:"Missing"}), {times:1});
+    await reset.click();
+    await expect(visual.getByRole("status")).toContainText("couldn’t load",{timeout:7000});
+    await expect(answer).toBeVisible();
+    await reset.click();
+    await expect(double).toHaveText("2");
+    const heading = visual.getByRole("button",{name:"Powers of two"});
+    await heading.click();
+    await expect(visual.locator("iframe")).toHaveCount(0);
+    await heading.click();
+    await expect(double).toBeVisible();
+    await page.setViewportSize({width:390,height:780});
+    await page.reload();
+    await expect(double).toHaveText("2");
+    await double.click();
+    await expect(double).toHaveText("4");
+    expect(await visual.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await page.goto(origin+"/#/settings");
+    await sections.getByRole("combobox",{name:"Settings section"}).selectOption("Experimental");
+    await toggle.uncheck();
+    await expect(toggle).toBeEnabled();
+    await page.goto(chatUrl);
+    await expect(answer).toBeVisible();
+    await expect(visual).toHaveCount(0);
+  });
   test("keeps a saved memory between the tool calls that preceded and followed it", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const chat = await (await page.request.post(new URL("/api/chats",page.url()).href,

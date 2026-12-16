@@ -173,7 +173,7 @@ function isTrusted(url, origin) {
 function isWorkspaceDocument(url, origin) {
   if (!isTrusted(url, origin)) return false;
   const pathname = new URL(url).pathname;
-  return /^\/api\/(?:extensions\/[a-f0-9]{32}\/document|approvals\/[a-f0-9]{32}\/interface-preview)$/.test(pathname);
+  return /^\/api\/(?:extensions\/[a-f0-9]{32}\/document|approvals\/[a-f0-9]{32}\/interface-preview|messages\/[a-f0-9]{32}\/visual)$/.test(pathname);
 }
 
 function syncAwake(blocker, id, activity, onBattery, now = Date.now()) {

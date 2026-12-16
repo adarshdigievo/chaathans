@@ -295,7 +295,7 @@ async def serve_turn(directory, emit, *, host_calls=True, experiment_command=Non
     """Only the workspace MCP and the host can access this session's private inbox."""
     inbox = Path(directory) / "workspace-proposals"
     workers = set()
-    patterns = ["*.search", "*.interface", "*.customization", "*.pages", "*.browser", "*.terminal", "*.peer", "*.title"] if host_calls else []
+    patterns = ["*.search", "*.interface", "*.customization", "*.pages", "*.browser", "*.terminal", "*.peer", "*.title", "*.visual"] if host_calls else []
     if proposal_requests:
         patterns.append("*.memory")
         if (inbox / "peer-capable").is_file():
@@ -336,7 +336,7 @@ async def serve_turn(directory, emit, *, host_calls=True, experiment_command=Non
             elif path.suffix == ".customization":
                 result = await emit({"type": "workspace_proposal", "proposal": {"tool": "customize_interface", "arguments": arguments}})
             else:
-                kind = {".title":"set_chat_title", ".search":"chat_search", ".interface":"describe_interface", ".pages":"notebook_pages",
+                kind = {".title":"set_chat_title", ".visual":"show_visual", ".search":"chat_search", ".interface":"describe_interface", ".pages":"notebook_pages",
                         ".terminal":"workspace_terminal", ".browser":"workspace_browser", ".peer":"helper_request"}[path.suffix]
                 result = await emit({"type": kind, "arguments": arguments})
             write_reply(path, result or {"error": "The workspace request is unavailable."})
@@ -378,7 +378,7 @@ async def handle_calls(directory, emit, enabled, *, experiment_command=None, tas
     if not (enabled or experiment_command or task_workspace or pr_tests or proposal_requests):
         yield
         return
-    for pattern in ("*.task", "*.memory", "*.watch", "*.peer", "*.search", "*.interface", "*.customization", "*.pages", "*.browser", "*.terminal", "*.checkout", "*.experiment", "*.prtests", "*.prfile", "*.frozen", "*.title", "*.reply", "*.reply-part"):
+    for pattern in ("*.task", "*.memory", "*.watch", "*.peer", "*.search", "*.interface", "*.customization", "*.pages", "*.browser", "*.terminal", "*.checkout", "*.experiment", "*.prtests", "*.prfile", "*.frozen", "*.title", "*.visual", "*.reply", "*.reply-part"):
         for old in inbox.glob(pattern):
             old.unlink(missing_ok=True)
     if proposal_requests:

@@ -28,7 +28,7 @@ from .memory import requested_rule, save_rule
 from .orchestration import turn_title
 from .store import Problem, now
 from .suggestion_planner import Planner, background_used
-from . import chat_commands, chat_files, permission_modes, tonight
+from . import chat_commands, chat_files, chat_visual, permission_modes, tonight
 from . import registry_runtime
 from .native_history import NativeHistory, folder_matches
 from .native_date_repair import mark_unknown_message_time
@@ -74,6 +74,7 @@ DEFAULTS = {
     "disabled_providers": [],
     "appshot_read_text": False,
     "chat_image_previews": True,
+    "dynamic_chat_ui": False,
     "browser_profile": "private",
     "availability": "available",
     "availability_until": None,
@@ -1691,7 +1692,7 @@ class Host:
         self.wake.set()
         return {"chat_id": identifier, "message": msg, "run": run}
 
-    def finish(self, run, status, summary, *, host_stopped=False, generated_chat_title=None, **details):
+    def finish(self, run, status, summary, *, host_stopped=False, generated_chat_title=None, visual=None, **details):
         self.desktop_terminal.cancel_run(run["id"])
         store = self.store
         with store.transaction():
@@ -1746,6 +1747,11 @@ class Host:
                 tonight.settled(store, finished)
             chat = store.get("chat", run["chat_id"])
             title_change = {}
+            if status == "completed" and visual and self.saved_preferences()["dynamic_chat_ui"]:
+                message_id = finished["final_message_id"]
+                # The transcript carries only the title. Commit the document with its final reply.
+                store.add("chat_visual", identifier=message_id, chat_id=chat["id"], html=visual["html"])
+                store.update("message", message_id, visual_title=visual["title"])
             if status == "completed" and generated_chat_title and chat.get("title_source") == "prompt":
                 title_change = {"title": generated_chat_title, "title_source": "model", "title_updated_by_run_id": run["id"]}
             store.update("chat", run["chat_id"], **title_change)
@@ -2059,6 +2065,11 @@ class Host:
                 if isinstance(packet, dict) and packet.get("writer_source", {}).get("digest"):
                     extensions["pr_tests"] = True
             binding, cwd, directory = orchestration.session_binding(store, run, extensions)
+            # Visuals are a per-turn preference. They must not fork the native chat binding.
+            if (owner_turn and not run.get("native_command") and not run.get("revision_of")
+                    and (extensions.get("native_owner_tools") or run["provider"] in {"claude", "codex"})
+                    and self.saved_preferences()["dynamic_chat_ui"]):
+                extensions["dynamic_chat_ui"] = True
             native = store.setting("native:" + binding, {})
             registered = run["provider"].startswith("custom-")
             provider_row = next(p for p in providers if p["id"] == run["provider"])
@@ -2111,6 +2122,7 @@ class Host:
             prompt, context_hash = prepare_prompt(resume_id, "catch_up" if resume_id else "new_session")
             request_title = False
             suggested_title = None
+            visual = None
 
             def fresh_prompt():
                 return prepare_prompt(None, "native_reload_failed")[0]
@@ -2127,8 +2139,18 @@ class Host:
             async def emit(event):
                 nonlocal worker_source
                 check_window()
-                nonlocal reply, progress_after_reply, suggested_title
+                nonlocal reply, progress_after_reply, suggested_title, visual
                 kind = event.get("type")
+                if kind == "show_visual":
+                    if not extensions.get("dynamic_chat_ui") or not self.saved_preferences()["dynamic_chat_ui"]:
+                        return {"error": "Visuals are unavailable in this turn. Answer in text."}
+                    if visual:
+                        return {"error": "This reply already has a visual. Finish the written answer."}
+                    try:
+                        visual = chat_visual.validate(event.get("arguments"))
+                    except ValueError as exc:
+                        return {"error": str(exc)}
+                    return {"ok": True, "display": "Below your final answer. Explain the takeaway in text."}
                 if kind == "set_chat_title":
                     if not request_title or store.get("chat", run["chat_id"]).get("title_source") != "prompt":
                         return {"error": "This chat already has a title."}
@@ -2681,6 +2703,7 @@ class Host:
                 **({key: result[key] for key in ("review_summary", "review_changes_requested") if key in result}
                    if review_outcome == "assessed" else {}),
                 generated_chat_title=suggested_title,
+                visual=visual if answer.strip() else None,
                 final_message_id=reply["id"],
                 session_id=session_id,
                 stop_reason=result.get("stop_reason"),
