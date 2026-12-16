@@ -21,6 +21,8 @@ def test_migration_waits_for_a_closing_host_and_reclaims_interrupted_copy(tmp_pa
     (abandoned / "workspace").mkdir()
     (abandoned / "workspace/Cookies").write_bytes(b"stale")
     (abandoned / "workspace/Cookies").chmod(stat.S_IREAD)
+    if os.name == "nt":
+        (abandoned / "workspace").chmod(stat.S_IREAD)
     attempts = []
     acquire = windows_data.lock_workspace
 
@@ -75,6 +77,9 @@ def test_migration_retries_after_copying_read_only_git_objects(tmp_path, monkeyp
     obj.parent.mkdir(parents=True)
     obj.write_bytes(b"keep")
     obj.chmod(stat.S_IREAD)
+    if os.name == "nt":
+        # Go's module cache also makes entire subdirectories read-only.
+        obj.parent.chmod(stat.S_IREAD)
 
     def unavailable(*args, **kwargs):
         raise sqlite3.OperationalError("disk full")
@@ -88,6 +93,8 @@ def test_migration_retries_after_copying_read_only_git_objects(tmp_path, monkeyp
     for path in (obj, tmp_path / "ChaathansData" / obj.relative_to(old)):
         assert path.read_bytes() == b"keep"
         assert not path.stat().st_mode & stat.S_IWRITE
+        if os.name == "nt":
+            assert path.parent.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows refuses to delete read-only files")

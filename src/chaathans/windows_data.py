@@ -23,23 +23,24 @@ def check_path(path):
 def remove_stage(stage):
     check_path(stage)
 
-    def retry_unlink(function, name, error):
-        # copytree preserves the read-only bit on Git objects. Only clear it
-        # on a private staged copy, never on a link to the original file.
-        if os.name != "nt" or function is not os.unlink or not isinstance(error, PermissionError):
+    def retry_removal(function, name, error):
+        # copytree preserves the read-only bit on Git objects and Go module
+        # directories. Never change permissions through a link or junction.
+        if os.name != "nt" or not isinstance(error, PermissionError):
             raise error
         path = Path(name)
         info = check_path(path)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+        private_file = function is os.unlink and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        directory = function is os.rmdir and stat.S_ISDIR(info.st_mode)
+        if not (private_file or directory) or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
             raise error
-        path.chmod(stat.S_IWRITE)
-        path.unlink()
+        path.chmod(info.st_mode | stat.S_IWRITE)
+        function(path)
 
     if sys.version_info >= (3, 12):
-        shutil.rmtree(stage, onexc=retry_unlink)
+        shutil.rmtree(stage, onexc=retry_removal)
     else:
-        shutil.rmtree(stage, onerror=lambda func, name, exc: retry_unlink(func, name, exc[1]))
+        shutil.rmtree(stage, onerror=lambda func, name, exc: retry_removal(func, name, exc[1]))
 
 
 @contextmanager
