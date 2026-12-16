@@ -17,9 +17,10 @@ function installerName(version, { platform, arch, appImage, executablePath }) {
   return null;
 }
 
-async function updateName(version, { platform, arch, appImage, squirrel, macSigned, sparkle }) {
+async function updateName(version, { platform, arch, appImage, squirrel, macSigned, sparkle, githubPublicKey }) {
   if (!['arm64', 'x64'].includes(arch)) return null;
   if (platform === 'darwin' && (macSigned || sparkle)) return `Chaathans-darwin-${arch}-${version}.zip`;
+  if (!githubPublicKey) return null;
   if (platform === 'win32' && squirrel && arch === 'x64') return `Chaathans-${version}-full.nupkg`;
   if (platform === 'linux' && appImage) {
     try { await writableAppImage(appImage); } catch { return null; }
@@ -60,7 +61,7 @@ async function latestGitHubRelease(target, fetcher) {
   if (record.html_url !== page) throw new Error('The release does not belong to the Chaathans repository.');
   const asset = releaseAsset(record, installerName(version, target));
   let update = releaseAsset(record, await updateName(version, target), true);
-  if (update && target.platform === 'darwin' && target.sparkle) {
+  if (update && (target.platform !== 'darwin' || target.sparkle)) {
     const signature = releaseAsset(record, update.name + '.sig', true);
     if (signature?.bytes === 88) update.signature = signature;
     else update = null;

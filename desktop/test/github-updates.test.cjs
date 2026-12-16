@@ -248,9 +248,21 @@ async function upgradeFixture(t, target, name, bytes = Buffer.from('test update 
   release.assets = [asset, ...release.assets.filter(a => a.name !== name)];
   const calls = [];
   const check = deps.fetcher;
+  let signature, sidecar;
+  if (['win32', 'linux'].includes(target.platform)) {
+    const { generateKeyPairSync, sign } = require('node:crypto');
+    const { githubUpdatePayload } = require('../app/release.cjs');
+    const pair = generateKeyPairSync('ed25519');
+    deps.channel.githubPublicKey = require('../scripts/sign-mac-update.cjs').sparklePublicKey(pair.publicKey);
+    signature = sign(null, githubUpdatePayload(name, digest.slice(7)), pair.privateKey).toString('base64');
+    sidecar = { name:name+'.sig', state:'uploaded', size:88, browser_download_url:asset.browser_download_url+'.sig',
+      digest:'sha256:' + createHash('sha256').update(signature).digest('hex') };
+    release.assets.push(sidecar);
+  }
   let busy = false;
   Object.assign(deps, target, {
     fetcher: async (address, options) => {
+      if (sidecar && address === sidecar.browser_download_url) return new Response(signature);
       if (address === asset.browser_download_url) {
         assert.equal(options.redirect, 'manual');
         calls.push('download');
@@ -262,7 +274,7 @@ async function upgradeFixture(t, target, name, bytes = Buffer.from('test update 
     backup: async () => { calls.push('backup'); return {path:'backup.db'}; },
     restart: async image => calls.push(image || 'restart'),
   });
-  return { deps, release, calls, files, asset, requests, busy: value => { busy = value; } };
+  return { deps, release, calls, files, asset, sidecar, requests, busy: value => { busy = value; } };
 }
 
 test('Sparkle requires a matching signature and pins both digests to the user decision', async t => {
@@ -447,6 +459,72 @@ test('manual and managed packages cannot trigger native installation with a copi
   }
 });
 
+test('a missing key or signature preserves the manual installer and drops restored permission', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const up = updates(f.deps);
+  const id = (await up.check()).githubUpdateId;
+  assert.ok(id);
+  const noKey = updates({...f.deps, channel:{githubReleases:true}});
+  assert.equal(noKey.state().githubUpdateId, null);
+  assert.equal((await noKey.check()).githubUpdateId, null);
+  f.sidecar.state = 'deleted';
+  assert.equal((await up.updateAndRestart(id)).githubUpdateId, null);
+  await up.download();
+  assert.equal(f.files[0].name, filenames[1]);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a different signing key or changed signed digest never reaches the package or workspace', async t => {
+  for (const wrongKey of [true, false]) {
+    const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+    if (wrongKey) f.deps.channel.githubPublicKey = Buffer.alloc(32, 3).toString('base64');
+    else f.asset.digest = 'sha256:' + 'd'.repeat(64);
+    const up = updates(f.deps);
+    const id = (await up.check()).githubUpdateId;
+    const result = await up.updateAndRestart(id);
+    assert.equal(result.status, 'error');
+    assert.match(result.message, /could not verify/);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('the verification timer cannot kill the Sparkle helper at install handoff',
+  {skip:process.platform === 'win32'}, async t => {
+    const { stageNative } = require('../app/native-update.cjs');
+    const { deps } = await fixture(t);
+    const helper = path.join(deps.directory, 'test-helper');
+    await fs.writeFile(helper, '#!/bin/sh\necho ready\nread action\ntest "$action" = install\n', {mode:0o700});
+    t.mock.timers.enable({apis:['setTimeout']});
+    let ready = false;
+    await stageNative(null, 'darwin', {version}, 'unused.zip', {helper, ready: async () => {
+      ready = true;
+      t.mock.timers.tick(180001);
+    }});
+    assert.equal(ready, true);
+  });
+
+test('a settings error after Squirrel accepts an update still completes the restart', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const native = new (require('node:events').EventEmitter)();
+  native.setFeedURL = () => {};
+  native.checkForUpdates = () => native.emit('update-downloaded');
+  const up = updates({...f.deps, autoUpdater:native});
+  const disk = require('node:fs');
+  const write = disk.writeFileSync;
+  let failed = false;
+  t.mock.method(disk, 'writeFileSync', (file, bytes, ...options) => {
+    if (file === path.join(f.deps.directory,'settings.json.tmp') && JSON.parse(bytes).installedVersion) {
+      failed = true;
+      throw new Error('Disk full');
+    }
+    return write(file, bytes, ...options);
+  });
+  const offer = await up.check();
+  await up.updateAndRestart(offer.githubUpdateId);
+  assert.equal(failed, true);
+  assert.deepEqual(f.calls, ['download','drain:true','backup','restart']);
+});
+
 test('a new digest, a missing package or a different version needs a new decision', async t => {
   const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
   const up = updates(f.deps);
@@ -567,7 +645,14 @@ test('a failed workspace resume is retried without reviving a canceled or failed
 test('a corrupt download, changed cached file or failed backup leaves the workspace running', async t => {
   for (const failure of ['download','cached','backup']) {
     const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
-    if (failure === 'download') f.asset.digest='sha256:' + 'e'.repeat(64);
+    if (failure === 'download') {
+      // Corrupt the response body while keeping the signed offer unchanged.
+      const fetcher = f.deps.fetcher;
+      f.deps.fetcher = async (...args) => {
+        const response = await fetcher(...args);
+        return args[0] === f.asset.browser_download_url ? new Response('fake update package') : response;
+      };
+    }
     if (failure === 'backup') f.deps.backup = async () => ({});
     const up = updates(f.deps);
     const id = (await up.check()).githubUpdateId;

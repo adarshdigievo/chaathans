@@ -179,6 +179,13 @@ class ArtifactsTests(unittest.TestCase):
         for arch in ("x64", "arm64"):
             folder = self.incoming / f"chaathans-native-macos-{arch}"
             (folder / f"Chaathans-darwin-{arch}-{VERSION}.zip.sig").write_bytes(arch.encode())
+            folder = self.incoming / f"chaathans-native-linux-{arch}"
+            (folder / f"Chaathans-{VERSION}-{arch}.AppImage.sig").write_bytes(b"x" * 88)
+        folder = self.incoming / "chaathans-native-windows-x64"
+        (folder / f"Chaathans-{VERSION}-full.nupkg.sig").write_bytes(b"y" * 88)
+        self.remote[f"Chaathans-{VERSION}-x64.dmg"] = b"old embedded key"
+        self.remote[f"Chaathans-{VERSION}-win-x64-Setup.exe"] = b"stale installer"
+        self.remote[f"Chaathans-{VERSION}-arm64.AppImage.sig"] = b"stale signature"
         local = release.inventory(self.incoming, VERSION, sparkle=True)
         self.remote[f"Chaathans-darwin-x64-{VERSION}.zip"] = b"previous build"
         self.remote[f"Chaathans-darwin-arm64-{VERSION}.zip.sig"] = b"stale signature"
@@ -186,6 +193,22 @@ class ArtifactsTests(unittest.TestCase):
             digests = release.stage_assets(self.release, local, self.root)
         for name, file in local.items():
             self.assertEqual(digests[name], release.file_hash(file))
+
+    def test_reused_windows_signature_must_match_sealed_package_and_key(self):
+        package = f"Chaathans-{VERSION}-full.nupkg"
+        name = package + ".sig"
+        signature = self.root / name
+        signature.write_bytes(b"y" * 88)
+        sealed = {name: sha256(b"x" * 88).hexdigest(), package: sha256(b"sealed package").hexdigest()}
+
+        def download(*args):
+            if args[0] == "gh":
+                (Path(args[args.index("--dir") + 1]) / name).write_bytes(b"x" * 88)
+
+        with patch.object(release, "command", side_effect=download) as command:
+            release.verify_native_signatures(self.root, VERSION, {name: signature}, sealed)
+            command.assert_called_with("node", "desktop/scripts/sign-mac-update.cjs", "verify-asset",
+                                       str(self.root / "verified-signatures" / name), sealed[package])
 
     def test_store_identity_msix_and_stale_version(self):
         msix, = (self.incoming / "chaathans-native-windows-x64").glob("*.msix")

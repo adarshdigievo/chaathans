@@ -3,16 +3,15 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 
+const { githubPublicKey } = require('../app/release.cjs');
+
 const version = '2.11.0';
 const archive = 'Sparkle-' + version + '.tar.xz';
 const sha256 = '34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e';
 
 function sparklePlist(publicKey) {
   if (!publicKey) return {};
-  const bytes = Buffer.from(publicKey, 'base64');
-  if (bytes.length !== 32 || bytes.toString('base64') !== publicKey) {
-    throw new Error('CHAATHANS_SPARKLE_PUBLIC_KEY must contain a base64 Ed25519 public key.');
-  }
+  githubPublicKey(publicKey);
   // Chaathans owns the schedule and consent. Sparkle only sees a single
   // selected archive served by the main process after a verified backup.
   return { SUPublicEDKey: publicKey, SUEnableAutomaticChecks: false, SUAutomaticallyUpdate: false,

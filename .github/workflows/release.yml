@@ -44,6 +44,7 @@ jobs:
     with:
       source_sha: ${{ needs.candidate.outputs.source_sha }}
       enable_github_updates: true
+      update_public_key: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}
 
   stage:
     needs: [candidate, checks, native]
@@ -74,7 +75,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
           SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
         run: python3 .github/scripts/release.py verify-mac
-      - name: Sign Mac update archives
+      - name: Sign Mac, Windows and Linux desktop updates
         if: vars.CHAATHANS_SPARKLE_PUBLIC_KEY != ''
         env:
           CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}

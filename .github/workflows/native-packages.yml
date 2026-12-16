@@ -8,6 +8,10 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      update_public_key:
+        description: Public Ed25519 key shared by every package in this release
+        required: true
+        type: string
       source_sha:
         description: Full commit SHA to package
         required: true
@@ -36,7 +40,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
       CHAATHANS_PUBLIC_BUILD: '0'
       CHAATHANS_GITHUB_UPDATES: ${{ inputs.enable_github_updates && '1' || '0' }}
-      CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ startsWith(matrix.target, 'macos-') && vars.CHAATHANS_SPARKLE_PUBLIC_KEY || '' }}
+      CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ inputs.update_public_key || (!inputs.source_sha && vars.CHAATHANS_SPARKLE_PUBLIC_KEY) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

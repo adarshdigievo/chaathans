@@ -425,7 +425,6 @@ function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
   );
   const update = updateId && (
     <button className="primary" disabled={pending}
-      aria-describedby={native.platform !== "darwin" ? "update-publisher" : undefined}
       onClick={() => run(() => native.updateAndRestart!(updateId), true)}>
       <RotateCw />{working ? "Update when work finishes" : "Update and restart"}
     </button>
@@ -491,12 +490,6 @@ function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
           )}
         </div>
       </Row>
-      {updateId && native.platform !== "darwin" && (s === "available" || s === "error") && (
-        <p className="meta update-status" id="update-publisher">
-          Only install if you trust the Chaathans publisher on GitHub. They supply both the app and its checksum.
-          The updated app will have access to your workspace.
-        </p>
-      )}
       {s === "error" ? (
         <p className="inline-error" role="alert">
           {state.message}

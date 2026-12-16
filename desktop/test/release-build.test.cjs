@@ -16,9 +16,9 @@ test('local packages discover GitHub releases by default and respect explicit re
   const copy = path.join(directory, 'app', 'release.json');
   await fs.mkdir(path.dirname(copy));
   const afterCopy = require('../forge.config.cjs').packagerConfig.afterCopy[0];
-  const pack = async env => {
+  const pack = async (env, platform = 'darwin') => {
     await fs.copyFile(path.resolve(__dirname, '../app/release.json'), copy);
-    await afterCopy({ buildPath: directory, platform: 'darwin', arch: 'arm64' }, env);
+    await afterCopy({ buildPath: directory, platform, arch: 'arm64' }, env);
     return JSON.parse(await fs.readFile(copy, 'utf8'));
   };
   const requests = [];
@@ -43,6 +43,10 @@ test('local packages discover GitHub releases by default and respect explicit re
   assert.deepEqual(await pack(github), { githubReleases: true });
   const sparkle = { CHAATHANS_SPARKLE_PUBLIC_KEY: Buffer.alloc(32, 1).toString('base64') };
   assert.deepEqual(await pack(sparkle), { githubReleases: true, sparkle: true });
+  for (const target of ['win32','linux']) {
+    assert.deepEqual(await pack(sparkle, target), {githubReleases:true, githubPublicKey:sparkle.CHAATHANS_SPARKLE_PUBLIC_KEY});
+    await assert.rejects(pack({CHAATHANS_SPARKLE_PUBLIC_KEY:'invalid'}, target), /public key/);
+  }
   assert.deepEqual(await pack({ ...sparkle, CHAATHANS_GITHUB_UPDATES:'0' }), { manifest:null, publicKey:null });
   assert.deepEqual(await pack({ ...github, CHAATHANS_PUBLIC_BUILD: '1',
     CHAATHANS_MAC_SIGN_IDENTITY: 'Developer ID Application: Test (1234567890)', CHAATHANS_NOTARY_PROFILE: 'test' }),
@@ -81,10 +85,28 @@ test('Mac release signing authenticates each ZIP with the embedded key and rejec
     await fs.writeFile(file, arch + '-test');
     files.push(file);
   }
+  const native = [];
+  for (const [platform, name] of [['windows-x64','full.nupkg'],['linux-arm64','arm64.AppImage'],['linux-x64','x64.AppImage']]) {
+    const folder = path.join(root, 'chaathans-native-' + platform);
+    await fs.mkdir(folder);
+    const file = path.join(folder, 'Chaathans-1.0.1-' + name);
+    await fs.writeFile(file, platform + ' test');
+    native.push(file);
+  }
   const sign = key => run(['sign', root, '1.0.1'], { ...process.env,
     CHAATHANS_SPARKLE_PUBLIC_KEY:key, CHAATHANS_SPARKLE_PRIVATE_KEY:pem });
   assert.throws(() => sign(Buffer.alloc(32).toString('base64')), /does not match/);
   sign(pub);
+  for (const file of native) {
+    const sig = file + '.sig';
+    const digest = createHash('sha256').update(await fs.readFile(file)).digest('hex');
+    const check = (path, hash) => run(['verify-asset', path, hash], {...process.env, CHAATHANS_SPARKLE_PUBLIC_KEY:pub});
+    check(sig, digest);
+    assert.throws(() => check(sig, 'a'.repeat(64)), /could not verify/);
+    const renamed = sig.replace('1.0.1-', '2.0.0-');
+    await fs.copyFile(sig, renamed);
+    assert.throws(() => check(renamed, digest), /could not verify/);
+  }
   for (const file of files) {
     const signature = Buffer.from(await fs.readFile(file + '.sig', 'utf8'), 'base64');
     assert.equal(verify(null, await fs.readFile(file), expected, signature), true);

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { artifactPath, compareVersions, downloadArtifact, fetchEnvelope, fileDigest, readRelease, secureUrl } = require('./release.cjs');
+const { artifactPath, compareVersions, downloadArtifact, fetchEnvelope, fileDigest, readRelease, secureUrl, verifyGitHubUpdate } = require('./release.cjs');
 const { stageNative, stageAppImage } = require('./native-update.cjs');
 const { latestGitHubRelease } = require('./github-updates.cjs');
 const { downloadGitHubAsset, downloadGitHubSignature, saveGitHubInstaller } = require('./github-installer.cjs');
@@ -37,7 +37,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     macSigned = false;
     sparkle = null;
   }
-  const target = { platform, arch, appImage, executablePath, squirrel, macSigned, sparkle };
+  const target = { platform, arch, appImage, executablePath, squirrel, macSigned, sparkle, githubPublicKey: channel.githubPublicKey };
   const enabled = signed || github;
   const baseMessage = msix ? 'Get updates from the Microsoft Store or the source of your MSIX package.'
     : managed ? 'Install updates with your Linux package manager.' : 'This local build has no release feed.';
@@ -112,7 +112,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   }
   function targetKey() {
     return [platform, arch, Boolean(appImage), Boolean(squirrel), Boolean(macSigned), Boolean(sparkle),
-      executablePath === '/usr/lib/chaathans/Chaathans'].join('/');
+      executablePath === '/usr/lib/chaathans/Chaathans', channel.githubPublicKey || ''].join('/');
   }
   async function refresh() {
     nextAuto = Date.now() + 6 * 3600 * 1000;
@@ -224,7 +224,12 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       set('downloading', 'Downloading and verifying the update.');
       status.progress = 0;
       try {
-        if (artifact.signature) candidate.signature = await downloadGitHubSignature(artifact.signature, fetcher);
+        if (platform !== 'darwin') {
+          const signature = await downloadGitHubSignature(artifact.signature, fetcher);
+          verifyGitHubUpdate(channel.githubPublicKey, artifact, signature);
+        } else if (artifact.signature) {
+          candidate.signature = await downloadGitHubSignature(artifact.signature, fetcher);
+        }
         await downloadGitHubAsset(artifact, file, percent => { status.progress = percent; }, fetcher);
       } finally {
         status.progress = null;
@@ -290,9 +295,9 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       if (platform === 'linux') nextImage = await stageAppImage(appImage, file, candidate.artifact.sha256);
       else await stageNative(autoUpdater, platform, candidate, file);
       saved.installedVersion = candidate.version;
-      // The AppImage has already been replaced. A failed status write must
-      // not strand the running process on the old version.
-      try { save(); } catch (error) { if (!nextImage) throw error; }
+      // The native installer has accepted the package or the AppImage has
+      // been replaced. Only the status message is optional at this point.
+      try { save(); } catch { /* Complete the authorized restart. */ }
       await discardUpdate();
       await restart(nextImage);
     } catch (error) {

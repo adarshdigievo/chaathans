@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { createHash } = require('node:crypto');
+const { createHash, generateKeyPairSync } = require('node:crypto');
+const { sparklePublicKey, signGitHubUpdate } = require('./sign-mac-update.cjs');
 const asar = require('@electron/asar');
 const { _electron, expect } = require(require.resolve('@playwright/test', {paths:[path.resolve(__dirname, '../../ui')]}));
 const { fixture } = require('./update-fixture.cjs');
@@ -15,7 +16,7 @@ const next = version.replace(/\d+$/, patch => String(Number(patch) + 1));
 const app = 'Chaathans';
 const target = path.resolve(__dirname, '../out', app + '-' + process.platform + '-' + process.arch);
 
-async function packages(root) {
+async function packages(root, githubPublicKey) {
   const src = path.join(root, 'source');
   asar.extractAll(path.join(target, 'resources/app.asar'), src);
   const entry = path.join(src, 'app/main.cjs');
@@ -24,7 +25,11 @@ async function packages(root) {
   const manifest = path.join(src, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(manifest));
   assert.equal(pkg.version, version);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(src, 'app/release.json'))).githubReleases, true);
+  const config = path.join(src, 'app/release.json');
+  const channel = JSON.parse(fs.readFileSync(config));
+  assert.equal(channel.githubReleases, true);
+  assert.equal(channel.githubPublicKey, process.env.CHAATHANS_SPARKLE_PUBLIC_KEY || undefined);
+  fs.writeFileSync(config, JSON.stringify({...channel, githubPublicKey}));
   async function prepare(dir, v) {
     fs.cpSync(target, dir, {recursive:true, verbatimSymlinks:true});
     // Ubuntu runners can restrict unprivileged user namespaces. The installed
@@ -74,16 +79,27 @@ async function packages(root) {
 }
 
 async function smoke(root) {
-  const { executablePath, name, reopenedPath } = await packages(root);
+  const pair = generateKeyPairSync('ed25519');
+  const publicKey = sparklePublicKey(pair.publicKey);
+  const { executablePath, name, reopenedPath } = await packages(root, publicKey);
   const asset = path.join(root, name);
+  await signGitHubUpdate(asset, pair.privateKey, publicKey);
+  const signature = fs.readFileSync(asset + '.sig');
   const hash = createHash('sha256');
   for await (const chunk of fs.createReadStream(asset)) hash.update(chunk);
   const releases = 'https://github.com/adarshdigievo/chaathans/releases';
-  fs.writeFileSync(path.join(root, 'release.json'), JSON.stringify({
-    draft:false, prerelease:false, tag_name:'v' + next, html_url:releases + '/tag/v' + next,
-    assets:[{ name, state:'uploaded', size:fs.statSync(asset).size, digest:'sha256:' + hash.digest('hex'),
-      browser_download_url:releases + '/download/v' + next + '/' + name }],
-  }));
+  const url = releases + '/download/v' + next + '/' + name;
+  const digest = 'sha256:' + hash.digest('hex');
+  function publish(bytes) {
+    fs.writeFileSync(asset + '.sig', bytes);
+    fs.writeFileSync(path.join(root, 'release.json'), JSON.stringify({
+      draft:false, prerelease:false, tag_name:'v' + next, html_url:releases + '/tag/v' + next,
+      assets:[{ name, state:'uploaded', size:fs.statSync(asset).size, digest, browser_download_url:url },
+        {name:name+'.sig', state:'uploaded', size:bytes.length, browser_download_url:url+'.sig',
+          digest:'sha256:' + createHash('sha256').update(bytes).digest('hex')}],
+    }));
+  }
+  publish(Buffer.from(Buffer.alloc(64).toString('base64')));
   const reopened = path.join(root, 'reopened.json');
   const profile = path.join(root, 'data/desktop');
   let launcher = executablePath;
@@ -105,7 +121,16 @@ async function smoke(root) {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title:'Survive update'}),
     })).status), 201);
     await page.getByRole('button', {name:'Updates', exact:true}).click();
-    await page.getByRole('button', {name:'Update and restart', exact:true}).click({timeout:30000});
+    const button = page.getByRole('button', {name:'Update and restart', exact:true});
+    await button.click({timeout:30000});
+    await expect.poll(async () => (await page.evaluate(() => window.chaathansDesktop.getUpdateState())).status,
+      {timeout:30000}).toBe('error');
+    await expect(page.getByText(/could not verify this update/)).toBeVisible();
+    assert.equal(fs.existsSync(reopened), false);
+    publish(signature);
+    await page.getByRole('button', {name:'Try again', exact:true}).click();
+    await expect(page.getByRole('button', {name:'Check again', exact:true})).toBeVisible();
+    await button.click({timeout:30000});
     await expect.poll(async () => {
       if (fs.existsSync(reopened)) return true;
       const state = await page.evaluate(() => window.chaathansDesktop.getUpdateState()).catch(() => null);

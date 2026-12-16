@@ -2285,8 +2285,6 @@ test("GitHub updates wait for an explicit restart request and keep wrapped relea
   await page.getByRole("button", {name:"Update to 0.2.0"}).click();
   const apply = page.getByRole("button",{name:"Update and restart"});
   await expect(apply).toBeEnabled();
-  await expect(apply).toHaveAccessibleDescription(/trust the Chaathans publisher on GitHub.*checksum.*workspace/);
-  await expect(page.locator("#update-publisher")).toBeVisible();
   const link = page.getByRole("button",{name:url, exact:true});
   await page.emulateMedia({colorScheme:"dark"});
   await expect(link).toBeVisible();
@@ -2323,10 +2321,8 @@ test("GitHub updates wait for an explicit restart request and keep wrapped relea
     await page.locator(".settings-main").screenshot({path:info.outputPath("updates-" + width + ".png")});
   }
   await apply.click();
-  await expect(page.locator("#update-publisher")).toBeHidden();
   await page.getByRole("button",{name:"Cancel scheduled update"}).click();
   await expect(apply).toBeEnabled();
-  await expect(page.locator("#update-publisher")).toBeVisible();
 });
 
 test("a watch can target the correct same-named project by folder using the keyboard", async ({page,workspace}) => {

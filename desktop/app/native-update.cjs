@@ -35,6 +35,9 @@ function runSparkle({ helper, ready }, feed, version) {
     createInterface({ input: child.stdout }).once('line', async line => {
       if (line !== 'ready') { child.stdin.end(); fail(); return; }
       try {
+        // The download timer cannot interrupt an authorized installation.
+        // From readiness onward the native driver owns the relaunch.
+        clearTimeout(timeout);
         await ready();
         installing = true;
         child.stdin.end('install\n');

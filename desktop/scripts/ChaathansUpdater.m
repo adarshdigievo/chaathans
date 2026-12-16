@@ -18,8 +18,10 @@
     NSURL *zip = [[[NSURL URLWithString:self.feed] URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"update.zip"];
     if (!state.userInitiated || state.stage != SPUUserUpdateStageNotDownloaded ||
         ![item.versionString isEqualToString:self.version] || ![item.fileURL isEqual:zip]) {
+        // Let Sparkle discard any cached download and finish its cycle.
+        // The completion delegate reports failure without a relaunch.
         reply(SPUUserUpdateChoiceSkip);
-        exit(2);
+        return;
     }
     reply(SPUUserUpdateChoiceInstall);
 }

@@ -83,6 +83,8 @@ def inventory(directory, version, *, sparkle=False):
         "chaathans-python": distribution_names(version),
         "chaathans-native-windows-x64": {f"{product}-win-x64-Setup.exe", f"{product}-full.nupkg", "*.msix"},
     }
+    if sparkle:
+        groups["chaathans-native-windows-x64"].add(f"{product}-full.nupkg.sig")
     for arch, deb_arch in (("x64", "amd64"), ("arm64", "arm64")):
         groups[f"chaathans-native-macos-{arch}"] = {
             f"{product}-{arch}.dmg", f"Chaathans-darwin-{arch}-{version}.zip",
@@ -93,6 +95,8 @@ def inventory(directory, version, *, sparkle=False):
             f"{product}-{arch}.AppImage", f"Chaathans-linux-{arch}-{version}.zip",
             f"chaathans_{version}_{deb_arch}.deb",
         }
+        if sparkle:
+            groups[f"chaathans-native-linux-{arch}"].add(f"{product}-{arch}.AppImage.sig")
     result = {}
     for group, expected in groups.items():
         folder = directory / group
@@ -208,20 +212,20 @@ def stage_assets(release, local, directory):
         require(records.keys() == local.keys() | {CHECKSUMS}, "Sealed release has missing assets.")
         return verified_assets(records)
     require(release["draft"], "Published release has no valid SHA256SUMS.")
-    # Recover already uploaded files even if a repeated native build produced different bytes.
-    missing = {name: file for name, file in local.items() if records.get(name, {}).get("state") != "uploaded"}
-    # A retry can rebuild different ZIP bytes or interrupt a previous upload
-    # between the ZIP and its signature. Seal only a matching pair.
-    for signature in (name for name in local if name.endswith(".zip.sig")):
-        for name in (signature.removesuffix(".sig"), signature):
-            if name not in missing and digest(records[name]) != file_hash(local[name]):
-                missing[name] = local[name]
+    # Keep Python bytes stable for PyPI. Refresh changed desktop artifacts
+    # together so an interrupted upload cannot retain a DMG or Setup with
+    # an older embedded update key or mix a package with another signature.
+    python_files = distribution_names(tag.removeprefix("v"))
+    missing = {name: file for name, file in local.items()
+               if records.get(name, {}).get("state") != "uploaded"
+               or (name not in python_files and digest(records[name]) != file_hash(file))}
     if missing:
         upload(tag, missing.values())
     records = asset_records(release["id"])
     require(records.keys() - {CHECKSUMS} == local.keys(), "Draft is missing build artifacts.")
     digests = {name: digest(records[name]) for name in local}
-    require(all(digests[name] == file_hash(file) for name, file in missing.items()), "Upload digest mismatch.")
+    require(all(digests[name] == file_hash(file) for name, file in local.items()
+                if name in missing or name not in python_files), "Upload digest mismatch.")
     marker = directory / CHECKSUMS
     marker.write_bytes(checksum_bytes(digests))
     upload(tag, [marker])
@@ -291,6 +295,24 @@ def verify_mac_archives(directory, version, *, sealed=None):
             command("node", "desktop/scripts/sign-mac-update.cjs", "verify", str(archive))
 
 
+def verify_native_signatures(directory, version, local, sealed):
+    # A sealed retry may legitimately reuse different installer bytes.
+    # Verify the signed name and digest against the sealed release itself.
+    for name, path in local.items():
+        if not name.endswith((".AppImage.sig", ".nupkg.sig")):
+            continue
+        if file_hash(path) != sealed[name]:
+            folder = directory / "verified-signatures"
+            folder.mkdir(exist_ok=True)
+            command("gh", "release", "download", f"v{version}", "--pattern", name,
+                    "--dir", str(folder), "--repo", REPOSITORY)
+            path = folder / name
+            require(file_hash(path) == sealed[name], "Downloaded signature differs from sealed draft.")
+        require(path.stat().st_size == 88, "Invalid update signature size.")
+        command("node", "desktop/scripts/sign-mac-update.cjs", "verify-asset", str(path),
+                sealed[name.removesuffix(".sig")])
+
+
 def stage(version, sha):
     directory = Path(os.environ["RUNNER_TEMP"])
     tag = f"v{version}"
@@ -299,6 +321,7 @@ def stage(version, sha):
     release = draft(tag, sha)
     digests = stage_assets(release, local, directory)
     verify_mac_archives(directory, version, sealed=digests)
+    verify_native_signatures(directory, version, local, digests)
     output("sparkle_key_hash", hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest())
     missing = missing_distributions(version, digests)
     if missing:
