@@ -286,8 +286,24 @@ test('Sparkle requires a matching signature and pins both digests to the user de
   assert.ok((await up.check()).githubDmgId);
   sig.size = 88;
   sig.browser_download_url = 'https://example.com/' + name;
-  assert.equal((await up.check()).status, 'error');
+  const fallback = await up.check();
+  assert.equal(fallback.status, 'available');
+  assert.equal(fallback.githubUpdateId, null);
+  assert.ok(fallback.githubDmgId);
   assert.deepEqual(f.calls, []);
+});
+
+test('a rejected native URL cannot hide a separately validated manual installer', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const up = updates(f.deps);
+  const offer = await up.check();
+  f.asset.browser_download_url = 'https://example.com/other.nupkg';
+  const fallback = await up.updateAndRestart(offer.githubUpdateId);
+  assert.equal(fallback.status, 'available');
+  assert.equal(fallback.githubUpdateId, null);
+  assert.deepEqual(f.calls, []);
+  await up.download();
+  assert.equal(f.files[0].name, filenames[1]);
 });
 
 test('bad signature downloads never reach the Mac ZIP, workspace drain or native helper', async t => {
@@ -305,6 +321,19 @@ test('bad signature downloads never reach the Mac ZIP, workspace drain or native
     assert.equal(failed.progress, null);
     assert.deepEqual(f.calls, []);
   }
+});
+
+test('authorizing Sparkle is not recorded as success until the target app starts', async t => {
+  const { deps } = await fixture(t);
+  const config = path.join(deps.directory, 'settings.json');
+  await fs.writeFile(config, JSON.stringify({sparkleTarget:version}));
+  assert.notEqual(updates(deps).state().status, 'current');
+  assert.equal(JSON.parse(await fs.readFile(config)).installedVersion, undefined);
+  await fs.writeFile(config, JSON.stringify({sparkleTarget:version}));
+  assert.equal(updates({...deps, version}).state().status, 'current');
+  const saved = JSON.parse(await fs.readFile(config));
+  assert.equal(saved.installedVersion, version);
+  assert.equal(saved.sparkleTarget, undefined);
 });
 
 test('a shell-selected Mac workspace keeps the manual DMG instead of relaunching with a different profile', async t => {
@@ -582,6 +611,32 @@ test('a user-owned AppImage is replaced with verified bytes and relaunches from 
   assert.deepEqual(await fs.readFile(image+'.previous'), header);
   assert.deepEqual(f.calls,['download','drain:true','backup',await fs.realpath(image)]);
 });
+
+test('a settings error after the AppImage swap still completes the authorized restart',
+  {skip:process.platform==='win32'}, async t => {
+    const header = Buffer.from([0x7f,69,76,70,2,1,1,0,65,73,2,0]);
+    const next = Buffer.concat([header,Buffer.from('replacement')]);
+    const f = await upgradeFixture(t, {platform:'linux',arch:'arm64'},filenames[3],next);
+    const image = path.join(f.deps.directory, 'App.AppImage');
+    await fs.writeFile(image,header);
+    const disk = require('node:fs');
+    const write = disk.writeFileSync;
+    let failed = false;
+    t.mock.method(disk, 'writeFileSync', (file, bytes, ...options) => {
+      if (file === path.join(f.deps.directory,'settings.json.tmp') && JSON.parse(bytes).installedVersion) {
+        failed = true;
+        throw new Error('Disk full');
+      }
+      return write(file, bytes, ...options);
+    });
+    const up = updates({...f.deps, appImage:image});
+    const offer = await up.check();
+    await up.updateAndRestart(offer.githubUpdateId);
+    assert.equal(failed, true);
+    assert.equal(f.calls.at(-1), await fs.realpath(image));
+    assert.deepEqual(await fs.readFile(image), next);
+    assert.deepEqual(await fs.readFile(image+'.previous'), header);
+  });
 
 test('a live offer refreshes before downloading and asks again if the release or action changed', async t => {
   const { deps, release, files, opened } = await fixture(t);

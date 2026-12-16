@@ -21,10 +21,12 @@ function fixture(root, next = '0.0.2') {
   if (app.getVersion() === next) app.once('browser-window-created', (_, win) => {
     win.webContents.once('did-finish-load', async () => {
       const health = await win.webContents.executeJavaScript("fetch('/api/health').then(r => r.status)");
-      fs.writeFileSync(path.join(root, 'reopened.json'), JSON.stringify({
+      const record = path.join(root, 'reopened.json');
+      fs.writeFileSync(record + '.tmp', JSON.stringify({
         version:app.getVersion(), health, pid:process.pid, execPath:process.platform === 'linux' ? process.env.APPIMAGE : process.execPath,
         profile:app.getPath('userData'),
       }));
+      fs.renameSync(record + '.tmp', record);
       app.quit();
     });
   });

@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { web } = require('./bundle-service.cjs');
-const { githubUpdatesEnabled } = require('./native-release.cjs');
+const { extractFile } = require('@electron/asar');
 const { disableAutomaticUpdates } = require('./smoke-profile.cjs');
 const { _electron } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../ui')] }));
 
@@ -47,10 +47,12 @@ async function main() {
     await assert.rejects(page.evaluate(() => window.chaathansDesktop.previewNotificationSound('unknown')), /Unknown alert sound/);
     const msix = process.argv[3] === '--msix';
     assert.equal(view.update.automatic, false);
-    if (!msix && githubUpdatesEnabled(process.env)) {
+    const resources = await app.evaluate(() => process.resourcesPath);
+    const channel = msix ? {} : JSON.parse(extractFile(path.join(resources, 'app.asar'), 'app/release.json'));
+    if (channel.githubReleases) {
       assert.equal(view.update.updateMode, 'github');
       assert.equal(view.update.status, 'idle');
-    } else if (!msix && process.env.CHAATHANS_RELEASE_CHANNEL) {
+    } else if (channel.manifest) {
       assert.equal(view.update.status, process.platform === 'linux' && !process.env.APPIMAGE ? 'managed' : 'idle');
     } else {
       assert.equal(view.update.status, msix ? 'managed' : 'local');

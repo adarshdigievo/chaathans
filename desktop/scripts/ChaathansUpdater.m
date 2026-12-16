@@ -7,6 +7,7 @@
 @interface UpdateDriver : NSObject <SPUUserDriver, SPUUpdaterDelegate>
 @property (nonatomic, copy) NSString *feed;
 @property (nonatomic, copy) NSString *version;
+@property (nonatomic) BOOL relaunched;
 @end
 
 @implementation UpdateDriver
@@ -36,14 +37,17 @@
 }
 - (void)updater:(SPUUpdater *)updater didFinishUpdateCycleForUpdateCheck:(SPUUpdateCheck)check error:(NSError *)error {
     if (error) NSLog(@"Chaathans update failed: %@", error);
-    exit(error ? 1 : 0);
+    exit(error || !self.relaunched ? 1 : 0);
 }
 - (void)showUpdatePermissionRequest:(SPUUpdatePermissionRequest *)request reply:(void (^)(SUUpdatePermissionResponse *))reply {
     reply([[SUUpdatePermissionResponse alloc] initWithAutomaticUpdateChecks:NO sendSystemProfile:NO]);
 }
 - (void)showUpdaterError:(NSError *)error acknowledgement:(void (^)(void))done { done(); }
 - (void)showUpdateNotFoundWithError:(NSError *)error acknowledgement:(void (^)(void))done { done(); }
-- (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched acknowledgement:(void (^)(void))done { done(); }
+- (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched acknowledgement:(void (^)(void))done {
+    self.relaunched = relaunched;
+    done();
+}
 // The existing Updates screen owns progress and errors.
 - (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancel {}
 - (void)showUpdateReleaseNotesWithDownloadData:(SPUDownloadData *)data {}

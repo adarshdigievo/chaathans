@@ -89,6 +89,10 @@ test('Mac release signing authenticates each ZIP with the embedded key and rejec
     const signature = Buffer.from(await fs.readFile(file + '.sig', 'utf8'), 'base64');
     assert.equal(verify(null, await fs.readFile(file), expected, signature), true);
     assert.equal(verify(null, Buffer.from('changed'), expected, signature), false);
+    const check = () => run(['verify', file], {...process.env, CHAATHANS_SPARKLE_PUBLIC_KEY:pub});
+    check();
+    await fs.appendFile(file, 'changed');
+    assert.throws(check, /does not match/);
   }
 });
 

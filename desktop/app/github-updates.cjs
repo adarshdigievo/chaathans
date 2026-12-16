@@ -28,12 +28,15 @@ async function updateName(version, { platform, arch, appImage, squirrel, macSign
   return null;
 }
 
-function releaseAsset(record, name) {
+function releaseAsset(record, name, optional = false) {
   if (!name) return null;
   const file = record.assets.find(asset => asset?.name === name && asset.state === 'uploaded');
   if (!file) return null;
   const url = `${releases}/download/${record.tag_name}/${name}`;
-  if (file.browser_download_url !== url) throw new Error('The installer address does not match the Chaathans release.');
+  if (file.browser_download_url !== url) {
+    if (optional) return null; // Reject just the optional package and keep the validated installer.
+    throw new Error('The installer address does not match the Chaathans release.');
+  }
   if (typeof file.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(file.digest)
       || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 2 * 1024 ** 3) return null;
   return { name, url, bytes: file.size, sha256: file.digest.slice(7) };
@@ -56,9 +59,9 @@ async function latestGitHubRelease(target, fetcher) {
   const page = `${releases}/tag/${tag}`;
   if (record.html_url !== page) throw new Error('The release does not belong to the Chaathans repository.');
   const asset = releaseAsset(record, installerName(version, target));
-  let update = releaseAsset(record, await updateName(version, target));
+  let update = releaseAsset(record, await updateName(version, target), true);
   if (update && target.platform === 'darwin' && target.sparkle) {
-    const signature = releaseAsset(record, update.name + '.sig');
+    const signature = releaseAsset(record, update.name + '.sig', true);
     if (signature?.bytes === 88) update.signature = signature;
     else update = null;
   }

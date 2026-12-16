@@ -346,6 +346,7 @@ async function setup() {
       return activity;
     },
     backup: () => post('/api/desktop/update-backup', {}),
+    isQuitting: () => quitting,
     restart: async nextImage => {
       quitting = true; stopPolling(); await host.stop(); exited = true;
       if (nextImage) {

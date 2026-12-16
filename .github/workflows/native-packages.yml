@@ -92,6 +92,18 @@ jobs:
         run: uv run --locked --python 3.13 pytest -q -rs tests/test_review_worker.py
       - run: npm test --prefix desktop
       - run: npm run make --prefix desktop
+      - name: Check the update configuration inside the packaged Mac ZIP
+        if: runner.os == 'macOS'
+        run: |
+          uv run --no-project --python 3.13 python - <<'PY'
+          import os
+          import runpy
+          from pathlib import Path
+          release = runpy.run_path(".github/scripts/release.py")
+          archive, = Path("desktop/out/make/zip/darwin").glob("*/*.zip")
+          key = os.environ["CHAATHANS_SPARKLE_PUBLIC_KEY"] if os.environ["CHAATHANS_GITHUB_UPDATES"] == "1" else ""
+          release["verify_mac_bundle"](archive, key)
+          PY
       - name: Verify signed Mac updates and relaunch with a disposable key
         if: runner.os == 'macOS'
         run: node desktop/scripts/smoke-sparkle.cjs

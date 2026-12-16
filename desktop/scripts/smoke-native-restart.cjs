@@ -114,7 +114,11 @@ async function smoke(root) {
     }, {timeout:210000}).toBe(true);
     const result = JSON.parse(fs.readFileSync(reopened));
     assert.notEqual(result.pid, originalPid);
-    assert.deepEqual(result, {version:next, health:200, pid:result.pid, execPath:reopenedPath, profile});
+    // Windows can report the executable's long name under an 8.3 TEMP path.
+    // Keep the original profile spelling for the offscreen workspace check.
+    const {execPath, ...session} = result;
+    assert.equal(fs.realpathSync.native(execPath), fs.realpathSync.native(reopenedPath));
+    assert.deepEqual(session, {version:next, health:200, pid:result.pid, profile});
     await expect.poll(() => {
       try { process.kill(result.pid, 0); return false; } catch { return true; }
     }, {timeout:30000}).toBe(true);
@@ -135,7 +139,7 @@ async function smoke(root) {
 
 assert.ok(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted');
 assert.ok(windows || process.platform === 'linux');
-const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-restart-')));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-restart-'));
 smoke(root).catch(error => {
   console.error(error);
   const launches = path.join(root, 'launches.txt');

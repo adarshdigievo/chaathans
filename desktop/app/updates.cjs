@@ -22,7 +22,8 @@ function pruneGitHubStaging(cache) {
 }
 
 function updates({ version, platform, arch, directory, channel, appImage, msix, executablePath, squirrel, macSigned, sparkle,
-  customMacWorkspace, autoUpdater, drain, backup, restart, saveInstaller, openDiskImage, openReleasePage, onAvailable, fetcher = fetch }) {
+  customMacWorkspace, autoUpdater, drain, backup, restart, isQuitting = () => false,
+  saveInstaller, openDiskImage, openReleasePage, onAvailable, fetcher = fetch }) {
   const configFile = path.join(directory, 'settings.json');
   const cache = path.join(directory, 'github');
   let saved = {};
@@ -67,6 +68,13 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
         set('available', 'A newer release was found on GitHub.');
       }
     } catch { /* Ignore an invalid version in local settings. */ }
+  }
+  // The helper can accept an install without completing the relaunch. Only
+  // the replacement process can confirm that it is running the offered build.
+  if (saved.sparkleTarget) {
+    if (saved.sparkleTarget === version) saved.installedVersion = version;
+    delete saved.sparkleTarget;
+    try { save(); } catch { /* A status message cannot block startup. */ }
   }
   if (enabled && !status.availableVersion && saved.installedVersion === version) {
     status.message = 'Updated to version ' + version + '.';
@@ -227,10 +235,11 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   }
   // A failed resume must never turn into another install attempt. Polling
   // retries just the release of the workspace, independently of the offer.
-  async function resumeWorkspace() {
-    resumePending = true;
+  async function resumeWorkspace(readyRelease) {
+    resumePending = { readyRelease };
     await drain(false);
     resumePending = false;
+    if (readyRelease && readyRelease === release) set('ready', 'The update is ready to install.');
   }
   async function finishInstall(whenIdle) {
     cancelRequested = false;
@@ -271,20 +280,25 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
         // Sparkle asks macOS to quit and reopen this app. The existing
         // before-quit handler stops the bundled service gracefully.
         await stageNative(autoUpdater, platform, candidate, file, { helper: sparkle, ready: async () => {
-          saved.installedVersion = candidate.version; save();
+          saved.sparkleTarget = candidate.version; save();
           await discardUpdate();
         } });
+        if (!isQuitting()) throw new Error('The update did not close this app. Quit and reopen Chaathans to check the installed version.');
         return state();
       }
       let nextImage;
       if (platform === 'linux') nextImage = await stageAppImage(appImage, file, candidate.artifact.sha256);
       else await stageNative(autoUpdater, platform, candidate, file);
-      saved.installedVersion = candidate.version; save();
+      saved.installedVersion = candidate.version;
+      // The AppImage has already been replaced. A failed status write must
+      // not strand the running process on the old version.
+      try { save(); } catch (error) { if (!nextImage) throw error; }
       await discardUpdate();
       await restart(nextImage);
     } catch (error) {
       await discardUpdate();
       saved.waiting = false;
+      delete saved.sparkleTarget;
       try { save(); } finally { await resumeWorkspace(); }
       throw error;
     }
@@ -295,15 +309,16 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     return once(() => finishInstall(whenIdle));
   }
   async function cancelInstall() {
+    let readyRelease;
     try {
       if (github) {
         await discardUpdate();
         set('available', 'Scheduled update canceled.');
       } else {
-        saved.waiting = false; save(); set('ready', 'The update is ready to install.');
+        saved.waiting = false; save(); readyRelease = release;
       }
     } finally {
-      await resumeWorkspace();
+      await resumeWorkspace(readyRelease);
     }
     return state();
   }
@@ -323,7 +338,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   const tick = async activity => {
     if (work || !enabled) return;
     if (resumePending) {
-      await once(async () => { await resumeWorkspace(); return state(); });
+      await once(async () => { await resumeWorkspace(resumePending.readyRelease); return state(); });
     } else if (status.status === 'waiting') {
       if (!activity.draining || activity.drain_tasks === 0) await install(true);
     } else if (status.automatic && !['ready','downloading','installing'].includes(status.status) && Date.now() >= nextAuto) {

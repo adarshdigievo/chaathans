@@ -3,12 +3,14 @@
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
 import tomllib
+import zipfile
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -252,6 +254,43 @@ def prepare_python(tag, missing, digests, destination):
         require(file_hash(destination / name) == digests[name], f"Downloaded {name} differs from the sealed release.")
 
 
+def verify_mac_bundle(archive, public_key):
+    """The next updater must trust the same key as the archive signing job."""
+    with zipfile.ZipFile(archive) as bundle:
+        prefix = "Chaathans.app/Contents/"
+        plist = prefix + "Info.plist"
+        helper = prefix + "Helpers/ChaathansUpdater"
+        require(bundle.namelist().count(plist) == 1 and bundle.getinfo(plist).file_size <= 1024 * 1024,
+                "Expected one Mac app Info.plist.")
+        info = plistlib.loads(bundle.read(plist))
+        require(info.get("SUPublicEDKey", "") == public_key, "Packaged Sparkle key differs from release configuration.")
+        if public_key:
+            require(bundle.namelist().count(helper) == 1 and bundle.getinfo(helper).file_size > 0
+                    and bundle.getinfo(helper).external_attr >> 16 & 0o111,
+                    "Signed Mac update needs an executable Sparkle helper.")
+
+
+def verify_mac_archives(directory, version, *, sealed=None):
+    key = os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "")
+    for arch in ("arm64", "x64"):
+        name = f"Chaathans-darwin-{arch}-{version}.zip"
+        archive = directory / "incoming" / f"chaathans-native-macos-{arch}" / name
+        if sealed is not None:
+            # A retry can reuse a previously sealed draft with different bytes.
+            names = [name, name + ".sig"] if key else [name]
+            if any(file_hash(archive.with_name(n)) != sealed[n] for n in names):
+                folder = directory / f"verified-mac-{arch}"
+                folder.mkdir()
+                for asset in names:
+                    command("gh", "release", "download", f"v{version}", "--pattern", asset,
+                            "--dir", str(folder), "--repo", REPOSITORY)
+                    require(file_hash(folder / asset) == sealed[asset], "Downloaded Mac update differs from sealed draft.")
+                archive = folder / name
+        verify_mac_bundle(archive, key)
+        if sealed is not None and key:
+            command("node", "desktop/scripts/sign-mac-update.cjs", "verify", str(archive))
+
+
 def stage(version, sha):
     directory = Path(os.environ["RUNNER_TEMP"])
     tag = f"v{version}"
@@ -259,6 +298,8 @@ def stage(version, sha):
     check_target(tag, sha, create=True)
     release = draft(tag, sha)
     digests = stage_assets(release, local, directory)
+    verify_mac_archives(directory, version, sealed=digests)
+    output("sparkle_key_hash", hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest())
     missing = missing_distributions(version, digests)
     if missing:
         prepare_python(tag, missing, digests, directory / "pypi-dist")
@@ -309,9 +350,13 @@ def main():
         return
     version, sha = os.environ["RELEASE_VERSION"], os.environ["SOURCE_SHA"]
     require(re.fullmatch(VERSION, version) and re.fullmatch("[0-9a-f]{40}", sha), "Invalid release identity.")
-    if mode == "stage":
+    if mode == "verify-mac":
+        verify_mac_archives(Path(os.environ["RUNNER_TEMP"]), version)
+    elif mode == "stage":
         stage(version, sha)
     elif mode == "publish":
+        require(hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest()
+                == os.environ["SPARKLE_KEY_HASH"], "Sparkle configuration changed after staging.")
         release_id = os.environ["RELEASE_ID"]
         require(re.fullmatch("[1-9][0-9]*", release_id), "Invalid release ID.")
         publish(version, sha, release_id, os.environ["CHECKSUMS_SHA256"])

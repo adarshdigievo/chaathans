@@ -58,6 +58,7 @@ jobs:
       pypi_needed: ${{ steps.stage.outputs.pypi_needed }}
       release_id: ${{ steps.stage.outputs.release_id }}
       checksums_sha256: ${{ steps.stage.outputs.checksums_sha256 }}
+      sparkle_key_hash: ${{ steps.stage.outputs.sparkle_key_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +68,12 @@ jobs:
         with:
           pattern: chaathans-*
           path: ${{ runner.temp }}/incoming
+      - name: Check the embedded Mac updater keys before signing
+        env:
+          CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}
+          RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
+          SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+        run: python3 .github/scripts/release.py verify-mac
       - name: Sign Mac update archives
         if: vars.CHAATHANS_SPARKLE_PUBLIC_KEY != ''
         env:
@@ -132,4 +139,6 @@ jobs:
           SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
           RELEASE_ID: ${{ needs.stage.outputs.release_id }}
           CHECKSUMS_SHA256: ${{ needs.stage.outputs.checksums_sha256 }}
+          CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}
+          SPARKLE_KEY_HASH: ${{ needs.stage.outputs.sparkle_key_hash }}
         run: python3 .github/scripts/release.py publish

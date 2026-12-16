@@ -2,6 +2,9 @@
 
 from hashlib import sha256
 import importlib.util
+import os
+import plistlib
+import zipfile
 from pathlib import Path
 import subprocess
 import tempfile
@@ -138,6 +141,37 @@ class ArtifactsTests(unittest.TestCase):
         local[f"Chaathans-{VERSION}-arm64.dmg"].unlink()
         with self.assertRaisesRegex(ValueError, "Missing assets"):
             release.inventory(self.incoming, VERSION)
+
+    def test_mac_signing_checks_packaged_key_and_reused_archive(self):
+        key = "configured-key"
+        def bundle(arch, embedded, helper=True):
+            name = f"Chaathans-darwin-{arch}-{VERSION}.zip"
+            path = self.incoming / f"chaathans-native-macos-{arch}" / name
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("Chaathans.app/Contents/Info.plist", plistlib.dumps({"SUPublicEDKey": embedded}))
+                if helper:
+                    program = zipfile.ZipInfo("Chaathans.app/Contents/Helpers/ChaathansUpdater")
+                    program.external_attr = 0o100755 << 16
+                    archive.writestr(program, b"updater")
+            return path
+
+        with patch.dict(os.environ, CHAATHANS_SPARKLE_PUBLIC_KEY=key):
+            arm = bundle("arm64", "old-key")
+            old = arm.read_bytes()
+            bundle("x64", key)
+            with self.assertRaisesRegex(ValueError, "differs"):
+                release.verify_mac_archives(self.root, VERSION)
+            bundle("arm64", key, helper=False)
+            with self.assertRaisesRegex(ValueError, "helper"):
+                release.verify_mac_archives(self.root, VERSION)
+            bundle("arm64", key)
+            release.verify_mac_archives(self.root, VERSION)
+            sealed = {arm.name: sha256(old).hexdigest(), arm.name + ".sig": sha256(b"sig").hexdigest()}
+            def download(*args):
+                name = args[args.index("--pattern") + 1]
+                (Path(args[args.index("--dir") + 1]) / name).write_bytes(old if name == arm.name else b"sig")
+            with patch.object(release, "command", download), self.assertRaisesRegex(ValueError, "differs"):
+                release.verify_mac_archives(self.root, VERSION, sealed=sealed)
 
     def test_signed_mac_archives_are_required_and_paired_on_retries(self):
         with self.assertRaisesRegex(ValueError, "Missing assets"):
