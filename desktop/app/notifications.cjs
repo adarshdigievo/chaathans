@@ -9,6 +9,7 @@ function desktopNotices({Notification, directory, navigate, claimAgentUpdate}) {
     if (Array.isArray(saved)) seen = new Set(saved.filter(key => typeof key === 'string'));
   } catch { /* No saved receipt yet. */ }
   const active = new Map();
+  let targets = new Map();
   const groups = new Map();
   function save(next) {
     if (next.size === seen.size && [...next].every(id => seen.has(id))) return;
@@ -23,9 +24,12 @@ function desktopNotices({Notification, directory, navigate, claimAgentUpdate}) {
     if (!Array.isArray(items)) {
       for (const notification of active.values()) notification.close();
       active.clear();
+      targets.clear();
       return;
     }
-    const current = new Set(items.map(item => item.id));
+    // A grouped review keeps its receipt while the first pending file changes.
+    targets = new Map(items.map(item => [item.id, item.target]));
+    const current = new Set(targets.keys());
     for (const [id, notification] of active) {
       if (!current.has(id)) {
         notification.close();
@@ -81,7 +85,7 @@ function desktopNotices({Notification, directory, navigate, claimAgentUpdate}) {
         else if (item.kind === 'tonight') navigate('digest', 'tonight');
         else if (item.kind === 'suggestion') navigate('suggestions', item.target);
         else if (item.kind === 'finding') navigate('chat', item.target, item.run);
-        else navigate(item.kind === 'reminder' ? 'chat' : 'approvals', item.target);
+        else navigate(item.kind === 'reminder' ? 'chat' : 'approvals', targets.get(item.id) ?? item.target);
       });
       const close = () => {
         if (groups.get(item.kind) === notification) groups.delete(item.kind);

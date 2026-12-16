@@ -17,10 +17,27 @@ def group(snapshot, project_id, name):
 
 def retire_items(store, ids):
     receipt = store.setting("morning_digest", None)
-    if not receipt or not any(i["id"] in ids for g in receipt["projects"] for i in g["items"]):
+    if not receipt or not ids:
         return
+    changed = False
     for project in receipt["projects"]:
-        project["items"] = [i for i in project["items"] if i["id"] not in ids]
+        kept = []
+        for item in project["items"]:
+            members = item.get("approval_ids")
+            if members and any(member in ids for member in members):
+                changed = True
+                remaining = [member for member in members if member not in ids]
+                if not remaining:
+                    continue
+                title = "1 file change" if len(remaining) == 1 else f"{len(remaining)} file changes"
+                item.update(id=remaining[0], approval_ids=remaining, title=title)
+            elif item["id"] in ids:
+                changed = True
+                continue
+            kept.append(item)
+        project["items"] = kept
+    if not changed:
+        return
     receipt["projects"] = [g for g in receipt["projects"] if g["items"]]
     receipt["count"] = sum(len(g["items"]) for g in receipt["projects"])
     store.set_setting("morning_digest", receipt)

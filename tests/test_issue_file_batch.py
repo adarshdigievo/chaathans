@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from chaathans import acp_workspace, artifacts, desktop_notices, drafts, native_extensions
+from chaathans import acp_workspace, artifacts, desktop_notices, drafts, native_extensions, return_digest
 from chaathans.paths import digest
 from chaathans.reviewers import finish_github_proposals
 from test_core_api import client, post, project
@@ -16,9 +16,9 @@ def issue_files(http, tmp_path):
     root = Path(p["path"])
     git(root, "init")
     git(root, "remote", "add", "origin", "https://github.com/example/widget.git")
-    (root / "widget.py").write_text("original\n")
-    (root / "old.py").write_text("obsolete\n")
-    (root / "check.py").write_text("check()\n")
+    (root / "widget.py").write_bytes(b"original\n")
+    (root / "old.py").write_bytes(b"obsolete\n")
+    (root / "check.py").write_bytes(b"check()\n")
     chat = post(http, "/chats", {"project_id": p["id"], "title": "Fix empty widget input", "provider": "test"})
     store = http.app.state.host.store
 
@@ -104,6 +104,94 @@ def test_issue_files_validate_the_whole_selection_before_writing(tmp_path, guard
         assert (root / "old.py").read_text() == ("owner edit\n" if guard == "file" else "obsolete\n")
         if guard in {"file", "checkout", "inputs"}:
             assert store.get("approval", files[2])["status"] == "stale"
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_issue_review_after_interrupted_sibling_write(tmp_path, index):
+    with client(tmp_path / "data") as http:
+        run, files, reply, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        prior = store.update("approval", files[index], applying=True)
+        path = root / prior["path"]
+        if prior.get("delete"):
+            path.unlink()
+        else:
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(prior["content"].encode())
+
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        remaining = [file for file in files if file != prior["id"]]
+        url = f"/api/runs/{run['id']}/issue-files"
+        result = http.post(url, json={"decision": "approve", "approval_ids": remaining})
+        assert result.is_success, result.text
+        assert all(store.get("approval", file)["status"] == "approved" for file in remaining)
+        assert store.get("approval", prior["id"])["status"] == "pending"
+        assert store.get("approval", reply)["status"] == "pending"
+        assert http.post(url, json={"decision": "approve", "approval_ids": [prior["id"]]}).is_success
+        assert (root / "widget.py").read_bytes() == b"fixed\n"
+        assert (root / "tests/test_widget.py").read_bytes() == b"test\n"
+        assert not (root / "old.py").exists()
+
+
+@pytest.mark.parametrize("applying,content", [(False, b"fixed\n"), (True, b"owner changes\n")])
+def test_issue_review_does_not_assume_unverified_writes_completed(tmp_path, applying, content):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.update("approval", files[0], applying=applying)
+        (root / "widget.py").write_bytes(content)
+        result = http.post(f"/api/runs/{run['id']}/issue-files",
+                           json={"decision": "approve", "approval_ids": files[1:]})
+        assert result.status_code == 409
+        assert not (root / "tests/test_widget.py").exists()
+        assert (root / "old.py").exists()
+        assert (root / "widget.py").read_bytes() == content
+
+
+def test_partial_issue_file_decisions_retarget_one_notice_without_new_input_sounds(tmp_path):
+    with client(tmp_path / "data") as http:
+        run, files, reply, _ = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        initial = list(desktop_notices.input_ids(store))
+        assert len(initial) == 2 and len(set(initial)) == 2
+        for file in files:
+            notices = desktop_notices.request_targets(store)
+            assert [notice["target"] for notice in notices] == ["approval-" + file, "approval-" + reply]
+            assert list(desktop_notices.input_ids(store)) == initial
+            response = http.post(f"/api/runs/{run['id']}/issue-files",
+                                 json={"decision": "approve", "approval_ids": [file]})
+            assert response.is_success
+        assert list(desktop_notices.input_ids(store)) == ["approval-" + reply]
+
+
+def test_retiring_group_members_keeps_the_other_issue_files_in_the_saved_digest(tmp_path):
+    with client(tmp_path / "data") as http:
+        run, files, reply, _ = issue_files(http, tmp_path)
+        host = http.app.state.host
+        store = host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.set_setting("morning_digest", host.digest("2099-01-01"))
+
+        def retire(identifier):
+            store.update("approval", identifier, status="stale")
+            return_digest.retire_items(store, {identifier})
+            receipt = store.setting("morning_digest", None)
+            items = [item for group in receipt["projects"] for item in group["items"]]
+            assert receipt["count"] == len(items)
+            assert items[-1]["id"] == reply
+            return items[:-1]
+
+        pair, = retire(files[1])
+        assert pair["id"] == files[0] and pair["approval_ids"] == [files[0], files[2]]
+        assert pair["title"] == "2 file changes"
+        single, = retire(files[0])
+        assert single["id"] == files[2] and single["approval_ids"] == [files[2]]
+        assert single["title"] == "1 file change"
+        assert retire(files[2]) == []
 
 
 def test_issue_review_has_one_notification_and_digest_entry_alongside_the_reply(tmp_path):

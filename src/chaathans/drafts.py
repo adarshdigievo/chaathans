@@ -210,13 +210,25 @@ def evaluation_is_current(store, project, proposal):
     from .experiment_workspace import evaluation_inputs, maintained_snapshot, suite_inputs
 
     siblings = store.items("approval", run_id=run_id)
+    written = [row for row in siblings if row.get("kind") == "file_edit" and row["status"] == "approved"]
     try:
+        if proposal.get("github_work") == "issue_fix":
+            # A crash can leave another file on disk before its receipt is
+            # recorded. Count only an exact completed write in this check.
+            # The owner's decision on that separate card stays untouched.
+            for row in siblings:
+                if (row.get("kind") == "file_edit" and row["status"] == "pending" and row.get("applying")
+                        and row.get("github_work") == "issue_fix" and row.get("project_id") == project["id"]
+                        and row.get("chat_id") == proposal.get("chat_id") and row.get("feedback_target") is None):
+                    _, _, base, _ = checkout_state(project, row, store)
+                    if base != row["base_sha256"]:
+                        written.append(row)
         if inputs.get("maintained_sources"):
-            applied = {row["path"] for row in siblings if row.get("kind") == "file_edit" and row["status"] == "approved"}
+            applied = {row["path"] for row in written}
             files = maintained_snapshot(project["path"], include=applied)
         else:
             files = acp_workspace.snapshot(project["path"])
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, Problem):
         return False
     if proposal.get("github_work"):
         # A PR worker may receive only its changed files. Tests outside that
@@ -236,9 +248,7 @@ def evaluation_is_current(store, project, proposal):
         current = evaluation_inputs(files, pinned=inputs["entries"], focus=inputs["focus"])["hashes"]
     expected = dict(inputs["hashes"])
     # The owner may already have applied an evaluated test or fixture from this same experiment.
-    for sibling in siblings:
-        if sibling.get("kind") != "file_edit" or sibling["status"] != "approved":
-            continue
+    for sibling in written:
         path = sibling["path"]
         if inputs.get("all_files") or suite_inputs({path: None}, inputs["entries"]):
             if sibling.get("delete"):
