@@ -41,6 +41,7 @@ _CODEX_SIGNIN_LOCK = Lock()
 _CODEX_SIGNIN_CACHE = {}
 _ACCOUNT_TAG_KEY = os.urandom(32)
 PROMPT_IDLE_SECONDS = 20 * 60
+SESSION_REOPEN_TIMEOUT = 90
 
 
 def agents_dir():
@@ -1287,7 +1288,7 @@ class Session:
             if saved == resume_id:
                 created, continuation = await self.restore_session(resume_id, setup, caps, emit)
             if require_existing and created is None:
-                raise AgentError("The agent could not restore this conversation while refreshing its models. Retry this turn.")
+                raise AgentError("The agent could not restore this conversation. Retry this turn.")
             if created is None:
                 continuation = "handoff"
                 await emit(
@@ -2923,8 +2924,12 @@ async def run_agent(
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
-                            continuation = await session.open(previous_id, emit, require_existing=True,
-                                                              **({"registry_agent": registry_agent} if registry_agent else {}))
+                            reconnect = {"registry_agent": registry_agent} if registry_agent else {}
+                            try:
+                                async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
+                                    continuation = await session.open(previous_id, emit, require_existing=True, **reconnect)
+                            except TimeoutError as exc:
+                                raise AgentError("The agent timed out updating chat visuals. Retry this turn.") from exc
                             SESSIONS[directory] = session
                         else:
                             # Don't advertise a tool the live session couldn't discover.
@@ -2947,7 +2952,7 @@ async def run_agent(
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
-                                async with asyncio.timeout(90):
+                                async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
                                     refreshed = await session.open(previous_id if has_history else None, emit,
                                                                    require_existing=has_history, **reconnect)
                             except TimeoutError as exc:

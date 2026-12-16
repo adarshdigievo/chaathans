@@ -601,6 +601,34 @@ def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native, monkey
     assert (native["session_dir"] / "lifecycle").read_text().splitlines() == ["session/new", "session/load", "session/load"]
 
 
+def test_visual_toggle_bounds_session_restore_and_cleans_up(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(root / "fixture-codex"))
+
+    async def emit(_event):
+        pass
+
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    async def run():
+        try:
+            first = await runtime.run_agent(**native, prompt="inspect-blocks", emit=emit)
+            monkeypatch.setattr(runtime.Session, "open", stalled)
+            monkeypatch.setattr(runtime, "SESSION_REOPEN_TIMEOUT", 0.05)
+            with pytest.raises(AgentError, match="timed out.*visual"):
+                await asyncio.wait_for(runtime.run_agent(
+                    **native, prompt="inspect-blocks", emit=emit, resume_id=first["session_id"],
+                    extensions={"dynamic_chat_ui": True}), 3)
+            assert not list(root.glob("*/workspace-proposals/visual-capable"))
+            assert not any(directory.is_relative_to(root) for directory in runtime.SESSIONS)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+
+
 def test_visual_toggle_without_restore_does_not_advertise_an_uncached_tool(native, monkeypatch):
     root = native["session_dir"]
     root.mkdir()
