@@ -10,13 +10,13 @@ from test_core_api import client, post, project
 from test_git_actions import run as git
 
 
-def issue_files(http, tmp_path, *, permissions=False):
+def issue_files(http, tmp_path, *, permissions=False, edited_path="widget.py"):
     p = project(http, tmp_path, name="Widget SDK")
     http.patch("/api/projects/" + p["id"], json={"github_role_watch": False}).raise_for_status()
     root = Path(p["path"])
     git(root, "init")
     git(root, "remote", "add", "origin", "https://github.com/example/widget.git")
-    (root / "widget.py").write_bytes(b"original\n")
+    (root / edited_path).write_bytes(b"original\n")
     (root / "old.py").write_bytes(b"obsolete\n")
     (root / "check.py").write_bytes(b"check()\n")
     chat = post(http, "/chats", {"project_id": p["id"], "title": "Fix empty widget input", "provider": "test"})
@@ -38,7 +38,7 @@ def issue_files(http, tmp_path, *, permissions=False):
             "hashes": {path: file["sha256"] for path, file in baseline.items()},
         })
         files = [drafts.create_draft(store, run, event)["id"] for event in (
-            {"path": "widget.py", "base_sha256": digest(b"original\n"),
+            {"path": edited_path, "base_sha256": digest(b"original\n"),
              "content": "original\n" if permissions else "fixed\n", "executable": permissions},
             {"path": "tests/test_widget.py", "base_sha256": None, "content": "test\n", "executable": False},
             {"path": "old.py", "base_sha256": digest(b"obsolete\n"), "content": "", "delete": True},
@@ -138,6 +138,21 @@ def test_issue_review_accepts_a_sibling_that_removed_execute_permission(tmp_path
         assert (root / "tests/test_widget.py").exists()
         assert not (root / "old.py").exists()
         assert (root / "widget.py").read_bytes() == content.encode()
+
+
+def test_command_script_review_after_interrupted_write(tmp_path):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path, edited_path="run.cmd")
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        proposal = store.update("approval", files[0], applying=True)
+        assert not proposal["permission_changed"]
+        (root / "run.cmd").write_bytes(proposal["content"].encode())
+        url = f"/api/runs/{run['id']}/issue-files"
+        response = http.post(url, json={"decision": "approve", "approval_ids": files[1:]})
+        assert response.is_success, response.text
+        assert http.post(url, json={"decision": "approve", "approval_ids": files[:1]}).is_success
+        assert all(store.get("approval", file)["status"] == "approved" for file in files)
 
 
 @pytest.mark.parametrize("bits,requested,changed", [

@@ -94,7 +94,9 @@ def checkout_text(path, current, data):
 
 
 def execute_bits(target):
-    return target.stat().st_mode & 0o111
+    # Windows stat infers execute bits from names like run.cmd. These are not
+    # writable permissions, and windows_source.snapshot never records them.
+    return 0 if os.name == "nt" else target.stat().st_mode & 0o111
 
 
 def permission_matches(bits, executable):
