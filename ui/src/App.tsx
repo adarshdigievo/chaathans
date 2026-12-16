@@ -542,7 +542,9 @@ export function App() {
   let modelProvider=prefs?.provider || firstSignedIn;
   let configuredModel=modelProvider ? prefs?.model || undefined : undefined;
   let configuredEffort=modelProvider ? prefs?.effort || undefined : undefined;
-  for(const scope of [project,chat,{provider}]) {
+  // The chat's provider can reset inherited defaults. Its model and effort are
+  // explicit selections below, cleared by "Use configured model" and "Default".
+  for(const scope of [project,{provider:selectedProvider}]) {
     if(scope?.provider && scope.provider!==modelProvider) {
       modelProvider=scope.provider;
       configuredModel=undefined;

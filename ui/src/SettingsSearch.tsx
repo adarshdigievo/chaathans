@@ -1,5 +1,11 @@
 import { Search } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { appshotControls } from "./ComputerBrowserSettings";
+import type { UpdateState } from "./types";
+
+export function hasUpdateFeed(state:UpdateState) {
+  return state.status !== "local" && state.status !== "managed";
+}
 
 // Search labels and synonyms without mounting every settings pane (some poll the host).
 const topics: Record<string, [string,string?][]> = {
@@ -41,19 +47,35 @@ function revealSetting(section: string, title: string) {
   row.scrollIntoView({block:"center"});
 }
 
-export function SettingsSearch({select}: {select:(section:string)=>void}) {
+export function SettingsSearch({select, hostUpdates}: {select:(section:string)=>void; hostUpdates:boolean}) {
   const [query,setQuery] = useState("");
   const [index,setIndex] = useState(0);
   const [open,setOpen] = useState(false);
   const list = useId();
   const terms = query.trim().toLowerCase().split(/\s+/);
+  const bridge = window.chaathansDesktop;
+  const controls = appshotControls();
+  const [desktopUpdates,setDesktopUpdates] = useState(false);
+  const visible = open && !!query.trim();
+  const needsFeed = visible && terms.every(term => topics.Updates.some(row => ("updates " + row.join(" ").toLowerCase()).includes(term)));
+  useEffect(() => {
+    if (!needsFeed || !bridge?.getUpdateState) return;
+    let active = true;
+    void bridge.getUpdateState().then(state => {
+      if (active) setDesktopUpdates(hasUpdateFeed(state));
+    }).catch(() => { if (active) setDesktopUpdates(false); });
+    return () => { active = false; };
+  }, [bridge,needsFeed]);
   const matches = Object.entries(topics).flatMap(([section,entries]) =>
     entries.filter(([title,aliases]) => {
-      if (!window.chaathansDesktop && (title === "Desktop notifications" || title === "Notification sounds")) return false;
+      if (!bridge && (title === "Desktop notifications" || title === "Notification sounds")) return false;
+      if (title === "Screen Recording" && !controls.screenRecording) return false;
+      if (title === "Read visible text" && !controls.visibleText) return false;
+      if (title === "Global shortcut" && !controls.shortcut) return false;
+      if (title === "Check automatically" && !(bridge ? desktopUpdates : hostUpdates)) return false;
       const text = [section,title,aliases].join(" ").toLowerCase();
       return terms.every(term => text.includes(term));
     }).map(([title])=>({section,title})));
-  const visible = open && !!query.trim();
   function choose(i:number) {
     const result = matches[i];
     if (!result) return;

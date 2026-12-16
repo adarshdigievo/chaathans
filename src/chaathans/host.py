@@ -2837,6 +2837,7 @@ class Host:
         if run["status"] == "waiting" and run.get("detached"):
             self.finish(run, "cancelled", "You cancelled this saved question.")
         elif run["status"] == "queued":
-            self.finish(run, "cancelled", "You cancelled this queued turn.")
+            message = "You cancelled this network retry." if run.get("network_retry_at") else "You cancelled this queued turn."
+            self.finish(run, "cancelled", message)
         elif identifier not in self.active:
             self.finish(run, "cancelled", "You stopped this run.")

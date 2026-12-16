@@ -65,7 +65,7 @@
 .source-pages {display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-block:8px}
 .source-pages a {color:var(--accent)}
 .source-line::before {content:attr(data-line)}
-.numbered-source .source-line:hover {color:var(--accent);text-decoration:underline}
+.numbered-source .source-line:hover,.numbered-source .source-line:focus-visible {color:var(--accent);text-decoration:underline}
 .project-entry-list {container: project-changes / inline-size}
 .project-git-status span + span {display:none}
 @container project-changes (min-width:480px) {

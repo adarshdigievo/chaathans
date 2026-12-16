@@ -31,13 +31,13 @@ interface AgentControlProps {
   onSelection:(id:string,value:AgentSelection,names:AgentSelection)=>Promise<void>; configuredModel?:string; displayEffort?:string | null; savedSelections?:Record<string,AgentSelection>;
 }
 
-export function ComposerAgentMenu({providers,provider,selection,onSelection,configuredModel,displayEffort,savedSelections,fullAccess,steering,openAgentSetup,configuredEffort}:AgentControlProps & {steering?:boolean}) {
+export function ComposerAgentMenu({providers,provider,selection,onSelection,configuredModel,displayEffort,savedSelections,fullAccess,steering,steeringModel,openAgentSetup,configuredEffort}:AgentControlProps & {steering?:boolean;steeringModel?:string}) {
   const [open,setOpen]=useState(false);
   const trigger=useRef<HTMLButtonElement>(null);
   const activeProvider=providers.find(p=>p.id===provider && p.available && !p.custom);
-  const {displayModel,efforts,defaultEffort,effortsKnown}=useProviderOptions(activeProvider,selection.model || configuredModel || "");
+  const model=selection.model || steeringModel || configuredModel;
+  const {displayModel,efforts,defaultEffort,effortsKnown}=useProviderOptions(activeProvider,model || "");
   const name=provider ? providerName(providers,provider) : "Choose agent";
-  const model=selection.model || configuredModel;
   const offeredEffort=efforts.find(choice=>choice.value===displayEffort || choice.name===displayEffort);
   const unavailableEffort=displayEffort && !steering && effortsKnown && !offeredEffort;
   const effort=displayEffort===null ? undefined : offeredEffort?.name || (unavailableEffort ? defaultEffort : displayEffort || defaultEffort);

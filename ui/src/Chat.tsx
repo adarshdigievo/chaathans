@@ -753,7 +753,7 @@ export function RunDetails({
         {},
       );
       await changed?.();
-      setFeedback(
+      if (verb !== "cancel") setFeedback(
         verb === "replay"
           ? "Replay: " + (answer.outcome || "complete")
           : "Queued for retry.",
@@ -894,6 +894,10 @@ export function RunDetails({
             {retryActive ? "Retry in progress" : r.helper_of ? "Retry assignment" : isReview ? "Retry review" : retryExperiment ? "Retry experiment" : "Retry turn"}
           </button>
         )}
+      {r.status === "queued" && r.network_retry_at && (
+        <button type="button" className="secondary run-retry" disabled={submittingCommand}
+          onClick={() => command("cancel")}>Cancel retry</button>
+      )}
       {feedback && (
         <p role="status" className="meta">
           {feedback}
@@ -1804,7 +1808,7 @@ export function Composer({
   const [delivery, setDelivery] = useState<{runId:string; mode:"steer"|"queue"}>();
   const queueSelected = queueOnly || (!!running && delivery?.runId === running.id && delivery.mode === "queue");
   const steeringRun = running && !queueSelected && running.provider === provider ? running : undefined;
-  const selectedModel = steeringRun ? runModel(steeringRun) || configuredModel : configuredModel;
+  const steeringModel = steeringRun ? runModel(steeringRun) || undefined : undefined;
   const selectedEffort = steeringRun ? runEffortName(steeringRun) || null : selection.effort ||
     ((!selection.model || selection.model === configuredModel) ? configuredEffort : undefined);
   const canPost = draft.ready && (!!text.trim() || draft.files.length > 0) && !busy && !posting && !checkingPermissions;
@@ -1918,7 +1922,7 @@ export function Composer({
     }
   }
   const agentProps={providers,provider,selection,openAgentSetup,configuredEffort,savedSelections:agentChoices,fullAccess:requested === "full",
-    configuredModel:selectedModel || undefined,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
+    configuredModel,steeringModel,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
   const attachment=<AttachMenu busy={busy || posting || !draft.ready} chooseFiles={()=>fileInput.current?.click()}
     chooseChat={()=>setPicking(true)} hasChats={related.length>0}/>;
   const sendLabel=running ? queueSelected ? "Queue follow-up" : "Steer run" : "Send message";

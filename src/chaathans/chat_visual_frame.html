@@ -1,0 +1,27 @@
+<style>
+  html,body,iframe { display:block; width:100%; height:100%; border:0; margin:0; overflow:hidden }
+</style>
+<script>
+  // Only this trusted document relays sizing and theme between the two opaque frames.
+  let loaded = false;
+  function fail() {
+    parent.postMessage({type:"chaathans.visual", height:null}, "*");
+  }
+  addEventListener("securitypolicyviolation", event => {
+    if (event.effectiveDirective === "frame-src") fail();
+  });
+  addEventListener("message", event => {
+    const visual = document.querySelector("iframe")?.contentWindow;
+    if (!visual) return;
+    if (event.source === parent && event.data?.type === "chaathans.visual.theme") {
+      visual.postMessage(event.data, "*");
+    } else if (event.source === visual && event.origin === "null" && event.data?.type === "chaathans.visual") {
+      const {ready, height} = event.data;
+      if (ready === true || height === null || Number.isFinite(height)) {
+        parent.postMessage({type:"chaathans.visual", ready:ready === true, height}, "*");
+      }
+    }
+  });
+</script>
+<iframe title="Interactive illustration" sandbox="allow-scripts" referrerpolicy="no-referrer"
+  onload="if (loaded) fail(); loaded = true" srcdoc="{{source}}"></iframe>

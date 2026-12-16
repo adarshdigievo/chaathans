@@ -90,15 +90,32 @@ function sourcePage(content:string, line?:number) {
 // Workspace polling shouldn't rebuild a link for every line of an unchanged preview.
 const CitedSource = memo(function CitedSource({content, line, project, path}: {content:string; line?:number; project:string; path:string}) {
   const target = useRef<HTMLElement>(null);
-  const {lines, start, total} = sourcePage(content, line);
+  const {lines, start, total} = useMemo(() => sourcePage(content, line), [content,line]);
   const last = start + lines.length - 1;
   const href = (n:number) => routeHash({view:"files",project,path,line:n});
+  const entry = line && line >= start && line <= last ? line : start;
+  const [cursor,setCursor] = useState(entry);
   useLayoutEffect(() => {
+    setCursor(entry);
     if (!target.current) return;
     target.current.focus({preventScroll:true});
     target.current.scrollIntoView({block:"nearest"});
-  }, [line, content]);
+  }, [entry, line, content]);
   const digits = String(total).length;
+  function moveLine(event: React.KeyboardEvent<HTMLPreElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const current = event.target as HTMLElement;
+    if (!current.matches(".source-line, mark")) return;
+    const n = Number(current.dataset.line || entry);
+    const next = event.key === "ArrowUp" ? n-1 : event.key === "ArrowDown" ? n+1
+      : event.key === "Home" ? start : event.key === "End" ? last : undefined;
+    if (next === undefined) return;
+    const link = event.currentTarget.querySelector<HTMLAnchorElement>(`a[data-line="${next}"]`);
+    if (!link) return;
+    event.preventDefault();
+    setCursor(next);
+    link.focus();
+  }
   return <>
     {line && line > total ? <p role="status">Line {line} is outside this preview.</p> : null}
     {total > sourcePageSize && <nav className="source-pages meta" aria-label="Source pages">
@@ -106,10 +123,11 @@ const CitedSource = memo(function CitedSource({content, line, project, path}: {c
       <span>Lines {start}–{last} of {total}</span>
       {last < total && <a href={href(last+1)}>Next lines</a>}
     </nav>}
-    <pre tabIndex={0} aria-label="File contents" className="numbered-source"><code>{lines.map((text,i) => {
+    <pre tabIndex={0} aria-label="File contents" className="numbered-source" onKeyDown={moveLine}
+      aria-description="Tab to a line link, then use the arrow keys to choose a line and Enter to open it."><code>{lines.map((text,i) => {
       const n = start+i;
       return <Fragment key={n}>
-        <a className="source-line" href={href(n)} tabIndex={-1}
+        <a className="source-line" href={href(n)} tabIndex={n === cursor ? 0 : -1}
           data-line={n} style={{width:digits+"ch"}} aria-label={"Link to line "+n} title={"Line "+n+" · Copy link from the context menu"}/>
         {line === n ? <mark ref={target} tabIndex={-1} aria-label={"Line " + n}>{text || " "}</mark> : text}
         {n < total && "\n"}

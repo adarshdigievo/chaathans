@@ -295,6 +295,8 @@ async def serve_turn(directory, emit, *, host_calls=True, experiment_command=Non
     """Only the workspace MCP and the host can access this session's private inbox."""
     inbox = Path(directory) / "workspace-proposals"
     workers = set()
+    # JSON may escape each byte of a 12 KB visual as a six-character sequence.
+    request_limits = {".pages": 256000, ".visual": 74000, ".customization": 64000, ".memory": 64000, ".watch": 64000}
     patterns = ["*.search", "*.interface", "*.customization", "*.pages", "*.browser", "*.terminal", "*.peer", "*.title", "*.visual"] if host_calls else []
     if proposal_requests:
         patterns.append("*.memory")
@@ -354,7 +356,7 @@ async def serve_turn(directory, emit, *, host_calls=True, experiment_command=Non
         while True:
             for path in [p for pattern in patterns for p in inbox.glob(pattern)][:8]:
                 try:
-                    if path.is_symlink() or path.stat().st_size > {".pages": 256000, ".customization": 64000, ".memory": 64000, ".watch": 64000}.get(path.suffix, 16000):
+                    if path.is_symlink() or path.stat().st_size > request_limits.get(path.suffix, 16000):
                         continue
                     arguments = json.loads(path.read_bytes())
                     if isinstance(arguments, dict):

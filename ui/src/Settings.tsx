@@ -1,4 +1,4 @@
-import { SettingsSearch } from "./SettingsSearch";
+import { hasUpdateFeed, SettingsSearch } from "./SettingsSearch";
 import { BackgroundRunLimits } from "./BackgroundRunLimits";
 import { ReportedAllowance } from "./UsageIndicator";
 import { DestinationField, projectChoices } from "./DestinationField";
@@ -398,7 +398,7 @@ function Updates({ data }: { data: State }) {
   const s = state.status,
     github = state.updateMode === "github",
     releasePage = github && state.githubReleasePageOnly === true,
-    feed = s !== "local" && s !== "managed",
+    feed = hasUpdateFeed(state),
     working = data.runs.some(activeRun),
     when = relative(state.lastChecked);
   const check = (text: string) => (
@@ -653,7 +653,7 @@ export function Settings({
     setAdding(false);
   }
   const navigation = <nav ref={nav} className="settings-nav" aria-label="Settings sections">
-    <SettingsSearch select={switchTab}/>
+    <SettingsSearch select={switchTab} hostUpdates={!!data.host_update}/>
     <select className="settings-section-picker" aria-label="Settings section" value={tab} onChange={e => switchTab(e.target.value)}>
       {groups.map(([name]) => <option key={name}>{name}</option>)}
     </select>

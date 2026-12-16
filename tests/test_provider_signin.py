@@ -456,6 +456,7 @@ def test_stopped_network_retry_stays_stopped_until_owner_retries(tmp_path):
         url = "/runs/" + run["id"]
         stopped = post(http, url + "/cancel")
         assert stopped["status"] == "cancelled" and not stopped.get("network_retry_at")
+        assert stopped["summary"] == "You cancelled this network retry."
         runtime.failure = None
         post(http, url + "/retry")
         eventually(lambda: http.get("/api" + url).json()["status"] == "completed")
