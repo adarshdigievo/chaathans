@@ -219,6 +219,15 @@ jobs:
       - name: Verify Squirrel replacement and relaunch in a disposable workspace
         if: runner.os == 'Windows' && inputs.enable_github_updates
         run: node desktop/scripts/smoke-native-restart.cjs
+      - name: Record the update key checked by this platform
+        if: inputs.enable_github_updates
+        shell: bash
+        run: |
+          node - <<'JS'
+          const hash = require('node:crypto').createHash('sha256').update(process.env.CHAATHANS_SPARKLE_PUBLIC_KEY || '').digest('hex');
+          const file = require('node:path').join(process.env.RUNNER_TEMP, 'installers', 'update-key.sha256');
+          require('node:fs').writeFileSync(file, hash, {flag:'wx'});
+          JS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaathans-native-${{ matrix.target }}

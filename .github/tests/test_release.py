@@ -112,6 +112,8 @@ class ArtifactsTests(unittest.TestCase):
         for group, files in groups.items():
             folder = self.incoming / group
             folder.mkdir(parents=True)
+            if group.startswith("chaathans-native-"):
+                (folder / "update-key.sha256").write_text(release.update_key_hash(), encoding="ascii")
             for filename in files:
                 (folder / filename).write_bytes(filename.encode())
         self.release = {"tag_name": TAG, "draft": True, "id": 17, "body": f"<!-- chaathans-source {SHA} -->",
@@ -141,6 +143,19 @@ class ArtifactsTests(unittest.TestCase):
         local[f"Chaathans-{VERSION}-arm64.dmg"].unlink()
         with self.assertRaisesRegex(ValueError, "Missing assets"):
             release.inventory(self.incoming, VERSION)
+
+    def test_mixed_build_keys_fail_before_sealing_and_markers_stay_private(self):
+        local = release.inventory(self.incoming, VERSION)
+        self.assertNotIn("update-key.sha256", local)
+        for target in ("windows-x64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64"):
+            marker = self.incoming / f"chaathans-native-{target}" / "update-key.sha256"
+            marker.write_text(sha256(b"previous-key").hexdigest(), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, target):
+                release.inventory(self.incoming, VERSION)
+            marker.write_text(release.update_key_hash(), encoding="ascii")
+        marker.unlink()
+        with self.assertRaisesRegex(ValueError, "Rebuild all"):
+            release.verify_build_keys(self.incoming)
 
     def test_mac_signing_checks_packaged_key_and_reused_archive(self):
         key = "configured-key"

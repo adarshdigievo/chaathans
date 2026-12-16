@@ -69,12 +69,12 @@ jobs:
         with:
           pattern: chaathans-*
           path: ${{ runner.temp }}/incoming
-      - name: Check the embedded Mac updater keys before signing
+      - name: Check all build keys and Mac archives before signing
         env:
           CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}
           RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
           SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
-        run: python3 .github/scripts/release.py verify-mac
+        run: python3 .github/scripts/release.py verify-native
       - name: Sign Mac, Windows and Linux desktop updates
         if: vars.CHAATHANS_SPARKLE_PUBLIC_KEY != ''
         env:

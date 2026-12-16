@@ -69,7 +69,7 @@ The release workflow uses one Ed25519 pair for all three platforms. Windows and 
 3. Run **Verify native packages** with GitHub updates enabled. Each build embeds the public key. The native tests use disposable pairs and exercise both rejection and relaunch. Only the release signing step receives the private key. A missing or mismatched secret stops a configured release.
 4. Publish the first build with the public key and have users install it once. Keep the same key for subsequent releases. Check that the two Mac ZIPs, Windows full Squirrel package and both Linux AppImages each have a matching `.sig` entry in the release and `SHA256SUMS`. Replacing a lost key requires a fresh manual install.
 
-Without the public variable or matching signature files, direct installs offer manual downloads. A failed signature check stops installation before any workspace changes. See [desktop update channels](../desktop/README.md#release-channels) for local builds and other signing options.
+Without the public variable or matching signature files, direct installs offer manual downloads. Windows and Linux check the signature before downloading the package. Sparkle verifies the Mac ZIP after the workspace backup and before extraction. A failed check leaves the installed app in place. See [desktop update channels](../desktop/README.md#release-channels) for local builds and other signing options.
 
 ### Microsoft Store identity
 

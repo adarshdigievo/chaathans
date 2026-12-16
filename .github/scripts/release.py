@@ -77,7 +77,21 @@ def distribution_names(version):
     return {f"chaathans-{version}.tar.gz", f"chaathans-{version}-py3-none-any.whl"}
 
 
+def update_key_hash():
+    return hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest()
+
+
+def verify_build_keys(directory):
+    # Selective matrix reruns can mix artifacts from different configurations.
+    for target in ("windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64"):
+        marker = directory / f"chaathans-native-{target}" / "update-key.sha256"
+        require(marker.is_file() and not marker.is_symlink() and marker.stat().st_size == 64
+                and marker.read_text(encoding="ascii") == update_key_hash(),
+                f"Update key changed for {target}. Rebuild all desktop packages.")
+
+
 def inventory(directory, version, *, sparkle=False):
+    verify_build_keys(directory)
     product = f"Chaathans-{version}"
     groups = {
         "chaathans-python": distribution_names(version),
@@ -106,6 +120,8 @@ def inventory(directory, version, *, sparkle=False):
             if group == "chaathans-native-windows-x64" and file.name == f"{product} Setup.exe":
                 file = file.rename(folder / f"{product}-win-x64-Setup.exe")
             name = file.name
+            if name == "update-key.sha256" and group.startswith("chaathans-native-"):
+                continue  # CI build metadata stays out of the published release.
             if group == "chaathans-native-windows-x64" and name.endswith(".msix"):
                 require(name in {f"{product}-win-x64-local-unsigned.msix", f"{product}-win-x64-store.msix"},
                         f"Unrecognized MSIX {name}.")
@@ -322,7 +338,7 @@ def stage(version, sha):
     digests = stage_assets(release, local, directory)
     verify_mac_archives(directory, version, sealed=digests)
     verify_native_signatures(directory, version, local, digests)
-    output("sparkle_key_hash", hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest())
+    output("sparkle_key_hash", update_key_hash())
     missing = missing_distributions(version, digests)
     if missing:
         prepare_python(tag, missing, digests, directory / "pypi-dist")
@@ -373,13 +389,14 @@ def main():
         return
     version, sha = os.environ["RELEASE_VERSION"], os.environ["SOURCE_SHA"]
     require(re.fullmatch(VERSION, version) and re.fullmatch("[0-9a-f]{40}", sha), "Invalid release identity.")
-    if mode == "verify-mac":
-        verify_mac_archives(Path(os.environ["RUNNER_TEMP"]), version)
+    if mode == "verify-native":
+        directory = Path(os.environ["RUNNER_TEMP"])
+        verify_build_keys(directory / "incoming")
+        verify_mac_archives(directory, version)
     elif mode == "stage":
         stage(version, sha)
     elif mode == "publish":
-        require(hashlib.sha256(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY", "").encode()).hexdigest()
-                == os.environ["SPARKLE_KEY_HASH"], "Sparkle configuration changed after staging.")
+        require(update_key_hash() == os.environ["SPARKLE_KEY_HASH"], "Update key changed after staging.")
         release_id = os.environ["RELEASE_ID"]
         require(re.fullmatch("[1-9][0-9]*", release_id), "Invalid release ID.")
         publish(version, sha, release_id, os.environ["CHECKSUMS_SHA256"])
