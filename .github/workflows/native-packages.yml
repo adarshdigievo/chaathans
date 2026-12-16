@@ -195,6 +195,12 @@ jobs:
           $msix = @(Get-ChildItem desktop/out/make/msix/x64/*.msix -File)
           if ($msix.Count -ne 1) { throw 'Expected one verified MSIX' }
           Copy-Item -LiteralPath $msix[0].FullName -Destination $installers.FullName
+      - name: Verify AppImage replacement and relaunch in a disposable workspace
+        if: runner.os == 'Linux' && inputs.enable_github_updates
+        run: dbus-run-session -- xvfb-run -a node desktop/scripts/smoke-native-restart.cjs
+      - name: Verify Squirrel replacement and relaunch in a disposable workspace
+        if: runner.os == 'Windows' && inputs.enable_github_updates
+        run: node desktop/scripts/smoke-native-restart.cjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaathans-native-${{ matrix.target }}

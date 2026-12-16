@@ -267,7 +267,8 @@ test('reviewed PTY publishes a fixed failure code only on opted-in, noninteracti
     assert.deepEqual(await run('volume', true, true), [1, 2]);
   } finally {
     await shells.close();
-    await fs.rm(directory, {recursive:true, force:true});
+    // Windows can briefly hold the detached terminal's directory after exit.
+    await fs.rm(directory, {recursive:true, force:true, maxRetries:8, retryDelay:120});
   }
 });
 

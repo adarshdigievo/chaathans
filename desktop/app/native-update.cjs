@@ -4,7 +4,7 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { fileDigest } = require('./release.cjs');
 
 function sparkleHelper(executable) {
@@ -46,10 +46,23 @@ function runSparkle({ helper, ready }, feed, version) {
   });
 }
 
+// Squirrel consumes SHA-1. Only publish a digest of the exact bytes whose
+// SHA-256 matches the offer, even if the cache changed during backup.
+async function squirrelDigest(file, expected) {
+  const sha1 = createHash('sha1');
+  const sha256 = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) {
+    sha1.update(chunk);
+    sha256.update(chunk);
+  }
+  if (sha256.digest('hex') !== expected) throw new Error('The saved update failed verification. Download it again.');
+  return sha1.digest('hex');
+}
+
 async function stageNative(autoUpdater, platform, release, file, sparkle) {
   const token = '/' + randomBytes(24).toString('hex') + '/';
   const name = sparkle ? 'update.zip' : path.basename(file);
-  const sha1 = platform === 'win32' ? await fileDigest(file, 'sha1') : null;
+  const sha1 = platform === 'win32' ? await squirrelDigest(file, release.artifact.sha256) : null;
   let origin;
   const server = http.createServer((req, res) => {
     const address = (req.url || '').split('?')[0];

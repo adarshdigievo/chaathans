@@ -1,0 +1,119 @@
+// Only on disposable GitHub runners after packaging. Use copies of the real
+// installation and a test-only release feed. No fixture is uploaded.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { createHash } = require('node:crypto');
+const asar = require('@electron/asar');
+const { _electron, expect } = require(require.resolve('@playwright/test', {paths:[path.resolve(__dirname, '../../ui')]}));
+const { fixture } = require('./update-fixture.cjs');
+const { version } = require('../package.json');
+
+const windows = process.platform === 'win32';
+const next = version.replace(/\d+$/, patch => String(Number(patch) + 1));
+const app = 'Chaathans';
+const target = path.resolve(__dirname, '../out', app + '-' + process.platform + '-' + process.arch);
+
+async function packages(root) {
+  const src = path.join(root, 'source');
+  asar.extractAll(path.join(target, 'resources/app.asar'), src);
+  const entry = path.join(src, 'app/main.cjs');
+  fs.writeFileSync(entry, '(' + fixture.toString() + ')(' + JSON.stringify(root) + ',' +
+    JSON.stringify(next) + ');\n' + fs.readFileSync(entry, 'utf8'));
+  const manifest = path.join(src, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(manifest));
+  assert.equal(pkg.version, version);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(src, 'app/release.json'))).githubReleases, true);
+  async function prepare(dir, v) {
+    fs.cpSync(target, dir, {recursive:true, verbatimSymlinks:true});
+    fs.writeFileSync(manifest, JSON.stringify({...pkg, version:v}));
+    await asar.createPackage(src, path.join(dir, 'resources/app.asar'));
+  }
+
+  const replacement = path.join(root, 'replacement');
+  await prepare(replacement, next);
+  if (windows) {
+    const installed = path.join(process.env.LOCALAPPDATA, app);
+    const copy = path.join(root, app);
+    const initial = path.join(copy, 'app-' + version);
+    await prepare(initial, version);
+    fs.copyFileSync(path.join(installed, 'Update.exe'), path.join(copy, 'Update.exe'));
+    fs.cpSync(path.join(installed, 'packages'), path.join(copy, 'packages'), {recursive:true});
+    const outputDirectory = path.join(root, 'installer');
+    await require('electron-winstaller').createWindowsInstaller({
+      appDirectory:replacement, outputDirectory, name:app, title:app, exe:app + '.exe',
+      authors:pkg.author, version:next, noMsi:true, noDelta:true,
+    });
+    const name = app + '-' + next + '-full.nupkg';
+    fs.copyFileSync(path.join(outputDirectory, name), path.join(root, name));
+    return { executablePath:path.join(initial, app + '.exe'), name,
+      reopenedPath:path.join(copy, 'app-' + next, app + '.exe') };
+  }
+  const { buildAppImage } = require('./appimage.cjs');
+  const initial = path.join(root, 'initial');
+  await prepare(initial, version);
+  const executablePath = await buildAppImage(initial, root, process.arch);
+  const image = await buildAppImage(replacement, path.join(root, 'new'), process.arch);
+  const name = app + '-' + next + '-' + process.arch + '.AppImage';
+  fs.renameSync(image, path.join(root, name));
+  return { executablePath, name, reopenedPath:executablePath };
+}
+
+async function smoke(root) {
+  const { executablePath, name, reopenedPath } = await packages(root);
+  const asset = path.join(root, name);
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(asset)) hash.update(chunk);
+  const releases = 'https://github.com/adarshdigievo/chaathans/releases';
+  fs.writeFileSync(path.join(root, 'release.json'), JSON.stringify({
+    draft:false, prerelease:false, tag_name:'v' + next, html_url:releases + '/tag/v' + next,
+    assets:[{ name, state:'uploaded', size:fs.statSync(asset).size, digest:'sha256:' + hash.digest('hex'),
+      browser_download_url:releases + '/download/v' + next + '/' + name }],
+  }));
+  const reopened = path.join(root, 'reopened.json');
+  const profile = path.join(root, 'data/desktop');
+  const client = await _electron.launch({ executablePath, args:['--mute-audio'], chromiumSandbox:true,
+    env:{...process.env, ...(!windows && { APPIMAGE_EXTRACT_AND_RUN:'1' })}, timeout:90000 });
+  try {
+    const page = await client.firstWindow({timeout:60000});
+    await page.getByRole('button', {name:'Settings', exact:true}).click({timeout:45000});
+    assert.equal(await page.evaluate(async () => (await fetch('/api/chats', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title:'Survive update'}),
+    })).status), 201);
+    await page.getByRole('button', {name:'Updates', exact:true}).click();
+    await page.getByRole('button', {name:'Update and restart', exact:true}).click({timeout:30000});
+    await expect.poll(async () => {
+      if (fs.existsSync(reopened)) return true;
+      const state = await page.evaluate(() => window.chaathansDesktop.getUpdateState()).catch(() => null);
+      if (state?.status === 'error') throw Error(state.message);
+      return false;
+    }, {timeout:210000}).toBe(true);
+    const result = JSON.parse(fs.readFileSync(reopened));
+    assert.notEqual(result.pid, client.process().pid);
+    assert.deepEqual(result, {version:next, health:200, pid:result.pid, execPath:reopenedPath, profile});
+    await expect.poll(() => {
+      try { process.kill(result.pid, 0); return false; } catch { return true; }
+    }, {timeout:30000}).toBe(true);
+    const settings = JSON.parse(fs.readFileSync(path.join(profile, 'updates/settings.json')));
+    assert.equal(settings.installedVersion, next);
+    if (!windows) assert.ok(fs.existsSync(executablePath + '.previous'));
+    const { DatabaseSync } = require('node:sqlite');
+    for (const file of [settings.backup, path.join(root, 'data/workspace.sqlite3')]) {
+      const db = new DatabaseSync(file, {readOnly:true});
+      try {
+        assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+        assert.equal(db.prepare("SELECT json_extract(data,'$.title') AS title FROM objects WHERE kind='chat'").get().title, 'Survive update');
+      } finally { db.close(); }
+    }
+    console.log('Verified native replacement, restart, healthy service, backup and restored chat on', process.platform, process.arch);
+  } finally { await client.close().catch(() => {}); }
+}
+
+assert.ok(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted');
+assert.ok(windows || process.platform === 'linux');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-restart-'));
+smoke(root).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => fs.rmSync(root, {recursive:true, force:true, maxRetries:8, retryDelay:250}));

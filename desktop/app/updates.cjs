@@ -29,6 +29,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     fs.renameSync(configFile + '.tmp', configFile);
   }
   let release, envelope, githubRelease, work, pendingUpdate;
+  let cancelRequested = false, resumePending = false;
   // Remember the offer across launches, but only trust a fresh GitHub response for downloads.
   if (github && saved.githubOffer) {
     try {
@@ -84,7 +85,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   }
   async function refresh() {
     nextAuto = Date.now() + 6 * 3600 * 1000;
-    set('checking', 'Checking for a stable release.');
+    if (status.status !== 'waiting') set('checking', 'Checking for a stable release.');
     if (github) {
       githubRelease = null;
       // A failed check preserves the last known offer, never its download authority.
@@ -201,11 +202,21 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       return finishInstall(true);
     });
   }
+  // A failed resume must never turn into another install attempt. Polling
+  // retries just the release of the workspace, independently of the offer.
+  async function resumeWorkspace() {
+    resumePending = true;
+    await drain(false);
+    resumePending = false;
+  }
   async function finishInstall(whenIdle) {
+    cancelRequested = false;
+    resumePending = false;
     const candidate = pendingUpdate?.candidate || release;
     const file = pendingUpdate?.file || artifactPath(directory, candidate);
     try {
       const activity = await drain(true);
+      if (cancelRequested) return cancelInstall();
       if (activity.active_tasks) {
         const detail = activity.active_titles?.slice(0, 3).join(', ');
         if (whenIdle || saved.waiting) {
@@ -213,7 +224,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
           if (signed) { saved.waiting = true; save(); }
           set('waiting', 'Waiting for local work to finish.' + (detail ? ' ' + detail : ''));
         } else {
-          await drain(false);
+          await resumeWorkspace();
           set('ready', 'Local work is still running.' + (detail ? ' ' + detail : ''));
         }
         return state();
@@ -223,9 +234,10 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
         await refresh();
         if (status.githubUpdateId !== pendingUpdate.id) {
           await discardUpdate();
-          await drain(false);
+          await resumeWorkspace();
           return state();
         }
+        if (cancelRequested) return cancelInstall();
       }
       set('installing', 'Backing up the workspace and preparing the update.');
       if (await fileDigest(file, 'sha256') !== candidate.artifact.sha256) throw new Error('The saved update failed verification. Download it again.');
@@ -250,7 +262,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     } catch (error) {
       await discardUpdate();
       saved.waiting = false;
-      try { save(); } finally { await drain(false); }
+      try { save(); } finally { await resumeWorkspace(); }
       throw error;
     }
     return state();
@@ -259,18 +271,27 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     if (!['ready','waiting'].includes(status.status) || (!release && !pendingUpdate)) return state();
     return once(() => finishInstall(whenIdle));
   }
-  async function cancel() {
-    if (status.status !== 'waiting' || work) return state();
-    return once(async () => {
-      await drain(false);
+  async function cancelInstall() {
+    try {
       if (github) {
         await discardUpdate();
         set('available', 'Scheduled update canceled.');
       } else {
         saved.waiting = false; save(); set('ready', 'The update is ready to install.');
       }
-      return state();
-    });
+    } finally {
+      await resumeWorkspace();
+    }
+    return state();
+  }
+  async function cancel() {
+    if (status.status !== 'waiting') return state();
+    // The final idle check and release refresh can still be in flight while
+    // Cancel is visible. Revoke consent before waiting for either response.
+    cancelRequested = true;
+    if (work) await work;
+    if (status.status !== 'waiting') return state();
+    return once(cancelInstall);
   }
   function automatic(value) {
     if (typeof value !== 'boolean') throw new Error('Choose an automatic update setting.');
@@ -278,7 +299,9 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   }
   const tick = async activity => {
     if (work || !enabled) return;
-    if (status.status === 'waiting') {
+    if (resumePending) {
+      await once(async () => { await resumeWorkspace(); return state(); });
+    } else if (status.status === 'waiting') {
       if (!activity.draining || activity.drain_tasks === 0) await install(true);
     } else if (status.automatic && !['ready','downloading','installing'].includes(status.status) && Date.now() >= nextAuto) {
       await check();

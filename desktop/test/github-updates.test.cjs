@@ -346,6 +346,7 @@ for (const [platform, options, name] of [
         if (platform === 'win32') {
           const index = await (await fetch(feed + 'RELEASES')).text();
           assert.equal(index.split(' ')[1], name);
+          assert.equal(index.split(' ')[0], require('node:crypto').createHash('sha1').update('test update package').digest('hex'));
           source = feed + name;
         } else {
           const json = await (await fetch(feed)).json();
@@ -432,6 +433,64 @@ test('cancelling a queued GitHub update or losing its release unpauses work and 
   assert.equal(up.state().githubUpdateId,null);
   assert.deepEqual(f.calls.slice(3), ['download','drain:true','drain:true','drain:false']);
   assert.deepEqual(await fs.readdir(path.join(f.deps.directory,'github')), []);
+});
+
+test('Squirrel never receives a package replaced during the workspace backup', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  f.deps.backup = async () => {
+    await fs.writeFile(path.join(f.deps.directory, 'github', f.asset.name), Buffer.alloc(f.asset.size, 1));
+    return {path:'backup.db'};
+  };
+  const native = new (require('node:events').EventEmitter)();
+  native.setFeedURL = () => f.calls.push('feed');
+  native.checkForUpdates = () => native.emit('update-downloaded');
+  const up = updates({...f.deps, autoUpdater:native});
+  const result = await up.updateAndRestart((await up.check()).githubUpdateId);
+  assert.equal(result.status, 'error');
+  assert.match(result.message, /verification/);
+  assert.deepEqual(f.calls, ['download','drain:true','drain:false']);
+});
+
+test('cancelling during the final idle check prevents backup and restart', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const idle = Promise.withResolvers();
+  let checks = 0;
+  const up = updates({...f.deps, drain:enabled => {
+    if (enabled && ++checks === 2) return idle.promise;
+    return f.deps.drain(enabled);
+  }});
+  f.busy(true);
+  await up.updateAndRestart((await up.check()).githubUpdateId);
+  const tick = up.tick({draining:true, drain_tasks:0});
+  assert.equal(checks, 2);
+  assert.equal(up.state().status, 'waiting');
+  const canceled = up.cancel();
+  idle.resolve({active_tasks:0});
+  await tick;
+  assert.equal((await canceled).status, 'available');
+  assert.deepEqual(f.calls, ['download','drain:true','drain:false']);
+  assert.deepEqual(await fs.readdir(path.join(f.deps.directory, 'github')), []);
+});
+
+test('a failed workspace resume is retried without reviving a canceled or failed install', async t => {
+  for (const cancel of [true, false]) {
+    const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+    let resumes = 0;
+    const up = updates({...f.deps, drain:async enabled => {
+      if (!enabled && ++resumes === 1) throw new Error('Could not resume the workspace.');
+      return f.deps.drain(enabled);
+    }, backup:async () => { throw new Error('Failed backup.'); }});
+    f.busy(cancel);
+    await up.updateAndRestart((await up.check()).githubUpdateId);
+    if (cancel) await up.cancel();
+    assert.equal(up.state().status, 'error');
+    assert.equal(resumes, 1);
+    assert.deepEqual(await fs.readdir(path.join(f.deps.directory, 'github')), []);
+    await up.tick({draining:true, drain_tasks:0});
+    await up.tick({draining:false, drain_tasks:0});
+    assert.equal(resumes, 2);
+    assert.deepEqual(f.calls, ['download','drain:true','drain:false']);
+  }
 });
 
 test('a corrupt download, changed cached file or failed backup leaves the workspace running', async t => {

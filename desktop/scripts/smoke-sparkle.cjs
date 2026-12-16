@@ -9,35 +9,7 @@ const { packager } = require('@electron/packager');
 const { _electron, expect } = require(require.resolve('@playwright/test', {paths:[path.resolve(__dirname, '../../ui')]}));
 const { signMacUpdate, sparklePublicKey } = require('./sign-mac-update.cjs');
 
-function fixture(root) {
-  // Launch Services starts the replacement with a new environment. Pin both
-  // copies to a disposable workspace before loading the real entry point.
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const { app } = require('electron');
-  process.env.CHAATHANS_DATA_DIR = path.join(root, 'data');
-  process.env.CHAATHANS_TEST_OFFSCREEN = '1';
-  process.env.CHAATHANS_AGENT_UPDATE_CHECKS = '0';
-  const fetchLocal = globalThis.fetch;
-  globalThis.fetch = (url, options) => {
-    if (new URL(url).hostname === '127.0.0.1') return fetchLocal(url, options);
-    const release = JSON.parse(fs.readFileSync(path.join(root, 'release.json')));
-    if (url === 'https://api.github.com/repos/adarshdigievo/chaathans/releases/latest') return Response.json(release);
-    const asset = release.assets.find(a => a.browser_download_url === url);
-    if (!asset) throw Error('Unexpected network request in update smoke test');
-    const stream = fs.createReadStream(path.join(root, asset.name));
-    return new Response(require('node:stream').Readable.toWeb(stream));
-  };
-  if (app.getVersion() === '0.0.2') app.once('browser-window-created', (_, win) => {
-    win.webContents.once('did-finish-load', async () => {
-      const health = await win.webContents.executeJavaScript("fetch('/api/health').then(r => r.status)");
-      fs.writeFileSync(path.join(root, 'reopened.json'), JSON.stringify({
-        version:app.getVersion(), health, pid:process.pid, execPath:process.execPath, profile:app.getPath('userData'),
-      }));
-      app.quit();
-    });
-  });
-}
+const { fixture } = require('./update-fixture.cjs');
 
 async function smoke(root) {
   const pair = generateKeyPairSync('ed25519');
