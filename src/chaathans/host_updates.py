@@ -57,6 +57,11 @@ def installation():
     return installer if installer in {"uv", "pip"} else "managed"
 
 
+def powershell_literal(path):
+    # PowerShell treats typographic single quotes as delimiters too.
+    return "'" + re.sub(r"['\u2018-\u201b]", lambda match: match[0] * 2, str(path)) + "'"
+
+
 def upgrade_steps(kind, directory):
     from .cli import default_directory
 
@@ -65,11 +70,11 @@ def upgrade_steps(kind, directory):
     command = "chaathans upgrade"
     if sys.platform == "win32":
         # Bypass the locked console launcher and wait for the installer's exit code.
-        command = "& '" + sys.executable.replace("'", "''") + "' -I -m chaathans upgrade"
+        command = "& " + powershell_literal(sys.executable) + " -I -m chaathans upgrade"
     if directory != default_directory().resolve():
         # Quote the custom workspace for the user's terminal, including PowerShell on Windows.
         path = str(directory)
-        quoted = "'" + path.replace("'", "''") + "'" if sys.platform == "win32" else shlex.quote(path)
+        quoted = powershell_literal(path) if sys.platform == "win32" else shlex.quote(path)
         command += " --data-dir " + quoted
     return {"command": command, **({"shell": "PowerShell"} if sys.platform == "win32" else {})}
 

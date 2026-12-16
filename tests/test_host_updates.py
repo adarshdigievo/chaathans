@@ -1,5 +1,6 @@
 import io
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -235,6 +236,28 @@ def test_adapter_setup_uses_packaged_manifest_only_and_refreshes_clients(tmp_pat
         monkeypatch.delenv("CHAATHANS_AGENTS_DIR")
         assert http.post(route, json={}).json()["ready"]
         assert calls == ["install", "refresh"]
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not shutil.which("pwsh"), reason="Requires PowerShell on Windows")
+def test_powershell_upgrade_paths_with_smart_quotes_are_single_arguments(tmp_path, monkeypatch):
+    executable = str(tmp_path / "O’Brien & Sons" / "python.exe")
+    folder = tmp_path / "Team‘s ‚archive‛; Bob's $data"
+    monkeypatch.setattr(sys, "executable", executable)
+    command = host_updates.upgrade_steps("pip", folder)["command"]
+    # Parse the actual command without executing any part of it.
+    parser = r"""
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $statement = [Console]::In.ReadToEnd()
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($statement,[ref]$null,[ref]$errors)
+        if ($errors.Count -or $ast.EndBlock.Statements.Count -ne 1) { exit 1 }
+        $argsList = $ast.EndBlock.Statements[0].PipelineElements[0].CommandElements
+        @($argsList[0].Value, $argsList[-1].Value) | ConvertTo-Json -Compress
+    """
+    paths = subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", parser],
+                                    input=command, text=True, encoding="utf-8", timeout=20)
+    assert json.loads(paths) == [executable, str(folder)]
 
 
 def test_custom_workspace_upgrade_steps_keep_the_path_as_one_argument(tmp_path, monkeypatch):
