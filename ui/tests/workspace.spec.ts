@@ -17,7 +17,7 @@ const python = resolve(
     ? ".venv/Scripts/python.exe"
     : ".venv/bin/python",
 );
-const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
+const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
   fixtureAgent: [false, { option: true }],
   sidebarFixture: [false, { option: true }],
   actionFixture: [false, { option: true }],
@@ -38,7 +38,7 @@ const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent
     const entry = fixtureAgent || timelineFixture ? ["-c", [
       "from functools import partial",
       "import sys; sys.path.insert(0, 'tests')",
-      "from test_core_api import Runtime",
+      fixtureAgent === "offline-schedule" ? "from test_provider_signin import ScheduledCopilot as Runtime" : "from test_core_api import Runtime",
       "from chaathans import api, cli",
       ...(timelineFixture ? ["sys.path.insert(0, 'ui/tests/fixtures')", "from timeline_runtime import TimelineRuntime",
         "from pathlib import Path", "runtime = TimelineRuntime(Path(sys.argv[-1]).parent / 'finish-turn')"] : ["runtime = Runtime()"]),
@@ -1472,6 +1472,77 @@ test("one-off chats align with their heading and the welcome mark centers in bot
   await expect(page.getByRole("heading",{name:"No suggestions here"})).toBeVisible();
 });
 
+test("Appshot opens macOS settings only on request and lets the user retry capture", async ({page,workspace},info) => {
+  await page.addInitScript(() => {
+    let allowed = false;
+    (window as any).chaathansDesktop = {
+      platform:"darwin",
+      listWindows:async () => [],
+      captureWindow:async () => {
+        if (!allowed) throw Error("Error invoking remote method 'appshot:pick': Error: Screen Recording access is unavailable. Check Chaathans in System Settings, or choose a screenshot file.");
+        return {src:document.createElement("canvas").toDataURL(),title:"Fixture window",source:"Test capture"};
+      },
+      getAppshotSettings:async () => ({screenPermission:allowed ? "granted" : "denied"}),
+      openScreenRecordingSettings:async () => {
+        document.documentElement.dataset.settingsOpened="yes";
+        allowed=true;
+      },
+    };
+  });
+  await page.goto(workspace.url);
+  await page.getByLabel("Attach",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture a window…"}).click();
+  const dialog=page.getByRole("dialog",{name:"Appshot",exact:true});
+  const settings=dialog.getByRole("button",{name:"Open System Settings"});
+  await expect(dialog.getByRole("alert")).toContainText("Screen Recording");
+  await expect(dialog).not.toContainText("Error invoking remote method");
+  await expect(settings).toBeEnabled();
+  await expect(page.locator("html")).not.toHaveAttribute("data-settings-opened");
+  await dialog.screenshot({path:info.outputPath("screen-permission.png")});
+  await settings.click();
+  await expect(page.locator("html")).toHaveAttribute("data-settings-opened","yes");
+  await dialog.getByRole("button",{name:"Choose a window…"}).click();
+  await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
+  await expect(settings).toBeHidden();
+});
+
+test("Appshot distinguishes Mac picker cancellation from a restricted named capture and keeps file import available", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    let restricted=false;
+    (window as any).chaathansDesktop = {
+      platform:"darwin",
+      listWindows:async () => [{id:"sample",name:"Sample window"}],
+      captureWindow:async (_text:boolean,id?:string) => {
+        restricted=id==="sample";
+        throw Error("Error invoking remote method 'appshot:pick': Error: "+(restricted ? "Screen Recording access is unavailable." : "Window selection cancelled"));
+      },
+      getAppshotSettings:async () => ({screenPermission:restricted ? "restricted" : "granted"}),
+      openScreenRecordingSettings:async () => { throw Error("Error invoking remote method 'appshot:screen-settings': Error: Launch failed"); },
+    };
+  });
+  await page.goto(workspace.url);
+  await page.getByLabel("Attach",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture a window…"}).click();
+  const dialog=page.getByRole("dialog",{name:"Appshot",exact:true});
+  const settings=dialog.getByRole("button",{name:"Open System Settings"});
+  await expect(dialog.getByRole("alert")).toHaveText("Window selection cancelled");
+  await expect(settings).toBeHidden();
+  await dialog.getByRole("button",{name:"Select window by name…"}).click();
+  await dialog.getByRole("combobox",{name:"Window",exact:true}).selectOption("sample");
+  await dialog.getByRole("button",{name:"Capture selected window"}).click();
+  await expect(dialog.getByRole("alert")).toContainText(/restrict/i);
+  await expect(dialog.getByRole("button",{name:"Capture selected window"})).toBeHidden();
+  await settings.click();
+  await expect(dialog).toContainText("Privacy & Security");
+  await expect(dialog).not.toContainText("Error invoking remote method");
+  const chooser=page.waitForEvent("filechooser");
+  await dialog.getByRole("button",{name:"Choose screenshot file…"}).click();
+  const png=await page.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await chooser).setFiles({name:"sample.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+  await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
+  await expect(settings).toBeHidden();
+});
+
 test("Appshot attaches a reviewed image to an unsent draft without creating a chat", async ({page, workspace}) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "mediaDevices", {configurable:true,value:{getDisplayMedia: () => {
@@ -1487,6 +1558,7 @@ test("Appshot attaches a reviewed image to an unsent draft without creating a ch
   const capture = page.getByRole("dialog", {name:"Appshot",exact:true});
   await expect(page.locator("html")).toHaveAttribute("data-window-picker","called");
   await expect(capture.getByRole("alert")).toContainText("Window selection cancelled");
+  await expect(capture.getByRole("button",{name:"Open System Settings"})).toBeHidden();
   const bytes = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width=300;canvas.height=1200;
@@ -2851,6 +2923,41 @@ test("review a single diff hunk in the current draft or start a project draft fr
   expect(state.runs).toHaveLength(0);
 });
 
+function makeWatchDue(dir: string, id: string) {
+  // Advance only this saved watch. The host's normal scheduler, run and notification paths stay live.
+  execFileSync(python, ["-c", [
+    "import sqlite3, sys",
+    "with sqlite3.connect(sys.argv[1]) as db:",
+    "    db.execute(\"UPDATE objects SET data=json_set(data,'$.next_check_at',?) WHERE kind='watch' AND id=?\", ('2000-01-03T03:30:00.000+00:00',sys.argv[2]))",
+  ].join("\n"), join(dir, "state", "workspace.sqlite3"), id]);
+}
+
+test.describe("offline Copilot schedule", () => {
+  test.use({fixtureAgent: "offline-schedule"});
+  test("a network retry survives reload and leaves the owner free to send a message", async ({page, workspace}, info) => {
+    await page.goto(workspace.url);
+    const origin = new URL(page.url()).origin;
+    const chat = await (await page.request.post(origin + "/api/chats", {data: {
+      title: "Daily research", provider: "copilot",
+    }})).json();
+    const watch = await (await page.request.post(origin + "/api/watches", {data: {
+      kind: "schedule", chat_id: chat.id, prompt: "Check project changes", cron: "0 9 * * *", timezone: "Asia/Kolkata",
+    }})).json();
+    makeWatchDue(workspace.dir, watch.id);
+    await page.goto(origin + "/#/chat?id=" + chat.id);
+    const pending = page.getByRole("button", {name: /Network retry at/});
+    await expect(pending).toBeVisible({timeout: 15000});
+    await page.reload();
+    await expect(pending).toBeVisible();
+    await expect(page.getByText(/Sign in to the coding client/)).toHaveCount(0);
+    await page.getByRole("textbox", {name: "Message", exact: true}).fill("What changed?");
+    await page.getByRole("button", {name: "Send message", exact: true}).click();
+    await expect(page.getByText("hello world", {exact: true}).first()).toBeVisible();
+    await expect(pending).toBeVisible();
+    await page.screenshot({path: info.outputPath("schedule-network-retry.png")});
+  });
+});
+
 test.describe("one-off chat schedules", () => {
   test.use({fixtureAgent: true});
 
@@ -2887,12 +2994,7 @@ test.describe("one-off chat schedules", () => {
     expect(created.watches).toHaveLength(1);
     expect(created.watches[0]).toMatchObject({chat_id: owner.id, project_id: null});
 
-    // Advance only this saved watch. The host's normal scheduler, run and notification paths stay live.
-    execFileSync(python, ["-c", [
-      "import sqlite3, sys",
-      "with sqlite3.connect(sys.argv[1]) as db:",
-      "    db.execute(\"UPDATE objects SET data=json_set(data,'$.next_check_at',?) WHERE kind='watch' AND id=?\", ('2000-01-03T03:30:00.000+00:00',sys.argv[2]))",
-    ].join("\n"), join(workspace.dir, "state", "workspace.sqlite3"), created.watches[0].id]);
+    makeWatchDue(workspace.dir, created.watches[0].id);
     const bell = page.getByRole("button", {name: "Recent responses", exact: true});
     await expect(bell).toHaveAccessibleDescription(/1 unread/, {timeout: 15000});
     await bell.click();

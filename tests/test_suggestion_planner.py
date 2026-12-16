@@ -490,8 +490,9 @@ def test_foreground_work_interrupts_planning_and_never_records_partial_answer(tm
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("hold", ["attached-question", "detached-question", "goal-approval", "one-off"])
-def test_project_waiting_for_owner_allows_other_projects_to_plan(tmp_path, hold):
+@pytest.mark.parametrize("hold", ["attached-question", "detached-question", "goal-approval", "one-off", "network-retry"])
+def test_waiting_project_allows_other_projects_to_plan(tmp_path, hold):
+    from chaathans.acp_transport import AgentStartupOffline
     from test_core_api import Runtime, client, eventually, post
 
     native = Native()
@@ -500,9 +501,13 @@ def test_project_waiting_for_owner_allows_other_projects_to_plan(tmp_path, hold)
 
     class MixedRuntime(Runtime):
         def providers(self):
+            if hold == "network-retry":
+                return [*native.providers(), {"id": "copilot", "available": True}]
             return native.providers()
 
         async def run_agent(self, **call):
+            if call.get("scheduled_report"):
+                raise AgentStartupOffline("Offline")
             if call.get("planning"):
                 plans.append(call["prompt"])
                 return await native.run_agent(**call)
@@ -517,9 +522,16 @@ def test_project_waiting_for_owner_allows_other_projects_to_plan(tmp_path, hold)
 
         waiting = None if hold == "one-off" else make_project("waiting")
         ready = None if hold == "one-off" else make_project("ready")
-        chat = post(http, "/chats", {"project_id": waiting["id"]} if waiting else {})
+        chat = post(http, "/chats", {"project_id": waiting["id"],
+                                     "provider": "copilot" if hold == "network-retry" else "claude"} if waiting else {})
         messages = f"/chats/{chat['id']}/messages"
-        if hold == "goal-approval":
+        if hold == "network-retry":
+            watch = post(http, "/watches", {"kind": "schedule", "chat_id": chat["id"],
+                                            "cron": "0 9 * * *", "prompt": "Summarize changes."})
+            host.store.update("watch", watch["id"], next_check_at="2000-01-01T00:00:00.000+00:00")
+            pending = eventually(lambda: next((r["id"] for r in host.store.items("run", chat_id=chat["id"])
+                                               if r.get("network_retry_at")), None))
+        elif hold == "goal-approval":
             # A pending change arrives after the goal has already queued its checkpoint.
             def queue_blocked_goal():
                 refs = {"chat_id": chat["id"], "project_id": waiting["id"]}

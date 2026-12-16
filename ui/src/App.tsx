@@ -574,7 +574,7 @@ export function App() {
       document.removeEventListener("visibilitychange", acknowledge);
     };
   }, [chat?.id, openedResult, sync]);
-  const chatRuns = data?.runs.filter(r => r.chat_id === chat?.id && !r.review_of && activeRun(r)) || [];
+  const chatRuns = data?.runs.filter(r => r.chat_id === chat?.id && !r.review_of && !r.network_retry_at && activeRun(r)) || [];
   const reconnect = data?.providers.find(p => p.id === selectedProvider && p.auth_recovery)
     || (route.view === "chat" && data?.providers.find(p => p.auth_recovery?.chat_id === route.id));
   const agentSetupNeeded = !reconnect && !readError && !!data?.providers.length && data.providers.every(

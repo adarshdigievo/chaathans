@@ -85,6 +85,8 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
   const models=knownModels.filter(m=>matchesModel(m,providerName(providers,id),term));
   const efforts=catalog.loadingEfforts && effort && !catalog.efforts.some(e=>e.value===effort)
     ? [{value:effort,name:effort}, ...catalog.efforts] : catalog.efforts;
+  const showEfforts=chosen?.available && !chosen.custom;
+  const settingKeys=Array.from(new Set([...catalog.ordinarySettings.map(o=>o.id), ...Object.keys(nativeOptions)]));
   const missingModel=!!model && catalog.reportedModels && !catalog.models.some(m=>m.value===model);
   const selectedEffort=catalog.effortsKnown && !efforts.some(e=>e.value===effort) ? "" : effort;
   const needsSetup = chosen?.available === false && chosen.status !== "unknown" && !!openAgentSetup;
@@ -93,6 +95,9 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
   const defaultLevel = id === provider && (!model || model === inheritedModel) ? configuredEffort : undefined;
   const defaultName = efforts.find(e=>e.value === defaultLevel)?.name || defaultLevel || catalog.defaultEffort;
   usePickerPosition(container,anchor);
+  useLayoutEffect(()=>{
+    container.current?.querySelector('.picker-providers [aria-pressed="true"]')?.scrollIntoView({block:"nearest",inline:"nearest"});
+  },[id, providers.length]);
   function chooseModel(value:string, chosenId=id) {
     effortByModel.current.set(JSON.stringify([id, model]), selectedEffort);
     const saved=savedSelections?.[chosenId];
@@ -164,29 +169,31 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
           </p>}
         </div>
       </section>
-      {(catalog.ordinarySettings.length>0 || Object.keys(nativeOptions).length>0) && <fieldset><legend>Agent settings</legend>
-        {Array.from(new Set([...catalog.ordinarySettings.map(o=>o.id),...Object.keys(nativeOptions)])).map(key=>{
-          const setting=catalog.ordinarySettings.find(o=>o.id===key);
-          return <label key={key}>{setting?.name || key}
-            <select value={nativeOptions[key] || ""} onChange={e=>{
-              const next={...nativeOptions};
-              if (e.target.value) next[key]=e.target.value; else delete next[key];
-              setNativeByAgent({...nativeByAgent,[id]:next});
-            }}>
-              <option value="">Agent default</option>
-              {nativeOptions[key] && !setting?.choices.some(c=>c.value===nativeOptions[key]) && <option value={nativeOptions[key]}>{nativeOptions[key]} (unavailable)</option>}
-              {setting?.choices.map(c=><option key={c.value} value={c.value}>{c.name}</option>)}
-            </select>
-          </label>;
-        })}
-      </fieldset>}
-      {chosen?.available && !chosen.custom && <fieldset className="picker-efforts"><legend>Reasoning effort</legend>
-        {efforts.length===0 && <small className="meta" role="status">
-          {catalog.loadingEfforts ? "Loading…" : catalog.effortsKnown ? "This model has no effort setting." : "No options reported."}
-        </small>}
-        {efforts.length>0 && [{value:"",name:"Default"},...efforts].map(choice=><label key={choice.value}><input type="radio"
-          name={statusPrefix+"-effort"} aria-label={choice.name} aria-description={!choice.value ? defaultName : undefined} checked={selectedEffort===choice.value} onChange={()=>setEffort(choice.value)}/><span>{choice.name}{!choice.value && defaultName && <small>{defaultName}</small>}</span></label>)}
-      </fieldset>}
+      {(settingKeys.length>0 || showEfforts) && <div className="picker-options">
+        {settingKeys.length>0 && <fieldset className="picker-settings"><legend>Agent settings</legend>
+          {settingKeys.map(key=>{
+            const setting=catalog.ordinarySettings.find(o=>o.id===key);
+            return <label key={key}>{setting?.name || key}
+              <select value={nativeOptions[key] || ""} onChange={e=>{
+                const next={...nativeOptions};
+                if (e.target.value) next[key]=e.target.value; else delete next[key];
+                setNativeByAgent({...nativeByAgent,[id]:next});
+              }}>
+                <option value="">Agent default</option>
+                {nativeOptions[key] && !setting?.choices.some(c=>c.value===nativeOptions[key]) && <option value={nativeOptions[key]}>{nativeOptions[key]} (unavailable)</option>}
+                {setting?.choices.map(c=><option key={c.value} value={c.value}>{c.name}</option>)}
+              </select>
+            </label>;
+          })}
+        </fieldset>}
+        {showEfforts && <fieldset className="picker-efforts"><legend>Reasoning effort</legend>
+          {efforts.length===0 && <small className="meta" role="status">
+            {catalog.loadingEfforts ? "Loading…" : catalog.effortsKnown ? "This model has no effort setting." : "No options reported."}
+          </small>}
+          {efforts.length>0 && [{value:"",name:"Default"},...efforts].map(choice=><label key={choice.value}><input type="radio"
+            name={statusPrefix+"-effort"} aria-label={choice.name} aria-description={!choice.value ? defaultName : undefined} checked={selectedEffort===choice.value} onChange={()=>setEffort(choice.value)}/><span>{choice.name}{!choice.value && defaultName && <small>{defaultName}</small>}</span></label>)}
+        </fieldset>}
+      </div>}
     </div>
     {modelHelp && !term && chosen && <p id={helpId} className="configured-model-help meta" role="note">
       Uses the workspace default in Settings → Agents unless this project sets a model. If neither is set for this agent, it uses its own default.
@@ -216,7 +223,9 @@ function usePickerPosition(container:RefObject<HTMLDivElement|null>, anchor:HTML
       const availableHeight=compact ? innerHeight-2*margin : opensBelow ? below : above;
       dialog.style.maxHeight=availableHeight+"px";
       dialog.style.left=Math.max(margin,Math.min(box.right-dialog.offsetWidth,innerWidth-dialog.offsetWidth-margin))+"px";
-      dialog.style.top=(compact ? (innerWidth <= 540 ? innerHeight-dialog.offsetHeight-margin : (innerHeight-dialog.offsetHeight)/2)
+      // Native settings can require more height than the space beside the composer.
+      const floating=compact || dialog.offsetHeight>Math.ceil(availableHeight);
+      dialog.style.top=(floating ? (innerWidth <= 540 ? innerHeight-dialog.offsetHeight-margin : (innerHeight-dialog.offsetHeight)/2)
         : opensBelow ? box.bottom+gap : box.top-gap-dialog.offsetHeight)+"px";
     }
     place(); const observer=new ResizeObserver(place); observer.observe(anchor); observer.observe(dialog);

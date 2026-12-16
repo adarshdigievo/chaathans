@@ -51,7 +51,7 @@ export function SideChat({parent, data, refresh, openChat, request}: SideChatPro
   }, [childId, revision, request]);
 
   function changed() { retry(i => i + 1); void refresh(); }
-  const active = detail?.runs.filter(r => !r.review_of && !r.helper_of && activeRun(r)) || [];
+  const active = detail?.runs.filter(r => !r.review_of && !r.helper_of && !r.network_retry_at && activeRun(r)) || [];
   const running = active.find(r => r.status !== "queued") || active[0];
   return <section className="chat-view side-chat" aria-label="Side conversation">
     <header className="side-chat-origin">
