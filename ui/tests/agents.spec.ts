@@ -1985,6 +1985,21 @@ test("Settings search waits for desktop update availability before opening the s
   await expect(page.getByRole("switch",{name:"Check automatically"})).toBeFocused();
 });
 
+test("a late desktop update result keeps the selected version search hit", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    const feed = new Promise(resolve => window.addEventListener("show-test-feed", () => resolve({status:"idle"}), {once:true}));
+    Object.assign(window, {chaathansDesktop:{platform:"win32", getUpdateState:()=>feed}});
+  });
+  await page.goto(workspace.url+"#/settings");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("version");
+  const about = page.getByRole("option",{name:/Chaathans.*About/});
+  await expect(about).toHaveAttribute("aria-selected","true");
+  await page.evaluate(()=>window.dispatchEvent(new Event("show-test-feed")));
+  await expect(page.getByRole("option",{name:/Check automatically/})).toBeVisible();
+  await expect(about).toHaveAttribute("aria-selected","true");
+});
+
 test("Settings search omits controls unavailable on a managed desktop", async ({page,workspace}) => {
   await page.addInitScript(() => {
     Object.assign(window, {chaathansDesktop:{

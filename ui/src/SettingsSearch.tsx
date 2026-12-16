@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { appshotControls } from "./ComputerBrowserSettings";
 import type { UpdateState } from "./types";
 
@@ -28,8 +28,9 @@ const topics: Record<string, [string,string?][]> = {
     ["Import a shared tab"],["Computer use","desktop automation"],["Browser use","playwright"]],
   Devices: [["Pair a device","phone remote pairing"],["Paired devices","revoke access"]],
   Experimental: [["Dynamic chat UI","interactive diagrams visuals"]],
-  Updates: [["Check automatically","download version upgrade installer"]],
   About: [["Chaathans","version credits github"],["Open-source licenses","dependencies"]],
+  // A desktop feed can arrive after the user starts navigating the other matches.
+  Updates: [["Check automatically","download version upgrade installer"]],
 };
 
 function revealSetting(section: string, title: string) {
@@ -57,6 +58,14 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string,sn
   const controls = appshotControls();
   const [desktopUpdates,setDesktopUpdates] = useState<UpdateState | null>();
   const chooseWhenReady = useRef(false);
+  const pendingFocus = useRef<{section:string; title:string} | null>(null);
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (!open && target) {
+      pendingFocus.current = null;
+      revealSetting(target.section,target.title);
+    }
+  }, [open]);
   const visible = open && !!query.trim();
   function matchesQuery(section:string, title:string, aliases?:string) {
     const text = [section,title,aliases].join(" ").toLowerCase();
@@ -92,8 +101,8 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string,sn
     setOpen(false);
     setQuery("");
     setIndex(0);
+    pendingFocus.current = {section,title};
     select(section,snapshot);
-    requestAnimationFrame(()=>revealSetting(section,title));
   }
   function choose(i:number) {
     const result = matches[i];
