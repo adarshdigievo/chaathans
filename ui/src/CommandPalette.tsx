@@ -65,14 +65,16 @@ function results(groups: Group[], query: string): Group[] {
 }
 
 function highlight(value: string, query: string) {
-  const needle = query.trim().toLowerCase();
+  const needle = query.trim();
   if (!needle) return value;
-  const lower = value.toLowerCase();
+  // Match against the original string. Lowercasing can change UTF-16 offsets.
+  const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const parts = [];
   let offset = 0;
-  for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, offset)) {
-    parts.push(value.slice(offset, i), <mark key={i}>{value.slice(i,i + needle.length)}</mark>);
-    offset = i + needle.length;
+  for (const match of value.matchAll(new RegExp(literal, "giu"))) {
+    const i = match.index;
+    parts.push(value.slice(offset, i), <mark key={i}>{match[0]}</mark>);
+    offset = i + match[0].length;
   }
   return [...parts,value.slice(offset)];
 }

@@ -2378,6 +2378,7 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
     expect(response.ok()).toBeTruthy();
     return response.json();
   }
+  await post("chats", {title:"İstanbul [roadmap]"});
   const chatIds: string[] = [];
   for (const name of ["Juniper SDK", "Field Notes"]) {
     const path = join(workspace.dir, name);
@@ -2391,6 +2392,8 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
   const dialog = page.getByRole("dialog", {name:"Search workspace"});
   await expect(page.getByRole("button", {name:/^Search/})).toBeVisible();
   await page.keyboard.press("Control+k");
+  await input.fill("[roadmap]");
+  await expect(dialog.getByRole("option", {selected:true}).locator("mark")).toHaveText("[roadmap]");
   await input.fill("Juniper");
   await expect(dialog.getByRole("option", {selected:true})).toHaveText("Juniper SDK");
   await input.press("ArrowDown");
