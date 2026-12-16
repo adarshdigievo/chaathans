@@ -4,9 +4,14 @@ import { approvalPath } from "./approvalPath";
 import { ApprovalStatusTag, DiffBlock, DisclosureSummary } from "./controls";
 import type { Approval } from "./types";
 
+export function hasPermissionDetails(file: Approval) {
+  // Older approvals contain the requested permission but no comparison.
+  return file.kind === "file_edit" && !file.delete && typeof file.executable === "boolean"
+    && file.permission_changed !== false;
+}
+
 export function permissionLabel(file: Approval) {
-  if (file.kind !== "file_edit" || file.delete || typeof file.executable !== "boolean") return null;
-  if (file.permission_changed === false) return null;
+  if (!hasPermissionDetails(file) || file.permission_changed !== true) return null;
   return file.executable ? "Executable permission enabled" : "Executable permission disabled";
 }
 
@@ -15,7 +20,7 @@ export function permissionOnly(file: Approval) {
 }
 
 export function exactProposal(file: Approval) {
-  if (permissionLabel(file)) return JSON.stringify(file, null, 2);
+  if (hasPermissionDetails(file)) return JSON.stringify(file, null, 2);
   return file.content || JSON.stringify(file.value ?? file, null, 2);
 }
 
@@ -82,7 +87,7 @@ export function IssueFileList({files, selected, select, busy}: {
         {open && <>
           {permissionOnly(file) ? <p className="meta">Permission change only</p>
             : <FileDiff patch={file.diff} content={file.content}/>}
-          {(file.diff || permission) && <details className="issue-exact"><DisclosureSummary>Exact proposal</DisclosureSummary>
+          {(file.diff || hasPermissionDetails(file)) && <details className="issue-exact"><DisclosureSummary>Exact proposal</DisclosureSummary>
             <pre>{exactProposal(file)}</pre>
           </details>}
           {file.decided_at && <p className="meta">Decision recorded <time dateTime={file.decided_at}>

@@ -20,7 +20,7 @@ import { ExperimentChecks, ExperimentResult } from "./ExperimentResult";
 import { appearancePreview } from "./AppearanceProposal";
 import { sidebarProjectPreview } from "./SidebarProjects";
 import { actionableApproval, issueFileGroups, issueFilesTitle } from "./attention";
-import { DiffCounts, exactProposal, IssueFileList, permissionLabel, permissionOnly } from "./IssueFileList";
+import { DiffCounts, exactProposal, hasPermissionDetails, IssueFileList, permissionLabel, permissionOnly } from "./IssueFileList";
 import { approvalStatus, proposalStatusLabel } from "./types";
 import { findDecision, focusDecision, questionKey } from "./decisionFocus";
 import { focusTranscriptTarget, holdingTranscriptPosition } from "./transcriptFocus";
@@ -464,7 +464,7 @@ function RecordedInspector({ approval, run: summary, log, footer, close, issueCh
         {approval.path && <p className="inspector-filename">{approval.path}</p>}
         <pre>{approval.content || approval.path || approval.description}</pre>
       </>}
-      {!githubReply && (patch || preview || permissionLabel(approval)) && <details><DisclosureSummary>Exact proposal</DisclosureSummary>
+      {!githubReply && (patch || preview || hasPermissionDetails(approval)) && <details><DisclosureSummary>Exact proposal</DisclosureSummary>
         <pre>{exactProposal(approval)}</pre>
       </details>}
     </> });

@@ -4064,6 +4064,9 @@ test.describe("automated issue file review", () => {
       const edit = panel.getByRole("region", {name:"Edit widget.py"});
       await expect(edit.getByText("Executable permission enabled")).toBeVisible();
       await expect(panel.getByText("Executable permission disabled")).toHaveCount(0);
+      const legacy = panel.getByRole("region", {name:"Create tests/test_widget.py"});
+      await legacy.getByText("Exact proposal").click();
+      await expect(legacy.locator("details pre")).toContainText('"executable": false');
       await expect(edit.getByText("Permission change only")).toBeVisible();
       await edit.getByText("Exact proposal").click();
       await expect(edit.locator("details pre")).toContainText('"executable": true');
