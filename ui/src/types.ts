@@ -565,6 +565,7 @@ export interface Digest {
       experiment?: boolean;
       status?: string;
       question_id?: string | null;
+      approval_ids?: string[];
       question_kind?: string;
       source?: {id: string; outcome?: string; summary?: string; evidence_count: number; checks: {title: string; content: string}[]};
     }[];

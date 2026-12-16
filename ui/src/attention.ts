@@ -12,7 +12,7 @@ export const kinds = {
 };
 export type Item = {
   key: string; title: string; chatId: string; projectId: string | null; created: string;
-} & ({kind: "approval"; approval: Approval; run?: never} | {kind: "question" | "permission" | "review"; run: Run; approval?: never}
+} & ({kind: "approval"; approval: Approval; files?: Approval[]; run?: never} | {kind: "question" | "permission" | "review"; run: Run; approval?: never}
    | {kind:"experiment"; run:Run; files:Approval[]; approval?:never}
    | {kind:"signin"; provider:Provider; approval?:never; run?:never});
 export type Go = (r: Route) => void;
@@ -22,10 +22,36 @@ export function actionableApproval(approval: Approval) {
     approval.tool === "draft_git_action" && approval.value?.action === "push");
 }
 
+// Each file keeps its own approval and deep link. Group only siblings with the
+// same decision state, so a previous decision never joins a pending selection.
+export function issueFileGroups(approvals: Approval[], runs: Map<string, Run>) {
+  const groups = new Map<string, Approval[]>();
+  for (const file of approvals) {
+    if (file.kind !== "file_edit" || file.github_work !== "issue_fix" || file.feedback_target != null ||
+        file.applying || !file.path || !["pending", "approved", "rejected"].includes(file.status)) continue;
+    const run = runs.get(file.run_id);
+    if (run?.github_work !== "issue_fix" || run.status !== "completed" || run.experiment || !run.source_run_id ||
+        !file.project_id || file.project_id !== run.project_id || !file.chat_id || file.chat_id !== run.chat_id) continue;
+    const key = file.run_id + ":" + file.status;
+    const group = groups.get(key);
+    if (group) group.push(file); else groups.set(key, [file]);
+  }
+  const byId = new Map<string, Approval[]>();
+  for (const files of groups.values()) {
+    if (files.length > 1) for (const file of files) byId.set(file.id, files);
+  }
+  return byId;
+}
+
+export function issueFilesTitle(files: Approval[], project?: string) {
+  return files.length + " file changes" + (project ? " in " + project : "");
+}
+
 export function attentionItems(data: State): Item[] {
   const items: Item[] = [];
   const chatProjects = new Map(data.chats.map(c => [c.id, c.project_id]));
-  const experiments = new Map(data.runs.filter(run => run.experiment).map(run => [run.id, run]));
+  const runs = new Map(data.runs.map(run => [run.id, run]));
+  const issueFiles = issueFileGroups(data.approvals, runs);
   const experimentFiles = new Map<string, Approval[]>();
   const heldWriters = new Set(data.approvals.filter(a => a.status === "preparing").map(a => a.run_id));
   const reviewAttempts = new Map<string,Run[]>();
@@ -55,17 +81,22 @@ export function attentionItems(data: State): Item[] {
   }
   for (const approval of data.approvals) {
     if (!actionableApproval(approval)) continue;
-    const trial = experiments.get(approval.run_id);
-    if (trial && optionalExperimentFile(approval, trial)) {
-      const group = experimentFiles.get(trial.id);
-      if (group) group.push(approval); else experimentFiles.set(trial.id, [approval]);
+    const writer = runs.get(approval.run_id);
+    if (writer && optionalExperimentFile(approval, writer)) {
+      const group = experimentFiles.get(writer.id);
+      if (group) group.push(approval); else experimentFiles.set(writer.id, [approval]);
       continue;
     }
-    items.push({ key: "approval-" + approval.id, kind: "approval", title: approval.title, chatId: approval.chat_id,
-      projectId: approval.project_id ?? chatProjects.get(approval.chat_id) ?? null, created: approval.created_at || "", approval });
+    const files = issueFiles.get(approval.id);
+    if (files && files[0] !== approval) continue;
+    const issue = files && (writer?.subject_number ?? runs.get(writer?.source_run_id || "")?.subject_number);
+    const title = files ? issueFilesTitle(files) + (issue ? " · #" + issue : "") : approval.title;
+    items.push({ key: "approval-" + approval.id, kind: "approval", title,
+      chatId: approval.chat_id, projectId: approval.project_id ?? chatProjects.get(approval.chat_id) ?? null,
+      created: approval.created_at || "", approval, files });
   }
   for (const [id, files] of experimentFiles) {
-    const run = experiments.get(id)!;
+    const run = runs.get(id)!;
     items.push({key:"experiment-" + id, kind:"experiment", run, files, chatId:run.chat_id,
       projectId:run.project_id ?? chatProjects.get(run.chat_id) ?? null, title:run.title || "Project experiment",
       created:run.finished_at || run.updated_at});

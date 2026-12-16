@@ -17,20 +17,22 @@ const python = resolve(
     ? ".venv/Scripts/python.exe"
     : ".venv/bin/python",
 );
-const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
+const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; issueFilesFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
   fixtureAgent: [false, { option: true }],
   sidebarFixture: [false, { option: true }],
   actionFixture: [false, { option: true }],
   watchFixture: [false, { option: true }],
   fileTrialFixture: [false, { option: true }],
+  issueFilesFixture: [false, { option: true }],
   timelineFixture: [false, { option: true }],
   githubReviewFixture: [false, { option: true }],
   memoryFixture: [false, { option: true }],
-  workspace: async ({page, fixtureAgent, sidebarFixture, actionFixture, watchFixture, fileTrialFixture, timelineFixture, githubReviewFixture, memoryFixture}, use) => {
+  workspace: async ({page, fixtureAgent, sidebarFixture, actionFixture, watchFixture, fileTrialFixture, issueFilesFixture, timelineFixture, githubReviewFixture, memoryFixture}, use) => {
     await page.route("**/api/providers/*/options*", route => route.fulfill({json:{source:"unavailable",options:[],detail:"Fixture agent"}}));
     await page.route("**/api/allowances/*", route => route.fulfill({status:503, json:{detail:"No test subscription."}}));
     const dir = await mkdtemp(join(tmpdir(), "Chaathans UI "));
     if (fileTrialFixture) execFileSync(python, ["ui/tests/fixtures/experiment_files.py", dir], {cwd:root});
+    if (issueFilesFixture) execFileSync(python, ["ui/tests/fixtures/issue_files.py", dir], {cwd:root});
     if (watchFixture) execFileSync(python, ["ui/tests/fixtures/followup_watches.py", dir], {cwd:root});
     if (actionFixture) execFileSync(python, ["ui/tests/fixtures/interface_actions.py", dir], {cwd: root});
     if (memoryFixture) execFileSync(python, ["ui/tests/fixtures/feedback_memories.py", dir], {cwd:root});
@@ -3981,6 +3983,89 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(view.getByRole("button",{name:/empty.txt/})).toHaveCount(0);
   await page.keyboard.press("Escape"); await expect(panel).toHaveCount(0);
   expect((await(await page.request.get(host+"/api/state")).json()).runs).toHaveLength(0);
+});
+
+test.describe("automated issue file review", () => {
+  test.use({fixtureAgent:true, issueFilesFixture:true});
+  async function issue(page: Page, url: string) {
+    await page.goto(url);
+    const state = async () => (await (await page.request.get(new URL("/api/state", page.url()).href)).json()).approvals;
+    const files = (await state()).filter((a:{kind:string}) => a.kind === "file_edit");
+    return {files, state, chat: new URL("#/chat?id=" + files[0].chat_id, page.url()).href};
+  }
+
+  test("one review shows every diff and applies the selected files without posting", async ({page,workspace}, info) => {
+    const {files, state, chat} = await issue(page, workspace.url);
+    await page.goto(chat + "&decision=approval:" + files[2].id);
+    const review = page.getByRole("region", {name:"3 file changes in Widget SDK"});
+    await expect(review).toBeFocused();
+    const pending = page.getByRole("group", {name:"Pending approvals"});
+    await expect(pending.getByRole("button", {name:"See changes"})).toHaveCount(1);
+    await expect(pending.getByRole("button", {name:"Apply to project"})).toHaveCount(0);
+    await expect(pending.getByRole("button", {name:"Approve and post to GitHub"})).toBeVisible();
+    await review.getByRole("button", {name:"See changes"}).click();
+    const panel = page.getByRole("complementary", {name:"Inspector"});
+    const diffs = panel.getByLabel("Unified diff");
+    await expect(diffs).toHaveCount(3);
+    await expect(diffs.nth(0)).toContainText("+fixed");
+    await expect(diffs.nth(1)).toContainText("+test");
+    await expect(diffs.nth(2)).toContainText("-obsolete");
+    await page.screenshot({path: info.outputPath("issue-changes.png")});
+    await panel.getByRole("button", {name:"Collapse all"}).click();
+    await expect(diffs).toHaveCount(0);
+    await panel.getByRole("button", {name:"Expand all"}).click();
+    await panel.getByRole("checkbox", {name:"Select all files"}).uncheck();
+    await expect(panel.getByRole("button", {name:"Apply 0 files"})).toBeDisabled();
+    await panel.getByRole("checkbox", {name:"Select all files"}).check();
+    await panel.getByRole("checkbox", {name:"Include old.py"}).uncheck();
+    await panel.getByRole("button", {name:"Close inspector"}).click();
+    await review.getByRole("button", {name:"See changes"}).click();
+    await expect(panel.getByRole("checkbox", {name:"Include old.py"})).not.toBeChecked();
+    const batch = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/issue-files"));
+    await panel.getByRole("button", {name:"Apply 2 files"}).click();
+    expect((await batch).postDataJSON()).toEqual({decision:"approve",approval_ids:[files[0].id,files[1].id]});
+    await expect(panel).toHaveCount(0);
+    await expect(pending.getByRole("region", {name:"Delete old.py"})).toBeFocused();
+    await page.reload();
+    await expect(page.getByRole("region", {name:"2 file changes in Widget SDK"}).getByText("Applied")).toBeVisible();
+    expect(await readFile(join(workspace.dir,"project","widget.py"),"utf8")).toBe("fixed\n");
+    expect(await readFile(join(workspace.dir,"project","tests/test_widget.py"),"utf8")).toBe("test\n");
+    expect(await readFile(join(workspace.dir,"project","old.py"),"utf8")).toBe("obsolete\n");
+    expect((await state()).map((a:{status:string}) => a.status)).toEqual(["approved","approved","pending","pending"]);
+  });
+
+  test("the inbox opens any member link and declines all files in one mobile review", async ({page,workspace}, info) => {
+    await page.setViewportSize({width:390, height:844});
+    const {files, state} = await issue(page, workspace.url);
+    await page.goto(new URL("#/approvals?id=approval-" + files[1].id, page.url()).href);
+    const count = page.getByRole("status", {name:"Inbox scope and count"});
+    await expect(count).toContainText("2 open requests");
+    await expect(page.getByRole("main").getByRole("button",{name:/Approval · 3 file changes/})).toHaveAttribute("aria-expanded","true");
+    await page.getByRole("button", {name:"See changes"}).click();
+    const panel = page.getByRole("dialog", {name:"Inspector"});
+    await expect(panel.getByLabel("Unified diff")).toHaveCount(3);
+    const decline = panel.getByRole("button",{name:"Decline 3 files"});
+    await expect(decline).toBeInViewport({ratio:1});
+    await page.screenshot({path:info.outputPath("issue-mobile.png")});
+    await decline.click();
+    await expect(count).toContainText("1 open request");
+    expect((await state()).map((a:{status:string}) => a.status)).toEqual(["rejected","rejected","rejected","pending"]);
+    expect(await readFile(join(workspace.dir,"project","widget.py"),"utf8")).toBe("original\n");
+  });
+
+  test("a changed destination stops the review without applying earlier files", async ({page,workspace}) => {
+    const {chat} = await issue(page, workspace.url);
+    await page.goto(chat);
+    await page.getByRole("button",{name:"See changes"}).click();
+    const panel = page.getByRole("complementary",{name:"Inspector"});
+    await writeFile(join(workspace.dir,"project","old.py"), "owner edit\n");
+    await panel.getByRole("button",{name:"Apply 3 files"}).click();
+    await expect(panel.getByRole("alert")).toContainText("No new files were applied");
+    await expect(panel.getByRole("button",{name:"Apply 2 files"})).toBeVisible();
+    await expect(panel.getByLabel("Unified diff")).toHaveCount(2);
+    expect(await readFile(join(workspace.dir,"project","widget.py"),"utf8")).toBe("original\n");
+    expect(await readFile(join(workspace.dir,"project","old.py"),"utf8")).toBe("owner edit\n");
+  });
 });
 
 test.describe("finished experiment file decisions", () => {

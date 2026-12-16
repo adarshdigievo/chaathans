@@ -1,5 +1,6 @@
 """Compact owner-only notification targets for the desktop host."""
-from collections import deque
+import json
+from collections import defaultdict, deque
 
 from .experiment_results import OPTIONAL_FILE_REVIEW
 from .store import Problem
@@ -11,6 +12,29 @@ def pending(store, preferences):
     return request_targets(store, with_reminders=True) + proactive_targets(store)
 
 
+def issue_file_groups(store, identifiers):
+    """Link alerts and digest entries to one review without loading the file bodies."""
+    if len(identifiers) < 2:
+        return {}
+    groups = defaultdict(list)
+    for run, identifier in store.db.execute("""
+        SELECT r.id, a.id FROM objects a
+        JOIN objects r ON r.kind='run' AND r.id=json_extract(a.data,'$.run_id')
+        WHERE a.kind='approval' AND a.id IN (SELECT value FROM json_each(?))
+          AND json_extract(a.data,'$.status')='pending' AND json_extract(a.data,'$.kind')='file_edit'
+          AND json_extract(a.data,'$.github_work')='issue_fix' AND json_extract(r.data,'$.github_work')='issue_fix'
+          AND json_extract(r.data,'$.status')='completed' AND NOT coalesce(json_extract(r.data,'$.experiment'),0)
+          AND length(json_extract(r.data,'$.source_run_id'))>0
+          AND json_extract(a.data,'$.feedback_target') IS NULL AND NOT coalesce(json_extract(a.data,'$.applying'),0)
+          AND length(json_extract(a.data,'$.path'))>0
+          AND json_extract(a.data,'$.project_id')=json_extract(r.data,'$.project_id')
+          AND json_extract(a.data,'$.chat_id')=json_extract(r.data,'$.chat_id')
+        ORDER BY a.seq
+    """, (json.dumps(identifiers),)):
+        groups[run].append(identifier)
+    return {identifier: ids for ids in groups.values() if len(ids) > 1 for identifier in ids}
+
+
 def request_targets(store, *, with_reminders=False):
     targets = []
     kinds = [("approval", ("pending", "unconfirmed")), ("run", ("waiting",))]
@@ -18,15 +42,19 @@ def request_targets(store, *, with_reminders=False):
         kinds.append(("visual_reminder", ("due",)))
     for kind, statuses in kinds:
         for status in statuses:
-            for identifier, action, question, question_id, chat in store.db.execute(
+            rows = store.db.execute(
                 f"""SELECT a.id, json_extract(a.data,'$.value.action'), nullif(json_extract(a.data,'$.question'),'{{}}'),
-                    json_extract(a.data,'$.question.id'), json_extract(a.data,'$.chat_id')
+                    json_extract(a.data,'$.question.id'), json_extract(a.data,'$.chat_id'), json_extract(a.data,'$.github_work')
                     FROM objects a WHERE a.kind=? AND json_extract(a.data,'$.status')=?
                    AND NOT (a.kind='approval' AND {OPTIONAL_FILE_REVIEW}) ORDER BY a.seq""",
                 (kind, status),
-            ):
+            ).fetchall()
+            groups = issue_file_groups(store, [row[0] for row in rows if row[5] == "issue_fix"]) if kind == "approval" else {}
+            for identifier, action, question, question_id, chat, _ in rows:
                 if kind == "approval":
                     if status == "unconfirmed" and action != "push":
+                        continue
+                    if identifier in groups and identifier != groups[identifier][0]:
                         continue
                     key = "approval-" + identifier
                     targets.append({"id": key, "kind": "approval", "target": key})

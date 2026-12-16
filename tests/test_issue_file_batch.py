@@ -1,0 +1,125 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from chaathans import acp_workspace, artifacts, desktop_notices, drafts, native_extensions
+from chaathans.paths import digest
+from chaathans.reviewers import finish_github_proposals
+from test_core_api import client, post, project
+from test_git_actions import run as git
+
+
+def issue_files(http, tmp_path):
+    p = project(http, tmp_path, name="Widget SDK")
+    http.patch("/api/projects/" + p["id"], json={"github_role_watch": False}).raise_for_status()
+    root = Path(p["path"])
+    git(root, "init")
+    git(root, "remote", "add", "origin", "https://github.com/example/widget.git")
+    (root / "widget.py").write_text("original\n")
+    (root / "old.py").write_text("obsolete\n")
+    (root / "check.py").write_text("check()\n")
+    chat = post(http, "/chats", {"project_id": p["id"], "title": "Fix empty widget input", "provider": "test"})
+    store = http.app.state.host.store
+
+    def setup():
+        watch = store.add("watch", enabled=False, repository="example/widget", name="Widget issues",
+                          project_id=p["id"], kind="github_notifications", last_status="baseline")
+        fields = dict(project_id=p["id"], chat_id=chat["id"], github_work="issue_fix", origin="watch",
+                      watch_id=watch["id"], status="completed", evidence=[])
+        baseline = acp_workspace.snapshot(root)
+        sensor = store.add("run", **fields, remote_kind="issue", repository=watch["repository"], subject_number=12,
+                           source_fixture=artifacts.save(store.directory, json.dumps(baseline).encode()),
+                           title="Issue #12: Empty widget input", provider="github-inbox", summary="")
+        run = store.add("run", **fields, title=chat["title"], provider="test", source_run_id=sensor["id"],
+                        summary="I fixed the empty input case, added a test and removed the old implementation.")
+        store.set_setting("experiment-inputs:" + run["id"], {
+            "all_files": True, "entries": sorted(baseline),
+            "hashes": {path: file["sha256"] for path, file in baseline.items()},
+        })
+        files = [drafts.create_draft(store, run, event)["id"] for event in (
+            {"path": "widget.py", "base_sha256": digest(b"original\n"), "content": "fixed\n"},
+            {"path": "tests/test_widget.py", "base_sha256": None, "content": "test\n"},
+            {"path": "old.py", "base_sha256": digest(b"obsolete\n"), "content": "", "delete": True},
+        )]
+        reply = native_extensions.record_proposal(store, run, {
+            "tool": "draft_github_reply", "arguments": {"repository": watch["repository"], "number": 12,
+                "action": "comment", "body": "I reproduced the problem with empty input."},
+        })
+        return run, files, reply["approval_id"]
+
+    return (*http.portal.call(setup), root)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_issue_files_wait_for_review_and_decide_only_selected_local_changes(tmp_path, decision):
+    with client(tmp_path / "data") as http:
+        run, files, reply, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        url = f"/api/runs/{run['id']}/issue-files"
+        request = {"decision": decision, "approval_ids": files}
+        assert http.post(url, json=request).status_code == 409
+        http.portal.call(finish_github_proposals, store, run)
+        assert http.post(url.replace("issue-files", "experiment-files"), json=request).status_code == 409
+        for invalid in (reply, files[0]):
+            assert http.post(url, json={**request, "approval_ids": [files[0], invalid]}).status_code == 422
+        assert (root / "widget.py").read_text() == "original\n"
+        request["approval_ids"] = files[:2]
+        for _ in range(2):
+            assert http.post(url, json=request).json()["count"] == 2
+        approved = decision == "approve"
+        assert (root / "widget.py").read_text() == ("fixed\n" if approved else "original\n")
+        assert (root / "tests/test_widget.py").exists() == approved
+        assert (root / "old.py").exists()
+        assert store.get("approval", files[2])["status"] == store.get("approval", reply)["status"] == "pending"
+        assert http.post(url, json={**request, "approval_ids": files}).is_success
+        assert (root / "old.py").exists() != approved
+        assert store.get("approval", reply)["status"] == "pending"
+
+
+@pytest.mark.parametrize("guard", ["checkout", "file", "inputs", "run", "chat", "project", "feedback", "unfinished", "pr"])
+def test_issue_files_validate_the_whole_selection_before_writing(tmp_path, guard):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        if guard == "checkout":
+            git(root, "remote", "set-url", "origin", "https://github.com/other/widget.git")
+        elif guard == "file":
+            (root / "old.py").write_text("owner edit\n")
+        elif guard == "inputs":
+            (root / "check.py").write_text("changed_check()\n")
+        elif guard == "unfinished":
+            store.update("run", run["id"], status="running")
+        elif guard == "pr":
+            store.update("run", run["id"], github_work="feedback_fix")
+        elif guard == "feedback":
+            store.update("approval", files[2], feedback_target={"branch": "main"})
+        else:
+            store.update("approval", files[2], **{guard + "_id": "different"})
+        result = http.post(f"/api/runs/{run['id']}/issue-files", json={"decision": "approve", "approval_ids": files})
+        assert result.status_code == (422 if guard in {"run", "chat", "project", "feedback"} else 409)
+        assert (root / "widget.py").read_text() == "original\n"
+        assert not (root / "tests").exists()
+        assert (root / "old.py").read_text() == ("owner edit\n" if guard == "file" else "obsolete\n")
+        if guard in {"file", "checkout", "inputs"}:
+            assert store.get("approval", files[2])["status"] == "stale"
+
+
+def test_issue_review_has_one_notification_and_digest_entry_alongside_the_reply(tmp_path):
+    with client(tmp_path / "data") as http:
+        run, files, reply, _ = issue_files(http, tmp_path)
+        host = http.app.state.host
+        store = host.store
+        http.portal.call(finish_github_proposals, store, run)
+        assert [notice["target"] for notice in desktop_notices.request_targets(store)] == [
+            "approval-" + files[0], "approval-" + reply,
+        ]
+        digest = host.digest("2099-01-01")
+        items = [item for group in digest["projects"] for item in group["items"]]
+        assert [item["id"] for item in items] == [files[0], reply]
+        assert items[0]["approval_ids"] == files
+        store.update("approval", files[1], feedback_target={"branch": "other"})
+        assert [notice["target"] for notice in desktop_notices.request_targets(store)] == [
+            "approval-" + files[0], "approval-" + files[1], "approval-" + reply,
+        ]

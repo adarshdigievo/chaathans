@@ -23,7 +23,7 @@ from . import experiment_patterns, experiment_results
 from . import elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
-from .drafts import decide_draft, decide_experiment_files
+from .drafts import decide_draft, decide_project_files
 from .host import BUSY, Host
 from .native_date_repair import repair_native_dates
 from .models import (
@@ -31,7 +31,6 @@ from .models import (
     ChatCreate,
     ChatEdit,
     ExperimentFeedback,
-    ExperimentFilesDecision,
     ExperimentRoutineChoice,
     ExtensionCreate,
     ExtensionEdit,
@@ -44,6 +43,7 @@ from .models import (
     ProviderAvailability,
     ProjectCreate,
     ProjectEdit,
+    ProjectFilesDecision,
     ProjectPermissionCheck,
     RegistrySignIn,
     ReviewCreate,
@@ -952,8 +952,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return experiment_results.feedback(db(), identifier, request.decision)
 
     @app.post("/api/runs/{identifier}/experiment-files")
-    async def experiment_files(identifier: str, request: ExperimentFilesDecision):
-        return decide_experiment_files(db(), identifier, request.approval_ids, approve=request.decision == "approve")
+    async def experiment_files(identifier: str, request: ProjectFilesDecision):
+        return decide_project_files(db(), identifier, request.approval_ids, approve=request.decision == "approve", issue_fix=False)
+
+    @app.post("/api/runs/{identifier}/issue-files")
+    async def issue_files(identifier: str, request: ProjectFilesDecision):
+        return decide_project_files(db(), identifier, request.approval_ids, approve=request.decision == "approve", issue_fix=True)
 
     @app.post("/api/runs/{identifier}/retry")
     async def retry(identifier: str, request: Request):

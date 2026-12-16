@@ -16,7 +16,7 @@ from . import acp_workspace, artifacts, browser_evidence, continuity, custom_ada
 from .account_usage import AccountUsage, BOUND_PROVIDERS as ALLOWANCE_PROVIDERS, FRESH_SECONDS
 from .agent_updates import AgentUpdates
 from .desktop_browser import DesktopBrowser
-from .desktop_notices import DesktopSounds, finding_completed
+from .desktop_notices import DesktopSounds, finding_completed, issue_file_groups
 from .desktop_terminal import DesktopTerminal
 from .preview_services import PreviewServices
 from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline
@@ -747,8 +747,13 @@ class Host:
         if approvals is None:
             approvals = self.store.items("approval", status="pending")
         optional_files = experiment_results.optional_file_ids(self.store, approvals)
+        issue_files = issue_file_groups(self.store, [a["id"] for a in approvals if a.get("github_work") == "issue_fix"])
         for approval in approvals:
             if approval["status"] != "pending":
+                continue
+            if files := issue_files.get(approval["id"]):
+                if files[0] == approval["id"]:
+                    put(approval, "approval", title=f"{len(files)} file changes", approval_ids=files)
                 continue
             owning_run = by_id.get(approval.get("run_id"))
             if owning_run and approval["id"] in optional_files:

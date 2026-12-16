@@ -157,7 +157,7 @@ class ExperimentFeedback(Input):
     decision: Literal["useful", "skip"]
 
 
-class ExperimentFilesDecision(Input):
+class ProjectFilesDecision(Input):
     decision: Literal["approve", "reject"]
     approval_ids: list[Short] = Field(min_length=1, max_length=3200)
 

@@ -50,6 +50,9 @@ def destination(project, relative):
 
 STALE_DESCRIPTION = "The project file changed after this experiment started. Request a fresh draft before applying this change."
 STALE_EVAL = "The evaluation inputs changed or could not be verified. Run a fresh experiment before applying this change."
+STALE_ISSUE_EVAL = "The files used to check this issue fix changed or could not be verified. Request a fresh draft."
+STALE_CHECKOUT = "This checkout no longer matches the GitHub item. Request a fresh draft."
+STALE_FILE = "The project file changed. Request a fresh draft against the current checkout."
 
 
 def original(path):
@@ -300,14 +303,14 @@ def decide_draft(store, identifier, *, approve):
         elif approve and proposal.get("github_work"):
             run = store.get("run", proposal["run_id"])
             if not matches_github_project(store, run, project):
-                stale_reason = "This checkout no longer matches the GitHub item. Request a fresh draft."
+                stale_reason = STALE_CHECKOUT
                 raise Problem(409, stale_reason)
         target, current, base, content = checkout_state(project, proposal, store)
         if base == proposal["base_sha256"]:
             if not approve:
                 return store.update("approval", identifier, status="rejected", applying=False, decided_at=now())
             if not evaluation_is_current(store, project, proposal):
-                stale_reason = STALE_EVAL
+                stale_reason = STALE_ISSUE_EVAL if proposal.get("github_work") == "issue_fix" else STALE_EVAL
                 raise Problem(409, stale_reason)
             store.update("approval", identifier, applying=True,
                          result_sha256=digest(content) if content is not None else None,
@@ -364,7 +367,7 @@ def decide_draft(store, identifier, *, approve):
         raise
     except (Problem, FileExistsError, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
         store.update("approval", identifier, status="stale", applying=False,
-                     description=stale_reason or "The project file changed. Request a fresh draft against the current checkout.")
+                     description=stale_reason or STALE_FILE)
         raise Problem(409, stale_reason or "The destination changed. Ask the agent for a fresh draft.") from exc
     except OSError as exc:
         raise Problem(409, f"Could not apply the file edit: {exc.strerror}.") from exc
@@ -377,23 +380,33 @@ def decide_draft(store, identifier, *, approve):
     return result
 
 
-def decide_experiment_files(store, run_id, identifiers, *, approve):
-    """Apply an explicit list from a finished private trial. Never include other proposals."""
+def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
+    """Decide only the named local files from one completed experiment or issue fix."""
     run = store.get("run", run_id)
-    if not run.get("experiment") or run.get("github_work") or run["status"] != "completed":
+    if issue_fix:
+        if (run.get("github_work") != "issue_fix" or run.get("experiment") or run["status"] != "completed"
+                or not run.get("project_id") or not run.get("chat_id") or not run.get("source_run_id")):
+            raise Problem(409, "Choose a completed GitHub issue fix.")
+    elif not run.get("experiment") or run.get("github_work") or run["status"] != "completed":
         raise Problem(409, "Choose a completed local project experiment.")
     project = store.get("project", run["project_id"])
     if len(set(identifiers)) != len(identifiers):
         raise Problem(422, "Choose each file once.")
     requested = [store.get("approval", identifier) for identifier in identifiers]
-    if any(p.get("kind") != "file_edit" or p.get("run_id") != run_id or
+    if any(p.get("kind") != "file_edit" or not p.get("path") or p.get("run_id") != run_id or
            p.get("project_id") != project["id"] or p.get("chat_id") != run.get("chat_id") or
-           p.get("github_work") or p.get("feedback_target") for p in requested):
-        raise Problem(422, "Choose only local file changes from this experiment.")
+           p.get("github_work") != run.get("github_work") or p.get("feedback_target") is not None for p in requested):
+        raise Problem(422, "Choose only local file changes from this run.")
     closed = {"approved"} if approve else {"rejected", "stale"}
     if any(p["status"] not in closed and p["status"] != "pending" for p in requested):
         raise Problem(409, "A file decision changed. Review the current list before continuing.")
     pending = [p for p in requested if p["status"] == "pending"]
+
+    if issue_fix and approve and pending and not matches_github_project(store, run, project):
+        with store.transaction():
+            for proposal in pending:
+                store.update("approval", proposal["id"], status="stale", applying=False, description=STALE_CHECKOUT)
+        raise Problem(409, STALE_CHECKOUT + " No new files were applied.")
 
     # Check all targets before writing; a later sibling may have changed. A saved
     # Apply intent can also need its receipt repaired after a previous interruption.
@@ -403,7 +416,8 @@ def decide_experiment_files(store, run_id, identifiers, *, approve):
         try:
             _, _, base, _ = checkout_state(project, proposal, store)
         except (Problem, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
-            store.update("approval", proposal["id"], status="stale", applying=False, description=STALE_DESCRIPTION)
+            store.update("approval", proposal["id"], status="stale", applying=False,
+                         description=STALE_FILE if issue_fix else STALE_DESCRIPTION)
             raise Problem(409, f"Review {proposal['path']}: its destination changed. No new files were applied.") from exc
         except OSError as exc:
             raise Problem(409, f"Could not check {proposal['path']}: {exc.strerror}. No new files were applied.") from exc
@@ -413,10 +427,11 @@ def decide_experiment_files(store, run_id, identifiers, *, approve):
                 raise Problem(409, "A previous Apply already wrote this file. Review the remaining changes.")
             pending.remove(proposal)
     if approve and pending and not evaluation_is_current(store, project, pending[0]):
+        reason = STALE_ISSUE_EVAL if issue_fix else STALE_EVAL
         with store.transaction():
             for proposal in pending:
-                store.update("approval", proposal["id"], status="stale", description=STALE_EVAL)
-        raise Problem(409, STALE_EVAL + " No new files were applied.")
+                store.update("approval", proposal["id"], status="stale", description=reason)
+        raise Problem(409, reason + " No new files were applied.")
     if not approve:
         with store.transaction():
             for proposal in pending:
