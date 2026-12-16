@@ -81,6 +81,9 @@ def checkout_text(path, current, data):
             and b"\0" not in current and b"\0" not in data
             and Path(path).suffix.lower() not in {".sh", ".bash", ".zsh", ".fish", ".ksh"}
             and not data.startswith(b"#!")):
+        # If endings are the entire change, restoring CRLF would discard the edit.
+        if current.replace(b"\r\n", b"\n") == data:
+            return data
         data = data.replace(b"\n", b"\r\n")
         if len(data) > acp_workspace.MAX_FILE:
             raise Problem(422, "The proposed file exceeds the size limit with Windows line endings.")

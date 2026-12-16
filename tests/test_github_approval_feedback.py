@@ -57,21 +57,26 @@ def test_windows_draft_keeps_crlf_and_records_actual_digest(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows checkout line endings")
-def test_windows_preserves_requested_lf_for_shell_scripts(tmp_path):
+@pytest.mark.parametrize("name, original, requested", [
+    ("run.sh", b"#!/bin/sh\r\ntrue\r\n", "#!/bin/sh\ntrue\n"),
+    ("notes.txt", b"one\r\ntwo\r\n", "one\ntwo\n"),
+])
+def test_windows_preserves_requested_lf_for_shell_scripts_and_normalization(tmp_path, name, original, requested):
     from contextlib import closing
     from chaathans import drafts
 
     project = tmp_path / "project"
     project.mkdir()
-    target = project / "run.sh"
-    target.write_bytes(b"#!/bin/sh\r\ntrue\r\n")
+    target = project / name
+    target.write_bytes(original)
     with closing(Store(tmp_path / "data")) as store:
         item = store.add("project", path=str(project.resolve()), name="test")
         run = store.add("run", project_id=item["id"], chat_id="chat", status="completed")
-        proposal = drafts.create_draft(store, run, {"path": "run.sh", "base_sha256": digest(target.read_bytes()),
-                                                   "content": "#!/bin/sh\ntrue\n"})
+        proposal = drafts.create_draft(store, run, {"path": name, "base_sha256": digest(target.read_bytes()),
+                                                   "content": requested})
+        assert proposal["content"] == requested
         drafts.apply_draft(store, proposal["id"])
-        assert target.read_bytes() == b"#!/bin/sh\ntrue\n"
+        assert target.read_bytes() == requested.encode()
 
 
 def seed(store, project, chat, value, **writer_fields):

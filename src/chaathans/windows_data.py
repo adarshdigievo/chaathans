@@ -142,13 +142,18 @@ def migrate(local, *, show_progress=False):
         return excluded
 
     with lock.open("a+b") as handle, migration_status(show_progress):
-        deadline = time.monotonic() + 3
+        started = time.monotonic()
         while True:
             try:
                 lock_workspace(handle)
                 break
             except OSError as exc:
-                if time.monotonic() >= deadline:
+                # Another launch may still be copying a large workspace. Its
+                # atomic rename publishes a complete database before unlocking.
+                if (current / database.name).exists():
+                    return
+                migrating = (local / ".ChaathansData-migration/owner").is_file()
+                if time.monotonic() - started >= (120 if migrating else 3):
                     raise RuntimeError("Close the other Chaathans host and try again.") from exc
                 time.sleep(0.1)
         if (current / database.name).exists():

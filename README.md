@@ -43,6 +43,8 @@ Open the [latest release](https://github.com/adarshdigievo/chaathans/releases/la
 | Windows (alpha) | Run the `win-x64-Setup.exe` installer. |
 | Linux (alpha) | Install the `.deb` for your processor or make the `.AppImage` executable and open it. |
 
+**Upgrading an older Windows installation?** Back up `%LOCALAPPDATA%\Chaathans` outside the install folder before running Setup or uninstalling. Setup can replace the old folder before the app gets a chance to [migrate your workspace](desktop/README.md).
+
 Open Chaathans and [connect your agent](#start-your-first-project).
 
 ### Browser

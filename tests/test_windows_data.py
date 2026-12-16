@@ -36,6 +36,35 @@ def test_migration_waits_for_a_closing_host_and_reclaims_interrupted_copy(tmp_pa
     assert not (tmp_path / "ChaathansData/Cookies").exists()
 
 
+def test_second_launch_waits_for_a_migration_in_progress(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from chaathans import windows_data
+
+    with closing(Store(tmp_path / "Chaathans")):
+        pass
+    stage = tmp_path / ".ChaathansData-migration"
+    stage.mkdir()
+    (stage / "owner").write_bytes(b"Chaathans workspace migration v1")
+    current = tmp_path / "ChaathansData"
+    elapsed = 0
+
+    def wait(_delay):
+        nonlocal elapsed
+        elapsed += 1
+        if elapsed == 5:
+            current.mkdir()
+            (current / "workspace.sqlite3").write_bytes(b"published by first launch")
+
+    def busy(handle):
+        raise PermissionError("migration in progress")
+
+    monkeypatch.setattr(windows_data, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    monkeypatch.setattr(windows_data, "lock_workspace", busy)
+    windows_data.migrate(tmp_path)
+    assert elapsed == 5
+    assert (current / "workspace.sqlite3").read_bytes() == b"published by first launch"
+
+
 def test_migration_retries_after_copying_read_only_git_objects(tmp_path, monkeypatch):
     from chaathans import windows_data
 
