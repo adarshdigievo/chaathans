@@ -93,6 +93,15 @@ def checkout_text(path, current, data):
     return data
 
 
+def execute_bits(target):
+    return target.stat().st_mode & 0o111
+
+
+def permission_matches(bits, executable):
+    # Enabling sets owner execute, disabling clears owner, group and other.
+    return bool(bits & stat.S_IXUSR) if executable else bits == 0
+
+
 def create_draft(store, run, event):
     project = github_drafts.followup_project(store, run)
     path, content = event.get("path"), event.get("content")
@@ -119,8 +128,9 @@ def create_draft(store, run, event):
     stale_description = STALE_DESCRIPTION
     feedback = run.get("github_work") == "feedback_fix" or bool(run.get("github_fix_rule"))
     feedback_target = (run.get("pr_followup") or {}).get("target")
+    permissions = {}
     if feedback:
-        body, feedback_target = github_drafts.original(store, run, path)
+        body, feedback_target, was_executable = github_drafts.original(store, run, path)
         matches = bool(feedback_target) and (digest(body) if body is not None else None) == event["base_sha256"]
         stale_description = "The PR source or head branch could not be verified. Inspect the captured patch in this chat."
     elif run.get("github_work") and not matches_github_project(store, run, project):
@@ -128,7 +138,10 @@ def create_draft(store, run, event):
         stale_description = "This GitHub item belongs to a different checkout. Inspect the captured patch in this chat."
     else:
         try:
-            body = original(destination(project, path))
+            target = destination(project, path)
+            body = original(target)
+            if "executable" in event and not event.get("delete"):
+                permissions["base_execute_bits"] = execute_bits(target) if body is not None else 0
             matches = (digest(body) if body is not None else None) == event["base_sha256"]
             if not matches and run.get("github_work") and not binary and windows_github_base(body, event["base_sha256"]):
                 # Bind approval to the actual checkout bytes from this point on.
@@ -140,6 +153,12 @@ def create_draft(store, run, event):
             matches = False
     base = event["base_sha256"]
     if matches:
+        if "executable" in event and not event.get("delete"):
+            enabled = bool(event["executable"])
+            permissions["permission_changed"] = (
+                was_executable != enabled if feedback
+                else not permission_matches(permissions["base_execute_bits"], enabled)
+            )
         try:
             old = body.decode() if body is not None else ""
         except UnicodeDecodeError:
@@ -167,6 +186,7 @@ def create_draft(store, run, event):
         session_key=run.get("session_key"),
         result_sha256=None if event.get("delete") else digest(data),
         **({"executable": bool(event["executable"])} if "executable" in event else {}),
+        **permissions,
         project_id=project["id"],
         chat_id=run["chat_id"],
         run_id=run["id"],
@@ -280,15 +300,16 @@ def checkout_state(project, proposal, store):
         # A feedback checkout may only become available at approval time.
         content = checkout_text(proposal["path"], current, content)
     changed = base != proposal["base_sha256"]
-    matches = bool(proposal.get("applying")) and current == content
-    if changed and not matches:
+    check_mode = current is not None and content is not None and "executable" in proposal
+    bits = execute_bits(target) if check_mode else None
+    # A permission-only replacement leaves the original hash on disk. Recover
+    # only when both the reviewed contents and the requested mode reached disk.
+    completed = bool(proposal.get("applying")) and current == content and (
+        permission_matches(bits, proposal["executable"]) if check_mode else changed
+    )
+    mode_changed = check_mode and bits != proposal.get("base_execute_bits", bits)
+    if (changed or mode_changed) and not completed:
         raise Problem(409, "The destination changed. Ask the agent for a fresh draft.")
-    # A permission-only replacement leaves the original hash on disk. Use the
-    # same completion check for recovery, individual decisions and group review.
-    completed = matches and (changed or (
-        content is not None and "executable" in proposal
-        and bool(target.stat().st_mode & stat.S_IXUSR) == proposal["executable"]
-    ))
     return target, current, content, completed
 
 
@@ -374,6 +395,7 @@ def decide_draft(store, identifier, *, approve):
                     if (
                         destination(project, proposal["path"]) != target
                         or original(target) != current
+                        or ("base_execute_bits" in proposal and execute_bits(target) != proposal["base_execute_bits"])
                     ):
                         raise Problem(409, "The destination changed during review.")
                     if proposal.get("feedback_target"):

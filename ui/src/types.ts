@@ -312,6 +312,9 @@ export type SidebarProjectEntry = Pick<Project, "id" | "name"> & { folder: strin
 export interface Approval {
   followup_run_id?: string;
   applying?: boolean;
+  base_sha256?: string | null;
+  result_sha256?: string | null;
+  permission_changed?: boolean;
   executable?: boolean;
   delete?: boolean;
   feedback_target?: Record<string, unknown> | null;

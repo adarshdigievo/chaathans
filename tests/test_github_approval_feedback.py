@@ -41,7 +41,7 @@ def test_windows_draft_keeps_crlf_and_records_actual_digest(tmp_path, monkeypatc
                         github_work={"local": None, "github": "issue", "feedback": "feedback_fix"}[source])
         base = original if source == "local" else original.replace(b"\r\n", b"\n")
         if source == "feedback":
-            monkeypatch.setattr(drafts.github_drafts, "original", lambda *args: (base, {"ref": "test"}))
+            monkeypatch.setattr(drafts.github_drafts, "original", lambda *args: (base, {"ref": "test"}, False))
             monkeypatch.setattr(drafts.github_drafts, "checkout_hint", lambda _: "Ready")
             monkeypatch.setattr(drafts.github_drafts, "require_checkout", lambda *args: root)
         proposal = drafts.create_draft(store, run, {"path": "run.cmd", "base_sha256": digest(base),

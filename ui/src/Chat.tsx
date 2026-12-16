@@ -20,7 +20,7 @@ import { ExperimentChecks, ExperimentResult } from "./ExperimentResult";
 import { appearancePreview } from "./AppearanceProposal";
 import { sidebarProjectPreview } from "./SidebarProjects";
 import { actionableApproval, issueFileGroups, issueFilesTitle } from "./attention";
-import { DiffCounts, exactProposal, IssueFileList, permissionLabel } from "./IssueFileList";
+import { DiffCounts, exactProposal, IssueFileList, permissionLabel, permissionOnly } from "./IssueFileList";
 import { approvalStatus, proposalStatusLabel } from "./types";
 import { findDecision, focusDecision, questionKey } from "./decisionFocus";
 import { focusTranscriptTarget, holdingTranscriptPosition } from "./transcriptFocus";
@@ -459,7 +459,8 @@ function RecordedInspector({ approval, run: summary, log, footer, close, issueCh
       </dl>
       {push.commits && <><strong>Commits</strong><pre>{push.commits}</pre></>}
       </div>}
-      {githubReply ? <GitHubCommentPreview value={approval.value} content={approval.content}/> : patch ? <PatchFiles text={patch} path={approval.path} /> : preview ?? <>
+      {permissionOnly(approval) ? <p className="meta">Permission change only</p>
+        : githubReply ? <GitHubCommentPreview value={approval.value} content={approval.content}/> : patch ? <PatchFiles text={patch} path={approval.path} /> : preview ?? <>
         {approval.path && <p className="inspector-filename">{approval.path}</p>}
         <pre>{approval.content || approval.path || approval.description}</pre>
       </>}

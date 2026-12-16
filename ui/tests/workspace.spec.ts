@@ -4007,6 +4007,7 @@ test.describe("automated issue file review", () => {
     const panel = page.getByRole("complementary", {name:"Inspector"});
     const diffs = panel.getByLabel("Unified diff");
     await expect(diffs).toHaveCount(3);
+    await expect(panel.getByText(/Executable permission/)).toHaveCount(0);
     await expect(diffs.nth(0)).toContainText("+fixed");
     await expect(diffs.nth(1)).toContainText("+test");
     await expect(diffs.nth(2)).toContainText("-obsolete");
@@ -4062,7 +4063,8 @@ test.describe("automated issue file review", () => {
       const panel = page.getByRole("complementary", {name:"Inspector"});
       const edit = panel.getByRole("region", {name:"Edit widget.py"});
       await expect(edit.getByText("Executable permission enabled")).toBeVisible();
-      await expect(panel.getByText("Executable permission disabled")).toBeVisible();
+      await expect(panel.getByText("Executable permission disabled")).toHaveCount(0);
+      await expect(edit.getByText("Permission change only")).toBeVisible();
       await edit.getByText("Exact proposal").click();
       await expect(edit.locator("details pre")).toContainText('"executable": true');
       await expect(edit.locator("details pre")).toContainText("original");

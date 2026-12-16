@@ -6,7 +6,12 @@ import type { Approval } from "./types";
 
 export function permissionLabel(file: Approval) {
   if (file.kind !== "file_edit" || file.delete || typeof file.executable !== "boolean") return null;
+  if (file.permission_changed === false) return null;
   return file.executable ? "Executable permission enabled" : "Executable permission disabled";
+}
+
+export function permissionOnly(file: Approval) {
+  return !!permissionLabel(file) && !!file.base_sha256 && file.base_sha256 === file.result_sha256;
 }
 
 export function exactProposal(file: Approval) {
@@ -75,7 +80,8 @@ export function IssueFileList({files, selected, select, busy}: {
           </button>
         </div>
         {open && <>
-          <FileDiff patch={file.diff} content={file.content}/>
+          {permissionOnly(file) ? <p className="meta">Permission change only</p>
+            : <FileDiff patch={file.diff} content={file.content}/>}
           {(file.diff || permission) && <details className="issue-exact"><DisclosureSummary>Exact proposal</DisclosureSummary>
             <pre>{exactProposal(file)}</pre>
           </details>}

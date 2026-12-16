@@ -10,7 +10,7 @@ from test_core_api import client, post, project
 from test_git_actions import run as git
 
 
-def issue_files(http, tmp_path):
+def issue_files(http, tmp_path, *, permissions=False):
     p = project(http, tmp_path, name="Widget SDK")
     http.patch("/api/projects/" + p["id"], json={"github_role_watch": False}).raise_for_status()
     root = Path(p["path"])
@@ -38,8 +38,9 @@ def issue_files(http, tmp_path):
             "hashes": {path: file["sha256"] for path, file in baseline.items()},
         })
         files = [drafts.create_draft(store, run, event)["id"] for event in (
-            {"path": "widget.py", "base_sha256": digest(b"original\n"), "content": "fixed\n"},
-            {"path": "tests/test_widget.py", "base_sha256": None, "content": "test\n"},
+            {"path": "widget.py", "base_sha256": digest(b"original\n"),
+             "content": "original\n" if permissions else "fixed\n", "executable": permissions},
+            {"path": "tests/test_widget.py", "base_sha256": None, "content": "test\n", "executable": False},
             {"path": "old.py", "base_sha256": digest(b"obsolete\n"), "content": "", "delete": True},
         )]
         reply = native_extensions.record_proposal(store, run, {
@@ -137,6 +138,74 @@ def test_issue_review_accepts_a_sibling_that_removed_execute_permission(tmp_path
         assert (root / "tests/test_widget.py").exists()
         assert not (root / "old.py").exists()
         assert (root / "widget.py").read_bytes() == content.encode()
+
+
+@pytest.mark.parametrize("bits,requested,changed", [
+    (0, False, False), (0o100, True, False), (0, True, True),
+    (0o100, False, True), (0o010, False, True), (0o001, False, True),
+])
+def test_permission_review_compares_checkout_mode(tmp_path, monkeypatch, bits, requested, changed):
+    with client(tmp_path / "data") as http:
+        run, _, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        monkeypatch.setattr(drafts, "execute_bits", lambda path: bits, raising=False)
+        proposal = drafts.create_draft(store, run, {
+            "path": "widget.py", "base_sha256": digest(b"original\n"), "content": "fixed\n",
+            "executable": requested,
+        })
+        assert proposal["permission_changed"] is changed
+
+
+def test_changed_permissions_stop_a_pending_issue_review(tmp_path, monkeypatch):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        monkeypatch.setattr(drafts, "execute_bits", lambda path: 0o010)
+        response = http.post(f"/api/runs/{run['id']}/issue-files",
+                             json={"decision": "approve", "approval_ids": files})
+        assert response.status_code == 409
+        assert store.get("approval", files[0])["status"] == "stale"
+        assert (root / "widget.py").read_bytes() == b"original\n"
+        assert not (root / "tests/test_widget.py").exists()
+
+
+@pytest.mark.parametrize("bits", [0o100, 0o010, 0o001])
+@pytest.mark.parametrize("batch", [False, True])
+def test_decline_before_permission_replacement(tmp_path, monkeypatch, bits, batch):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.update("approval", files[0], applying=True, executable=False, base_execute_bits=bits,
+                     content="original\n", result_sha256=digest(b"original\n"))
+        monkeypatch.setattr(drafts, "execute_bits", lambda path: bits, raising=False)
+        if batch:
+            response = http.post(f"/api/runs/{run['id']}/issue-files",
+                                 json={"decision": "reject", "approval_ids": files[:1]})
+        else:
+            response = http.post(f"/api/approvals/{files[0]}/reject")
+        assert response.is_success, response.text
+        assert store.get("approval", files[0])["status"] == "rejected"
+        assert store.get("approval", files[1])["status"] == "pending"
+
+
+@pytest.mark.skipif(drafts.os.name == "nt", reason="requires POSIX execute bits")
+@pytest.mark.parametrize("mode", [0o650, 0o641])
+def test_permission_retry_clears_non_owner_execute_bits(tmp_path, mode):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        target = root / "widget.py"
+        target.chmod(mode)
+        store.update("approval", files[0], applying=True, executable=False, base_execute_bits=mode & 0o111,
+                     content="original\n", result_sha256=digest(b"original\n"))
+        response = http.post(f"/api/runs/{run['id']}/issue-files",
+                             json={"decision": "approve", "approval_ids": files[:1]})
+        assert response.is_success, response.text
+        assert target.stat().st_mode & 0o777 == 0o640
+        assert store.get("approval", files[0])["status"] == "approved"
 
 
 @pytest.mark.parametrize("batch", [False, True])
