@@ -1,7 +1,7 @@
 import { DiffBlock } from "./controls";
 import { suggestedPrompt } from "./suggestedPrompt";
 import { draftStorage } from "./draftStorage";
-import { AttachMenu, ComposerAgentMenu } from "./ComposerMenus";
+import { AttachMenu, ComposerAgentMenu, type ModelDefaults } from "./ComposerMenus";
 import { ChatPermissions, RegistryPermissions } from "./ChatPermissions";
 import { CommandList, composerCommands, useCommandCatalog, type ComposerCommand, type HostCommand } from "./ComposerCommands";
 import { AttachmentPreview, DraftImagePreview } from "./AttachmentPreview";
@@ -753,7 +753,8 @@ export function RunDetails({
         {},
       );
       await changed?.();
-      if (verb !== "cancel") setFeedback(
+      if (verb === "cancel") setFeedback("");
+      else setFeedback(
         verb === "replay"
           ? "Replay: " + (answer.outcome || "complete")
           : "Queued for retry.",
@@ -1562,8 +1563,7 @@ export function Composer({
   openAgentSetup,
   goToQuestion,
   startsImportedSession,
-  configuredModel,
-  configuredEffort,
+  defaults,
   savedPermission,
   savedRegistryMode,
   permissionProvider,
@@ -1599,8 +1599,7 @@ export function Composer({
   openAgentSetup?: () => void;
   goToQuestion?: () => void;
   startsImportedSession?: boolean;
-  configuredModel?: string;
-  configuredEffort?: string;
+  defaults?: ModelDefaults;
   savedPermission?: PermissionMode;
   savedRegistryMode?: RegistryMode | null;
   permissionProvider?: string | null;
@@ -1794,6 +1793,8 @@ export function Composer({
   const commandMatch = /^([/$][\w.:-]*)(?:\s+([\s\S]*))?$/.exec(prose);
   const invocation = commandMatch?.[1];
   const explicitNative = selectedNative?.invocation === invocation ? selectedNative : null;
+  const configuredModel = defaults?.provider === provider ? defaults.model : undefined;
+  const configuredEffort = defaults?.provider === provider ? defaults.effort : undefined;
   const commandEffort = selection.effort || ((!selection.model || selection.model === configuredModel) ? configuredEffort : undefined);
   const catalog = useCommandCatalog(selectedAgent,scope,projectId,permission,selection.model || configuredModel,commandEffort,!!invocation);
   const commands = composerCommands(catalog.native,providerName(providers,provider),reviewable,mainChat);
@@ -1921,8 +1922,8 @@ export function Composer({
       setPosting(false);
     }
   }
-  const agentProps={providers,provider,selection,openAgentSetup,configuredEffort,savedSelections:agentChoices,fullAccess:requested === "full",
-    configuredModel,steeringModel,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
+  const agentProps={providers,provider,selection,openAgentSetup,defaults,savedSelections:agentChoices,fullAccess:requested === "full",
+    steeringModel,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
   const attachment=<AttachMenu busy={busy || posting || !draft.ready} chooseFiles={()=>fileInput.current?.click()}
     chooseChat={()=>setPicking(true)} hasChats={related.length>0}/>;
   const sendLabel=running ? queueSelected ? "Queue follow-up" : "Steer run" : "Send message";

@@ -1,4 +1,4 @@
-import { hasUpdateFeed, SettingsSearch } from "./SettingsSearch";
+import { hasUpdateFeed, revealSetting, SettingsSearch, type SettingHit } from "./SettingsSearch";
 import { BackgroundRunLimits } from "./BackgroundRunLimits";
 import { ReportedAllowance } from "./UsageIndicator";
 import { DestinationField, projectChoices } from "./DestinationField";
@@ -49,7 +49,7 @@ Settings2,
 Undo2,
 X
 } from "lucide-react";
-import { useEffect,useId,useRef,useState } from "react";
+import { useEffect,useId,useLayoutEffect,useRef,useState } from "react";
 import { ChoiceField,Prose } from "./Chat";
 import { DisclosureSummary, Dialog,Field } from "./controls";
 import {
@@ -546,6 +546,7 @@ export function Settings({
   actions: a,
   initial = "Appearance",
   openAgentUpdates = false,
+  initialHit,
   onLeaveLinkedTab,
   onThemeChat,
   onSourceChat,
@@ -560,7 +561,8 @@ export function Settings({
   actions: Actions;
   initial?: string;
   openAgentUpdates?: boolean;
-  onLeaveLinkedTab?: (tab:string)=>void;
+  initialHit?: SettingHit;
+  onLeaveLinkedTab?: (tab:string,hit?:SettingHit)=>void;
   onThemeChat: () => void;
   onSourceChat: () => void;
   onExtensionDraft?: (text:string, project?:string) => void;
@@ -641,16 +643,18 @@ export function Settings({
     ["Updates", Download],
     ["About", Info],
   ] as const;
-  // A search hit already has a verified feed. Render its switch in time for keyboard focus.
-  const [updateSnapshot,setUpdateSnapshot] = useState<UpdateState>();
-  function switchTab(t: string, snapshot?:UpdateState) {
+  const [hit,setHit] = useState(initialHit);
+  useLayoutEffect(() => {
+    if (hit) revealSetting(tab,hit.title);
+  }, [tab,hit]);
+  function switchTab(t: string, selection?:SettingHit) {
     if (onLeaveLinkedTab && ((openAgentUpdates && t !== "Agents") || (initial === "Updates" && t !== "Updates"))) {
-      onLeaveLinkedTab(t);
+      onLeaveLinkedTab(t,selection);
       return;
     }
     setToolPreset(null);
     nav.current?.closest(".page-scroll")?.scrollTo({top:0, behavior:"instant"});
-    setUpdateSnapshot(snapshot);
+    setHit(selection);
     setTab(t);
     setError("");
     setAdding(false);
@@ -999,7 +1003,7 @@ export function Settings({
             </Row>
           )}
           {tab === "Updates" && (window.chaathansDesktop
-            ? <Updates data={data} snapshot={updateSnapshot} />
+            ? <Updates data={data} snapshot={hit?.snapshot} />
             : <HostUpdates data={data} busy={busy} act={act} />)}
           {tab === "About" && <About/>}
           {error && (

@@ -77,6 +77,7 @@ import { canRequestReview,Composer,RunDetails,Transcript } from "./Chat";
 import { ChatCommandDialog, type CommandDraft } from "./ChatCommandDialog";
 import { BrandMark,Dialog,Empty,Field,IconButton } from "./controls";
 import { Settings } from "./Settings";
+import type { SettingHit } from "./SettingsSearch";
 import { NativeChatImport } from "./NativeChatImport";
 import { Import as ImportIcon } from "lucide-react";
 import { Onboarding } from "./Onboarding";
@@ -407,7 +408,14 @@ export function App() {
     setDialogError("");
     setDialog(name);
   }
-  function settings(tab = "Appearance") {
+  // Leaving an update shortcut replaces the keyed Settings tree. Carry the
+  // search hit across that mount only, including a resolved desktop feed.
+  const [settingsHit,setSettingsHit] = useState<SettingHit>();
+  useEffect(() => {
+    if (settingsHit) setSettingsHit(undefined);
+  }, [settingsHit]);
+  function settings(tab = "Appearance", hit?:SettingHit) {
+    setSettingsHit(hit);
     setSettingsTab(tab);
     go({ view: "settings" });
   }
@@ -539,23 +547,18 @@ export function App() {
     "";
   // A provider change resets inherited model choices on the host.
   const firstSignedIn=data?.providers.find(p=>!p.custom && (p.subscription_available ?? p.available))?.id;
-  let modelProvider=prefs?.provider || firstSignedIn;
-  let configuredModel=modelProvider ? prefs?.model || undefined : undefined;
-  let configuredEffort=modelProvider ? prefs?.effort || undefined : undefined;
-  // The chat's provider can reset inherited defaults. Its model and effort are
-  // explicit selections below, cleared by "Use configured model" and "Default".
-  for(const scope of [project,{provider:selectedProvider}]) {
-    if(scope?.provider && scope.provider!==modelProvider) {
-      modelProvider=scope.provider;
-      configuredModel=undefined;
-      configuredEffort=undefined;
-    }
-    if(scope && "model" in scope && scope.model && scope.model!==configuredModel) {
-      configuredModel=scope.model;
-      configuredEffort=undefined;
-    }
-    if(scope && "effort" in scope && scope.effort) configuredEffort=scope.effort;
-  }
+  const workspaceProvider = prefs?.provider || firstSignedIn;
+  const defaultProvider = project?.provider || workspaceProvider;
+  const inheritsWorkspace = workspaceProvider && defaultProvider === workspaceProvider;
+  const defaultModel = project?.model || (inheritsWorkspace ? prefs?.model : undefined) || undefined;
+  // Keep the defaults tied to their provider, even while the chat uses a different one.
+  const defaults = {
+    provider: defaultProvider, model: defaultModel,
+    effort: project?.effort || (inheritsWorkspace && (!project?.model || project.model === prefs?.model)
+      ? prefs?.effort : undefined) || undefined,
+  };
+  const configuredModel = selectedProvider === defaults.provider ? defaults.model : undefined;
+  const configuredEffort = selectedProvider === defaults.provider ? defaults.effort : undefined;
   const composerSelection = chat
     ? {model: chat.model ?? undefined, effort: chat.effort ?? undefined, native_options: chat.native_options}
     : (provider || !configuredModel) ? writerDraft.choices[selectedProvider] : undefined;
@@ -1227,8 +1230,7 @@ export function App() {
               scope={composerScope}
               providers={data.providers.filter(p=>!p.custom || !p.project_id || p.project_id===activeProjectId)}
               provider={selectedProvider}
-              configuredModel={configuredModel}
-              configuredEffort={configuredEffort}
+              defaults={defaults}
               selection={composerSelection}
               agentChoices={writerDraft.choices}
               savedPermission={chat?.permission_mode}
@@ -1331,6 +1333,7 @@ export function App() {
                 actions={actions}
                 initial={route.id==="agents" || route.id==="agent-updates" ? "Agents" : settingsTab}
                 openAgentUpdates={route.id==="agent-updates"}
+                initialHit={settingsHit}
                 onLeaveLinkedTab={settings}
                 onThemeChat={themeChat}
                 onSourceChat={()=>openDialog("source-chat")}

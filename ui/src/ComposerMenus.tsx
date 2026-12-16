@@ -25,17 +25,19 @@ export function AttachMenu({busy, chooseFiles, chooseChat, hasChats}:{busy:boole
   </details>;
 }
 
+export interface ModelDefaults { provider?:string; model?:string; effort?:string }
+
 interface AgentControlProps {
   providers:Provider[]; provider:string; selection:AgentSelection;
-  fullAccess?: boolean; openAgentSetup?: () => void; configuredEffort?: string;
-  onSelection:(id:string,value:AgentSelection,names:AgentSelection)=>Promise<void>; configuredModel?:string; displayEffort?:string | null; savedSelections?:Record<string,AgentSelection>;
+  fullAccess?: boolean; openAgentSetup?: () => void; defaults?: ModelDefaults;
+  onSelection:(id:string,value:AgentSelection,names:AgentSelection)=>Promise<void>; displayEffort?:string | null; savedSelections?:Record<string,AgentSelection>;
 }
 
-export function ComposerAgentMenu({providers,provider,selection,onSelection,configuredModel,displayEffort,savedSelections,fullAccess,steering,steeringModel,openAgentSetup,configuredEffort}:AgentControlProps & {steering?:boolean;steeringModel?:string}) {
+export function ComposerAgentMenu({providers,provider,selection,onSelection,defaults,displayEffort,savedSelections,fullAccess,steering,steeringModel,openAgentSetup}:AgentControlProps & {steering?:boolean;steeringModel?:string}) {
   const [open,setOpen]=useState(false);
   const trigger=useRef<HTMLButtonElement>(null);
   const activeProvider=providers.find(p=>p.id===provider && p.available && !p.custom);
-  const model=selection.model || steeringModel || configuredModel;
+  const model=selection.model || steeringModel || (defaults?.provider === provider ? defaults.model : undefined);
   const {displayModel,efforts,defaultEffort,effortsKnown}=useProviderOptions(activeProvider,model || "");
   const name=provider ? providerName(providers,provider) : "Choose agent";
   const offeredEffort=efforts.find(choice=>choice.value===displayEffort || choice.name===displayEffort);
@@ -47,8 +49,8 @@ export function ComposerAgentMenu({providers,provider,selection,onSelection,conf
     <AgentMark id={provider}/><span className="compose-model-name">{displayModel || model || (provider ? "Default model" : name)}</span>
     {effort && <span className="compose-effort" title="Reasoning effort">{effort}</span>}
     <ChevronDown size={13} aria-hidden="true"/></button>
-    {open && <AgentDialog anchor={trigger.current} openAgentSetup={openAgentSetup} configuredEffort={configuredEffort} providers={providers} provider={provider}
-      selection={selection} configuredModel={configuredModel} savedSelections={savedSelections} fullAccess={fullAccess} onSelection={onSelection} close={()=>setOpen(false)}/>}
+    {open && <AgentDialog anchor={trigger.current} openAgentSetup={openAgentSetup} defaults={defaults} providers={providers} provider={provider}
+      selection={selection} savedSelections={savedSelections} fullAccess={fullAccess} onSelection={onSelection} close={()=>setOpen(false)}/>}
   </>;
 }
 
@@ -56,7 +58,7 @@ function matchesModel(model: OptionChoice, provider: string, query: string) {
   return [provider, model.group, model.name, model.value, model.description].join(" ").toLowerCase().includes(query);
 }
 
-function AgentDialog({providers,provider,selection,onSelection,configuredModel,savedSelections,fullAccess,close,anchor,openAgentSetup,configuredEffort}:AgentControlProps & {close:()=>void;anchor:HTMLElement|null}) {
+function AgentDialog({providers,provider,selection,onSelection,defaults,savedSelections,fullAccess,close,anchor,openAgentSetup}:AgentControlProps & {close:()=>void;anchor:HTMLElement|null}) {
   const [id,setId]=useState(provider),[model,setModel]=useState(selection.model||""),[effort,setEffort]=useState(selection.effort||""),[query,setQuery]=useState("");
   const [saving, setSaving] = useState(false), [error, setError] = useState("");
   const [modelHelp, setModelHelp] = useState(false);
@@ -75,7 +77,8 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
     }
     previousAccount.current={id,account};
   },[id,account]);
-  const effectiveModel=model || (id===provider ? configuredModel : "") || "";
+  const inheritedModel = defaults?.provider === id ? defaults.model : undefined;
+  const effectiveModel=model || inheritedModel || "";
   const catalog=useProviderOptions(chosen,effectiveModel);
   const [nativeByAgent,setNativeByAgent]=useState<Record<string,Record<string,string>>>({[provider]:selection.native_options ?? {}});
   const nativeOptions=nativeByAgent[id] ?? savedSelections?.[id]?.native_options ?? {};
@@ -90,9 +93,8 @@ function AgentDialog({providers,provider,selection,onSelection,configuredModel,s
   const missingModel=!!model && catalog.reportedModels && !catalog.models.some(m=>m.value===model);
   const selectedEffort=catalog.effortsKnown && !efforts.some(e=>e.value===effort) ? "" : effort;
   const needsSetup = chosen?.available === false && chosen.status !== "unknown" && !!openAgentSetup;
-  const inheritedModel = id === provider ? configuredModel : undefined;
   const modelName = knownModels.find(m => m.value === inheritedModel)?.name || inheritedModel || catalog.configuredName || (!model && catalog.displayModel);
-  const defaultLevel = id === provider && (!model || model === inheritedModel) ? configuredEffort : undefined;
+  const defaultLevel = defaults?.provider === id && (!model || model === inheritedModel) ? defaults.effort : undefined;
   const defaultName = efforts.find(e=>e.value === defaultLevel)?.name || defaultLevel || catalog.defaultEffort;
   usePickerPosition(container,anchor);
   useLayoutEffect(()=>{

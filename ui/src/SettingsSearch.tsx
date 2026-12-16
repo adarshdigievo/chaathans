@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { appshotControls } from "./ComputerBrowserSettings";
 import type { UpdateState } from "./types";
 
@@ -33,7 +33,9 @@ const topics: Record<string, [string,string?][]> = {
   Updates: [["Check automatically","download version upgrade installer"]],
 };
 
-function revealSetting(section: string, title: string) {
+export type SettingHit = {title:string; snapshot?:UpdateState};
+
+export function revealSetting(section: string, title: string) {
   const pane = document.querySelector<HTMLElement>(".settings-main");
   const heading = pane?.querySelector("h2");
   if (!pane || !heading || heading.textContent !== section) return;
@@ -48,7 +50,7 @@ function revealSetting(section: string, title: string) {
   row.scrollIntoView({block:"center"});
 }
 
-export function SettingsSearch({select, hostUpdates}: {select:(section:string,snapshot?:UpdateState)=>void; hostUpdates:boolean}) {
+export function SettingsSearch({select, hostUpdates}: {select:(section:string,hit:SettingHit)=>void; hostUpdates:boolean}) {
   const [query,setQuery] = useState("");
   const [index,setIndex] = useState(0);
   const [open,setOpen] = useState(false);
@@ -58,14 +60,6 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string,sn
   const controls = appshotControls();
   const [desktopUpdates,setDesktopUpdates] = useState<UpdateState | null>();
   const chooseWhenReady = useRef(false);
-  const pendingFocus = useRef<{section:string; title:string} | null>(null);
-  useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (!open && target) {
-      pendingFocus.current = null;
-      revealSetting(target.section,target.title);
-    }
-  }, [open]);
   const visible = open && !!query.trim();
   function matchesQuery(section:string, title:string, aliases?:string) {
     const text = [section,title,aliases].join(" ").toLowerCase();
@@ -101,8 +95,7 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string,sn
     setOpen(false);
     setQuery("");
     setIndex(0);
-    pendingFocus.current = {section,title};
-    select(section,snapshot);
+    select(section,{title,snapshot});
   }
   function choose(i:number) {
     const result = matches[i];

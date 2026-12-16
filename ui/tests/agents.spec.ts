@@ -1968,6 +1968,15 @@ test("About shows and copies the running Python host version", async ({page, wor
   await expect(page.locator("body")).toHaveAttribute("data-copied-version", version);
 });
 
+test("Settings search keeps focus when leaving the agent update shortcut", async ({page,workspace}) => {
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("daily cap");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
+});
+
 test("Settings search waits for desktop update availability before opening the switch", async ({page,workspace}) => {
   await page.addInitScript(() => {
     Object.assign(window, {chaathansDesktop:{
@@ -2204,6 +2213,10 @@ test("GitHub updates save an installer or open the release page when no installe
   await page.getByRole("button", { name: "View release on GitHub" }).click();
   await expect(page.locator(".settings-main").getByRole("status")).toHaveText("Opened release on GitHub.");
   await expect(installer).toHaveCount(0);
+  const search = page.getByRole("combobox",{name:"Find a setting"});
+  await search.fill("daily cap");
+  await search.press("Enter");
+  await expect(page.getByRole("combobox",{name:"At once"})).toBeFocused();
 });
 
 test("a watch can target the correct same-named project by folder using the keyboard", async ({page,workspace}) => {
@@ -4843,6 +4856,26 @@ test("the picker describes the defaults that remain after clearing chat override
   await trigger.click();
   await expect(picker.getByRole("radio",{name:"High"})).toBeChecked();
   await expect(effort).toHaveAccessibleDescription("Medium");
+});
+
+test("switching back to the workspace provider shows its inherited chat defaults", async ({page,workspace})=>{
+  await overlay(page,state=>Object.assign(state.preferences,{provider:"claude",model:"fixture-opus",effort:"medium"}));
+  await page.goto(workspace.url);
+  const chat=await post(page,"/api/chats",{title:"Changed agent",provider:"codex",model:"fixture-gpt"});
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const trigger=page.getByRole("button",{name:/^Coding agent:/});
+  await expect(trigger).toContainText("Fixture GPT");
+  await trigger.click();
+  const picker=page.getByRole("dialog",{name:"Choose agent and model"});
+  await picker.getByRole("button",{name:"Claude",exact:true}).click();
+  const configured=picker.getByRole("button",{name:"Use configured model"});
+  await expect(configured).toHaveAccessibleDescription("Fixture Opus");
+  await configured.click();
+  const effort=picker.getByRole("radio",{name:"Default"});
+  await expect(effort).toHaveAccessibleDescription("Medium");
+  await effort.check();
+  await picker.getByRole("button",{name:"Use selection"}).click();
+  await expect(trigger).toHaveAccessibleDescription("Fixture Opus · Medium");
 });
 
 test("a project draft shows its inherited model and project reasoning effort", async ({page,workspace})=>{
