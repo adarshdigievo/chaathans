@@ -45,6 +45,7 @@ function projectShells(executable, prefix, env) {
   const args = prefix[0] === '-m' ? ['-I', ...prefix] : prefix;
   const sessions = new Map();
   const closing = new Map();
+  let paused = false;
   let generation = 0;
   function findSession(id) {
     return [...sessions.values()].find(session => session.id === id);
@@ -103,6 +104,7 @@ function projectShells(executable, prefix, env) {
       await closing.get(kind);
       if (generation !== started) throw new Error('The workspace window has closed.');
     }
+    if (paused) throw new Error('Chaathans is preparing to restart for an update.');
     const previous = sessions.get(kind);
     if (previous && !previous.ended)
       throw new Error(kind === 'action' ? 'Another command terminal is already open.' : 'A project shell is already open.');
@@ -229,7 +231,9 @@ function projectShells(executable, prefix, env) {
     return new Promise((resolve, reject) => stream.write(JSON.stringify(frame) + '\n', error =>
       error ? reject(new Error('The project shell has closed.')) : resolve()));
   }
-  return { open, openAction, openAgent, read, write, close, detach, stopAgent };
+  const busy = () => closing.size > 0 || [...sessions.values()].some(session => !session.ended);
+  function pauseStarts(value) { paused = value; }
+  return { open, openAction, openAgent, read, write, close, detach, stopAgent, busy, pauseStarts };
 }
 
 module.exports = { projectShells, openSystemTerminal };

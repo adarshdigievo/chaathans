@@ -186,6 +186,7 @@ test('a pending patch survives restart and rechecks the installer before it can 
   await reopened.tick({});
   assert.equal(reopened.state().availableVersion, version);
   assert.equal(reopened.state().status, 'available');
+  assert.equal(reopened.state().notes, 'Faster startup.');
   assert.equal(requests.length, 1);
   assert.deepEqual(files, []);
   release.assets[0].digest = 'sha256:' + 'a'.repeat(64);
@@ -230,4 +231,253 @@ test('a restored offer never opens a browser instead of saving the requested ins
   assert.deepEqual(opened, []);
   await up.download();
   assert.deepEqual(opened, [release.html_url]);
+});
+
+async function upgradeFixture(t, target, name, bytes = Buffer.from('test update package')) {
+  const { deps, release, files, requests } = await fixture(t);
+  const { createHash } = require('node:crypto');
+  const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  const asset = { name, state:'uploaded', size:bytes.length, digest, browser_download_url:url + '/download/v' + version + '/' + name };
+  release.assets = [asset, ...release.assets.filter(a => a.name !== name)];
+  const calls = [];
+  const check = deps.fetcher;
+  let busy = false;
+  Object.assign(deps, target, {
+    fetcher: async (address, options) => {
+      if (address === asset.browser_download_url) {
+        assert.equal(options.redirect, 'manual');
+        calls.push('download');
+        return new Response(bytes);
+      }
+      return check(address, options);
+    },
+    drain: async enabled => { calls.push('drain:' + enabled); return {active_tasks:busy ? 1 : 0, active_titles:['Running job']}; },
+    backup: async () => { calls.push('backup'); return {path:'backup.db'}; },
+    restart: async image => calls.push(image || 'restart'),
+  });
+  return { deps, release, calls, files, asset, requests, busy: value => { busy = value; } };
+}
+
+test('Sparkle requires a matching signature and pins both digests to the user decision', async t => {
+  const f = await upgradeFixture(t, { sparkle:'test-helper', openDiskImage:async () => {} }, 'Chaathans-darwin-arm64-1.10.0.zip');
+  const name = f.asset.name + '.sig';
+  const sig = { name, state:'uploaded', size:88, digest:'sha256:' + sha256,
+    browser_download_url:url + '/download/v' + version + '/' + name };
+  const up = updates(f.deps);
+  const manual = await up.check();
+  assert.equal(manual.githubUpdateId, null);
+  assert.ok(manual.githubDmgId);
+  f.release.assets.push(sig);
+  const offer = await up.check();
+  assert.equal(offer.githubDmgId, null);
+  assert.equal(offer.githubUpdateId, [version, f.asset.digest.slice(7), sha256].join(':'));
+  sig.digest = 'sha256:' + 'a'.repeat(64);
+  const changed = await up.updateAndRestart(offer.githubUpdateId);
+  assert.notEqual(changed.githubUpdateId, offer.githubUpdateId);
+  assert.deepEqual(f.calls, []);
+  sig.size = 87;
+  assert.ok((await up.check()).githubDmgId);
+  sig.size = 88;
+  sig.browser_download_url = 'https://example.com/' + name;
+  assert.equal((await up.check()).status, 'error');
+  assert.deepEqual(f.calls, []);
+});
+
+test('bad signature downloads never reach the Mac ZIP, workspace drain or native helper', async t => {
+  const f = await upgradeFixture(t, { sparkle:'test-helper' }, 'Chaathans-darwin-arm64-1.10.0.zip');
+  const name = f.asset.name + '.sig';
+  const address = url + '/download/v' + version + '/' + name;
+  f.release.assets.push({ name, state:'uploaded', size:88, digest:'sha256:' + sha256, browser_download_url:address });
+  for (const response of [new Response('x'.repeat(89)), new Response(Buffer.alloc(64).toString('base64')),
+    Response.redirect('https://example.com/file'), new Response(null, {status:404})]) {
+    const up = updates({ ...f.deps, fetcher:(u, opts) => u === address ? response : f.deps.fetcher(u, opts) });
+    const offer = await up.check();
+    assert.ok(offer.githubUpdateId);
+    const failed = await up.updateAndRestart(offer.githubUpdateId);
+    assert.equal(failed.status, 'error');
+    assert.equal(failed.progress, null);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('a Mac disk image opens only on explicit request after a fresh check and a verified download', async t => {
+  const f = await upgradeFixture(t, { platform: 'darwin' }, filenames[0]);
+  const opened = [];
+  f.deps.openDiskImage = async file => {
+    assert.equal(path.extname(file), '.dmg');
+    assert.equal(await fs.readFile(file, 'utf8'), 'test update package');
+    opened.push(file);
+  };
+  const first = updates(f.deps);
+  await first.tick({});
+  assert.deepEqual(f.calls, []);
+  const id = first.state().githubDmgId;
+  assert.ok(id);
+  const up = updates(f.deps);
+  await up.download('stale');
+  assert.deepEqual(f.calls, []);
+  assert.match((await up.download(id)).message, /Disk image opened/);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(f.calls, ['download']);
+  assert.deepEqual(f.files, []);
+  f.asset.digest = 'sha256:' + 'c'.repeat(64);
+  const changed = await up.download(id);
+  assert.notEqual(changed.githubDmgId, id);
+  assert.deepEqual(f.calls, ['download']);
+  assert.equal((await up.download(changed.githubDmgId)).status, 'error');
+  assert.equal(opened.length, 1);
+  assert.match((await up.download()).message, /saved and verified/);
+  assert.equal(f.files.length, 1);
+});
+
+for (const [platform, options, name] of [
+  ['win32', { arch:'x64', squirrel:true }, 'Chaathans-1.10.0-full.nupkg'],
+  ['darwin', { arch:'arm64', macSigned:true }, 'Chaathans-darwin-arm64-1.10.0.zip'],
+]) {
+  test(platform + ' waits for work, backs up, then serves the selected GitHub update to the native updater', async t => {
+    const { EventEmitter } = require('node:events');
+    const f = await upgradeFixture(t, {platform, ...options}, name);
+    const native = new EventEmitter();
+    let feed;
+    native.setFeedURL = input => { feed = input.url; };
+    native.checkForUpdates = async () => {
+      try {
+        let source;
+        if (platform === 'win32') {
+          const index = await (await fetch(feed + 'RELEASES')).text();
+          assert.equal(index.split(' ')[1], name);
+          source = feed + name;
+        } else {
+          const json = await (await fetch(feed)).json();
+          assert.equal(json.currentRelease, version);
+          source = json.releases[0].updateTo.url;
+        }
+        assert.equal(await (await fetch(source)).text(), 'test update package');
+        f.calls.push('verified');
+        native.emit('update-downloaded');
+      } catch (error) { native.emit('error', error); }
+    };
+    f.deps.autoUpdater = native;
+    const first = updates(f.deps);
+    await first.tick({});
+    assert.deepEqual(f.calls, []);
+    const up = updates(f.deps);
+    const id = up.state().githubUpdateId;
+    assert.ok(id);
+    await up.updateAndRestart('different-version');
+    assert.deepEqual(f.calls, []);
+    f.busy(true);
+    assert.equal((await up.updateAndRestart(id)).status, 'waiting');
+    await up.tick({draining:true, drain_tasks:1});
+    assert.deepEqual(f.calls, ['download','drain:true']);
+    f.busy(false);
+    await up.tick({draining:true, drain_tasks:0});
+    assert.deepEqual(f.calls, ['download','drain:true','drain:true','backup','verified','restart']);
+    assert.equal(f.requests.length,3);
+    assert.equal(updates({...f.deps,version}).state().status, 'current');
+    assert.deepEqual(f.files, []);
+  });
+}
+
+test('manual and managed packages cannot trigger native installation with a copied offer', async t => {
+  for (const [capable, manual, name] of [
+    [{platform:'win32', arch:'x64', squirrel:true}, {squirrel:false}, 'Chaathans-1.10.0-full.nupkg'],
+    [{platform:'darwin', macSigned:true}, {macSigned:false}, 'Chaathans-darwin-arm64-1.10.0.zip'],
+  ]) {
+    const f = await upgradeFixture(t, capable, name);
+    const id = (await updates(f.deps).check()).githubUpdateId;
+    assert.ok(id);
+    for (const target of [manual, {msix:true}, {channel:{}}, {arch:'ia32'}]) {
+      const up = updates({...f.deps, ...target});
+      assert.ok(!up.state().githubUpdateId);
+      assert.ok(!(await up.check()).githubUpdateId);
+      await up.updateAndRestart(id);
+    }
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('a new digest, a missing package or a different version needs a new decision', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const up = updates(f.deps);
+  const id = (await up.check()).githubUpdateId;
+  f.asset.digest = 'sha256:' + 'b'.repeat(64);
+  const newer = await up.updateAndRestart(id);
+  assert.ok(newer.githubUpdateId && newer.githubUpdateId !== id);
+  f.asset.state = 'deleted';
+  const fallback = await up.updateAndRestart(newer.githubUpdateId);
+  assert.equal(fallback.githubUpdateId, null);
+  assert.equal(fallback.githubReleasePageOnly, false);
+  f.asset.state = 'uploaded';
+  await up.check();
+  Object.assign(f.release, {tag_name:'v2.0.0',html_url:url+'/tag/v2.0.0',assets:[]});
+  assert.equal((await up.updateAndRestart(newer.githubUpdateId)).availableVersion, '2.0.0');
+  assert.deepEqual(f.calls, []);
+});
+
+test('cancelling a queued GitHub update or losing its release unpauses work and never restarts', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const up = updates(f.deps);
+  const id = (await up.check()).githubUpdateId;
+  f.busy(true);
+  await up.updateAndRestart(id);
+  assert.equal((await up.cancel()).status,'available');
+  await up.tick({draining:false, drain_tasks:0});
+  assert.deepEqual(f.calls, ['download','drain:true','drain:false']);
+  await up.updateAndRestart(id);
+  f.busy(false);
+  f.release.assets = [];
+  await up.tick({draining:true, drain_tasks:0});
+  assert.equal(up.state().githubReleasePageOnly,true);
+  assert.equal(up.state().githubUpdateId,null);
+  assert.deepEqual(f.calls.slice(3), ['download','drain:true','drain:true','drain:false']);
+  assert.deepEqual(await fs.readdir(path.join(f.deps.directory,'github')), []);
+});
+
+test('a corrupt download, changed cached file or failed backup leaves the workspace running', async t => {
+  for (const failure of ['download','cached','backup']) {
+    const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+    if (failure === 'download') f.asset.digest='sha256:' + 'e'.repeat(64);
+    if (failure === 'backup') f.deps.backup = async () => ({});
+    const up = updates(f.deps);
+    const id = (await up.check()).githubUpdateId;
+    f.busy(true);
+    await up.updateAndRestart(id);
+    if (failure === 'cached') await fs.writeFile(path.join(f.deps.directory,'github',f.asset.name),'changed');
+    f.busy(false);
+    await up.tick({draining:true, drain_tasks:0});
+    assert.equal(up.state().status, 'error');
+    assert.match(up.state().message,/verification|backup/);
+    assert.equal(f.calls.at(-1), failure === 'download' ? 'download' : 'drain:false');
+    assert.ok(!f.calls.includes('restart'));
+    assert.deepEqual(await fs.readdir(path.join(f.deps.directory,'github')), []);
+  }
+});
+
+test('a missing AppImage or portable Linux build offers the matching manual download', async t => {
+  const {deps, files, release} = await fixture(t);
+  const zip = 'Chaathans-linux-x64-' + version + '.zip';
+  release.assets.push({ ...release.assets[0], name:zip, browser_download_url:url + '/download/v' + version + '/' + zip });
+  for (const [appImage, name] of [[path.join(deps.directory,'missing.AppImage'), filenames[2]], [undefined,zip]]) {
+    const up = updates({...deps, platform:'linux', arch:'x64', appImage});
+    assert.equal((await up.check()).githubUpdateId, null);
+    await up.download();
+    assert.equal(files.pop().name, name);
+  }
+});
+
+test('a user-owned AppImage is replaced with verified bytes and relaunches from its original path', {skip:process.platform==='win32'}, async t => {
+  const header=Buffer.from([0x7f,69,76,70,2,1,1,0,65,73,2,0]);
+  const next=Buffer.concat([header,Buffer.from('new')]);
+  const f = await upgradeFixture(t, {platform:'linux',arch:'arm64'},filenames[3],next);
+  const image = path.join(f.deps.directory,'My Chaathans.AppImage');
+  f.deps.appImage = image;
+  await fs.writeFile(image,header);
+  const up = updates(f.deps);
+  const offer=await up.check();
+  const result=await up.updateAndRestart(offer.githubUpdateId);
+  assert.equal(result.status,'installing');
+  assert.deepEqual(await fs.readFile(image), next);
+  assert.deepEqual(await fs.readFile(image+'.previous'), header);
+  assert.deepEqual(f.calls,['download','drain:true','backup',await fs.realpath(image)]);
 });

@@ -99,7 +99,8 @@ class ArtifactsTests(unittest.TestCase):
             "chaathans-python": [self.sdist, self.wheel],
             "chaathans-native-macos-arm64": [f"{prefix}-arm64.dmg", f"Chaathans-darwin-arm64-{VERSION}.zip"],
             "chaathans-native-macos-x64": [f"{prefix}-x64.dmg", f"Chaathans-darwin-x64-{VERSION}.zip"],
-            "chaathans-native-windows-x64": [f"{prefix} Setup.exe", f"{prefix}-win-x64-local-unsigned.msix"],
+            "chaathans-native-windows-x64": [
+                f"{prefix} Setup.exe", f"{prefix}-full.nupkg", f"{prefix}-win-x64-local-unsigned.msix"],
         }
         for arch, deb_arch in (("x64", "amd64"), ("arm64", "arm64")):
             groups[f"chaathans-native-linux-{arch}"] = [
@@ -125,9 +126,10 @@ class ArtifactsTests(unittest.TestCase):
 
     def test_reject_extra_file_and_missing_platform_artifact(self):
         local = release.inventory(self.incoming, VERSION)
-        self.assertEqual(len(local), 14)
+        self.assertEqual(len(local), 15)
         self.assertIn(f"Chaathans-{VERSION}-x64.dmg", local)
         self.assertIn(f"Chaathans-{VERSION}-win-x64-Setup.exe", local)
+        self.assertIn(f"Chaathans-{VERSION}-full.nupkg", local)
         extra = self.incoming / "chaathans-python" / "unrelated.whl"
         extra.write_bytes(b"not built for this release")
         with self.assertRaisesRegex(ValueError, "Unexpected asset"):
@@ -136,6 +138,20 @@ class ArtifactsTests(unittest.TestCase):
         local[f"Chaathans-{VERSION}-arm64.dmg"].unlink()
         with self.assertRaisesRegex(ValueError, "Missing assets"):
             release.inventory(self.incoming, VERSION)
+
+    def test_signed_mac_archives_are_required_and_paired_on_retries(self):
+        with self.assertRaisesRegex(ValueError, "Missing assets"):
+            release.inventory(self.incoming, VERSION, sparkle=True)
+        for arch in ("x64", "arm64"):
+            folder = self.incoming / f"chaathans-native-macos-{arch}"
+            (folder / f"Chaathans-darwin-{arch}-{VERSION}.zip.sig").write_bytes(arch.encode())
+        local = release.inventory(self.incoming, VERSION, sparkle=True)
+        self.remote[f"Chaathans-darwin-x64-{VERSION}.zip"] = b"previous build"
+        self.remote[f"Chaathans-darwin-arm64-{VERSION}.zip.sig"] = b"stale signature"
+        with patch.object(release, "asset_records", self.records), patch.object(release, "upload", self.upload):
+            digests = release.stage_assets(self.release, local, self.root)
+        for name, file in local.items():
+            self.assertEqual(digests[name], release.file_hash(file))
 
     def test_store_identity_msix_and_stale_version(self):
         msix, = (self.incoming / "chaathans-native-windows-x64").glob("*.msix")

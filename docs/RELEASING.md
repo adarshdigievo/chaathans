@@ -52,11 +52,22 @@ After editing the native helper, run `sh src/chaathans/mac_vm/build.sh` on a Mac
 | Windows, x64 (alpha) | A Setup executable for direct installation and an unsigned MSIX. Windows may warn about the unsigned Setup executable. Direct MSIX installation normally requires a signature trusted by the machine. |
 | Linux, x64 and ARM64 (alpha) | A Debian package, AppImage and portable ZIP for each architecture. |
 
-Desktop builds from the release workflow check GitHub’s latest public release. Under **Settings → Updates**, users can download the installer for their platform. Chaathans verifies GitHub’s SHA-256 digest and shows the file in the system file manager. Users choose when to install it. When the app cannot select a compatible file, it links to that version’s release page. A Microsoft Store installation gets its updates from the Store.
+Desktop builds check GitHub’s latest stable release. **Settings → Updates** offers **Update and restart** on Macs configured below, Windows Squirrel installations and user-owned Linux AppImages. Publish the Windows `Chaathans-VERSION-full.nupkg` alongside Setup so existing Squirrel installations can update. The app verifies GitHub’s SHA-256 digest, waits for active work and backs up the workspace before restarting.
+
+Other direct installations can save a verified installer or open the release page. Microsoft Store installations update through the Store. Older versions without these controls require one manual installation of a build that includes them.
 
 Python hosts check the stable version on PyPI. After promotion, verify that `chaathans upgrade --check` and the desktop check agree on the version. See [upgrading a Python installation](FEATURES.md#upgrade-a-python-installation) for the first upgrade from 0.1.0.
 
-Publishing the GitHub Release makes its files available to these checks. The free workflow needs no separate update server or update signing key. [Desktop update channels](https://github.com/adarshdigievo/chaathans/blob/main/desktop/README.md#release-channels)
+### Enable in-place Mac updates
+
+[Sparkle](https://sparkle-project.org/) verifies Mac update ZIPs with an Ed25519 key you control. It runs inside the distributed app and uses the files on GitHub Releases. No paid Apple account or separate update server is required. This signature does not provide Apple notarization. macOS can still ask users to approve the initial install.
+
+1. Generate one key pair on a trusted machine with `node desktop/scripts/sign-mac-update.cjs generate "$HOME/chaathans-sparkle.pem"`. Keep a secure backup of the private file outside the checkout. The command prints only the public key.
+2. In **Settings → Secrets and variables → Actions**, add the private PEM file contents, including the header and footer, as the secret `CHAATHANS_SPARKLE_PRIVATE_KEY`. Set the repository variable `CHAATHANS_SPARKLE_PUBLIC_KEY` to the printed value. Protect the release refs and restrict who can change workflows.
+3. Run **Verify native packages** with GitHub updates enabled. Each Mac build embeds the public key. The update test uses a disposable pair. Only the release signing step receives the private key. A missing or mismatched secret stops a configured release.
+4. Publish the first build with the public key and have users install it once. Keep the same key for subsequent releases. Check that both Mac ZIPs and their `.zip.sig` files appear in the release and `SHA256SUMS`. Replacing a lost key requires a fresh manual install.
+
+Without the public variable, ad hoc builds retain the verified DMG option. See [desktop update channels](../desktop/README.md#release-channels) for local builds and other signing options.
 
 ### Microsoft Store identity
 

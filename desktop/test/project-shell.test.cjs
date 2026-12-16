@@ -59,7 +59,11 @@ test('interactive PTY uses the selected project, resizes, excludes host credenti
   const project = await fs.realpath(tmp);
   const shell = projectShells(python, ['-m', 'chaathans.cli'], { ...process.env, SHELL: '/bin/sh', CHAATHANS_DESKTOP_PROOF: 'private-test-cursor' });
   try {
+    shell.pauseStarts(true);
+    await assert.rejects(shell.open(project, 84, 29), /restart for an update/);
+    shell.pauseStarts(false);
     const { id } = await shell.open(project, 84, 29);
+    assert.equal(shell.busy(), true);
     assert.equal(shell.stopAgent(id), false);
     await assert.rejects(shell.open(project, 80, 24), /already open/);
     await assert.rejects(shell.read('incorrect session'), /closed/);
@@ -83,6 +87,7 @@ test('interactive PTY uses the selected project, resizes, excludes host credenti
     const pids = await Promise.all(['shell.pid', 'child.pid', 'background.pid'].map(async name => Number(await fs.readFile(path.join(project, name), 'utf8'))));
     assert.ok(pids.every(pid => pid > 1 && alive(pid)));
     await shell.close(id);
+    assert.equal(shell.busy(), false);
     for (let i = 0; i < 80 && pids.some(alive); i++) await delay(50);
     assert.ok(pids.every(pid => !alive(pid)), 'shell, foreground and background jobs ended after disconnect');
   } finally { await shell.close(); await fs.rm(tmp, { recursive: true, force: true }); }

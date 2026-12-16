@@ -2155,6 +2155,100 @@ test("GitHub updates save an installer or open the release page when no installe
   await expect(installer).toHaveCount(0);
 });
 
+test("GitHub updates offer to open a verified Mac disk image and keep a save option on failure", async ({page, workspace}) => {
+  await page.addInitScript(() => {
+    const state = {
+      updateMode:"github", githubDmgId:"dmg-2", automatic:true, lastChecked:null,
+      version:"0.1.0", availableVersion:"0.2.0", status:"available", notes:"",
+      message:"Chaathans will verify and open the disk image. Finish installing in Finder.",
+    };
+    Object.assign(window, {chaathansDesktop:{
+      platform:"darwin",
+      onUpdateAvailable: () => () => {},
+      getUpdateState: async () => ({...state}),
+      downloadUpdate: async (id?:string) => {
+        if (id === state.githubDmgId) Object.assign(state,{status:"error",message:"Could not open the disk image."});
+        else if (id === undefined) Object.assign(state,{status:"available",message:"Installer saved."});
+        return {...state};
+      },
+    }});
+  });
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:"Update to 0.2.0"}).click();
+  await page.getByRole("button",{name:"Download and open DMG"}).click();
+  await expect(page.getByText("Could not open the disk image.")).toBeVisible();
+  await page.getByRole("button",{name:"Download installer"}).click();
+  await expect(page.getByText("Installer saved.")).toBeVisible();
+});
+
+test("GitHub updates wait for an explicit restart request and keep wrapped release links aligned", async ({page, workspace}, info) => {
+  const url = "https://github.com/adarshdigievo/chaathans/pull/2";
+  await page.addInitScript(({url}) => {
+    const state = {
+      updateMode:"github", githubReleasePageOnly:false, githubUpdateId:"offer-2", automatic:true,
+      version:"0.1.0", availableVersion:"0.2.0", status:"available", lastChecked:null,
+      notes:"- Add optional interactive visuals to chat replies by @adarshdigievo in " + url,
+      message:"Chaathans will verify the update, wait for active work and back up your workspace before restarting.",
+    };
+    Object.assign(window, {chaathansDesktop:{
+      platform:"win32",
+      onUpdateAvailable: () => () => {},
+      getUpdateState: async () => ({...state}),
+      updateAndRestart: async (id:string) => {
+        if (id !== state.githubUpdateId) throw Error("Wrong release");
+        Object.assign(state,{status:"waiting", message:"Waiting for local work to finish."});
+        return {...state};
+      },
+      cancelPendingUpdate: async () => {
+        Object.assign(state,{status:"available", message:"Scheduled update canceled."});
+        return {...state};
+      },
+    }});
+  }, {url});
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:"Update to 0.2.0"}).click();
+  const apply = page.getByRole("button",{name:"Update and restart"});
+  await expect(apply).toBeEnabled();
+  const link = page.getByRole("button",{name:url, exact:true});
+  await page.emulateMedia({colorScheme:"dark"});
+  await expect(link).toBeVisible();
+  // Exercise widths where the text alone fits, but the trailing icon would wrap.
+  const orphaned = await link.evaluate(el => {
+    const text = document.createRange();
+    text.selectNodeContents(el.firstChild!);
+    const start = Math.ceil(text.getBoundingClientRect().width);
+    const icon = el.querySelector("svg")!;
+    const failures = [];
+    for (let width = start; width <= start + 20; width++) {
+      el.style.width = width + "px";
+      const last = Array.from(text.getClientRects()).at(-1)!;
+      const rect = icon.getBoundingClientRect();
+      if (rect.top > last.bottom || rect.right > el.getBoundingClientRect().right + 1) failures.push(width);
+    }
+    el.style.removeProperty("width");
+    return failures;
+  });
+  expect(orphaned).toEqual([]);
+  for (const width of [1180, 420, 340]) {
+    await page.setViewportSize({width, height:800});
+    await expect(link).toBeVisible();
+    const {offset, lines} = await link.evaluate(el => {
+      const text = document.createRange();
+      text.selectNodeContents(el.firstChild!);
+      const line = Array.from(text.getClientRects()).at(-1)!;
+      const icon = el.querySelector("svg")!.getBoundingClientRect();
+      return {offset:Math.abs((line.top + line.bottom - icon.top - icon.bottom) / 2), lines:text.getClientRects().length};
+    });
+    expect(offset).toBeLessThan(2);
+    if (width === 340) expect(lines).toBeGreaterThan(1);
+    expect(await fits(page)).toBeTruthy();
+    await page.locator(".settings-main").screenshot({path:info.outputPath("updates-" + width + ".png")});
+  }
+  await apply.click();
+  await page.getByRole("button",{name:"Cancel scheduled update"}).click();
+  await expect(apply).toBeEnabled();
+});
+
 test("a watch can target the correct same-named project by folder using the keyboard", async ({page,workspace}) => {
   await overlay(page,state => {
     for (let i=0;i<16;i++) state.projects.push({id:"target-"+i,name:i<2 ? "Transport" : "Project "+i,path:"/checkout/"+i+"/src"});

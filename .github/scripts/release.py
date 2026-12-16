@@ -75,16 +75,18 @@ def distribution_names(version):
     return {f"chaathans-{version}.tar.gz", f"chaathans-{version}-py3-none-any.whl"}
 
 
-def inventory(directory, version):
+def inventory(directory, version, *, sparkle=False):
     product = f"Chaathans-{version}"
     groups = {
         "chaathans-python": distribution_names(version),
-        "chaathans-native-windows-x64": {f"{product}-win-x64-Setup.exe", "*.msix"},
+        "chaathans-native-windows-x64": {f"{product}-win-x64-Setup.exe", f"{product}-full.nupkg", "*.msix"},
     }
     for arch, deb_arch in (("x64", "amd64"), ("arm64", "arm64")):
         groups[f"chaathans-native-macos-{arch}"] = {
             f"{product}-{arch}.dmg", f"Chaathans-darwin-{arch}-{version}.zip",
         }
+        if sparkle:
+            groups[f"chaathans-native-macos-{arch}"].add(f"Chaathans-darwin-{arch}-{version}.zip.sig")
         groups[f"chaathans-native-linux-{arch}"] = {
             f"{product}-{arch}.AppImage", f"Chaathans-linux-{arch}-{version}.zip",
             f"chaathans_{version}_{deb_arch}.deb",
@@ -162,8 +164,8 @@ def draft(tag, sha):
              "- On **Windows**, use the x64 Setup executable for direct installation. "
              "The installer and MSIX are unsigned.\n"
              "- On **Linux**, choose the Debian package or AppImage for your processor.\n\n"
-             "For direct desktop installs, open Settings → Updates to check GitHub. Chaathans can download "
-             "and verify a compatible installer before you open it. "
+             "Open **Settings → Updates** to check GitHub. Choose **Update and restart** when available "
+             "or download the installer for your system. "
              f"[Installation and signing details](https://github.com/{REPOSITORY}/blob/{tag}/docs/RELEASING.md#desktop-signing-and-updates)")
     return api("releases", "-X", "POST", "-f", f"tag_name={tag}", "-f", f"body={notes}",
                "-f", f"name=Chaathans {tag[1:]}", "-F", "draft=true", "-F", "generate_release_notes=true")
@@ -206,6 +208,12 @@ def stage_assets(release, local, directory):
     require(release["draft"], "Published release has no valid SHA256SUMS.")
     # Recover already uploaded files even if a repeated native build produced different bytes.
     missing = {name: file for name, file in local.items() if records.get(name, {}).get("state") != "uploaded"}
+    # A retry can rebuild different ZIP bytes or interrupt a previous upload
+    # between the ZIP and its signature. Seal only a matching pair.
+    for signature in (name for name in local if name.endswith(".zip.sig")):
+        for name in (signature.removesuffix(".sig"), signature):
+            if name not in missing and digest(records[name]) != file_hash(local[name]):
+                missing[name] = local[name]
     if missing:
         upload(tag, missing.values())
     records = asset_records(release["id"])
@@ -247,7 +255,7 @@ def prepare_python(tag, missing, digests, destination):
 def stage(version, sha):
     directory = Path(os.environ["RUNNER_TEMP"])
     tag = f"v{version}"
-    local = inventory(directory / "incoming", version)
+    local = inventory(directory / "incoming", version, sparkle=bool(os.getenv("CHAATHANS_SPARKLE_PUBLIC_KEY")))
     check_target(tag, sha, create=True)
     release = draft(tag, sha)
     digests = stage_assets(release, local, directory)

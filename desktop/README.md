@@ -75,15 +75,21 @@ Open the authenticated URL printed by the host. Keep that URL private. The distr
 
 ## Release channels
 
-The release workflow builds Chaathans with GitHub update checks enabled. **Settings → Updates** compares the installed version with the latest published stable release of `adarshdigievo/chaathans`. Automatic checks run every six hours while the app is open. Users can switch them off or check on demand. Download an available installer, choose where to save it, then open the verified file when ready. If the release has no matching installer with a SHA-256 digest, the app opens its GitHub release page on request. MSIX installations use their package source for updates.
+Local packages, manual CI builds and release builds check the latest stable GitHub release of `adarshdigievo/chaathans` by default. **Settings → Updates** compares the installed version with that release. Automatic checks run every six hours while the app is open. You can switch them off or check on demand. Checking alone never downloads an update or restarts the app.
 
-Local and manual CI builds keep update checks off by default. Set `CHAATHANS_GITHUB_UPDATES=1` when running `npm run make --prefix desktop` to test the GitHub release configuration locally.
+Choose **Update and restart** on a Mac with Sparkle enabled, a Windows Squirrel installation or a user-owned Linux AppImage. The release needs the matching signed Mac ZIP, full Squirrel package or AppImage. Chaathans checks the selected version and SHA-256 digest again before installing. If the release changes, review the new offer. You can cancel while waiting for work to finish. If you quit while waiting, choose the update again after relaunch.
+
+On macOS, install the first Sparkle-enabled build in a writable Applications folder. Sparkle verifies the ZIP against its `.zip.sig` file and the public key in your installed app before extraction. When an in-place update is unavailable, **Download and open DMG** verifies the disk image and opens it in Finder. Quit Chaathans, drag the new app to Applications and reopen it. Other direct installs offer a verified download or a link to the release if no suitable file has a GitHub digest. MSIX installations use their package source for updates.
+
+For a local Mac package, set `CHAATHANS_SPARKLE_PUBLIC_KEY` to the [release public key](../docs/RELEASING.md#enable-in-place-mac-updates) before packaging. The build checks the pinned Sparkle framework archive and includes its license. Run `node desktop/scripts/smoke-sparkle.cjs` after packaging to test rejection of a forged signature and an actual upgrade and relaunch with an isolated workspace and temporary keys. Developer ID builds in Applications without Sparkle can still use Electron’s native updater with a signed ZIP.
+
+Set `CHAATHANS_GITHUB_UPDATES=0` when running `npm run package --prefix desktop` or `npm run make --prefix desktop` to build without a feed. Development sessions keep checks off. Distributors using `CHAATHANS_PUBLIC_BUILD=1` can opt in with `CHAATHANS_GITHUB_UPDATES=1`. A signed channel takes precedence.
+
+Both channels wait for active work and open terminals before restarting. The service keeps queued jobs and pauses new dispatches. Cancel the pending update to resume dispatching immediately. Before installation, the main process checks the artifact digest again and asks the host for a private SQLite backup. macOS and Windows pass the verified local artifact to their native installers. A user-owned Linux AppImage installs the verified replacement atomically and keeps the previous executable with a `.previous` suffix.
 
 ### Signed update channel
 
 A distributor can also enable in-place installation by embedding a signed stable-release manifest address at build time.
-
-If work is running, choose to update after it finishes. The service keeps queued jobs and pauses new dispatches. Cancel the pending update to resume dispatching immediately. Before installation, the main process checks the artifact digest again and asks the drained host for a private SQLite backup. macOS and Windows pass the verified local artifact to their native installers. A user-owned Linux AppImage installs the verified replacement atomically and keeps the previous executable with a `.previous` suffix.
 
 A distributor opts into a public build with `CHAATHANS_PUBLIC_BUILD=1`. To enable desktop updates too, set `CHAATHANS_RELEASE_CHANNEL` to a local JSON file with the HTTPS `manifest` address and the publisher’s PEM-encoded Ed25519 `publicKey`. Setting the channel also enables the public signing checks. The address can contain `{platform}` and `{arch}`. Keep the release private key outside the repository and distributed files.
 

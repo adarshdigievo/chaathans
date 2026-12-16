@@ -67,8 +67,16 @@ jobs:
         with:
           pattern: chaathans-*
           path: ${{ runner.temp }}/incoming
+      - name: Sign Mac update archives
+        if: vars.CHAATHANS_SPARKLE_PUBLIC_KEY != ''
+        env:
+          CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}
+          CHAATHANS_SPARKLE_PRIVATE_KEY: ${{ secrets.CHAATHANS_SPARKLE_PRIVATE_KEY }}
+          RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
+        run: node desktop/scripts/sign-mac-update.cjs sign "$RUNNER_TEMP/incoming" "$RELEASE_VERSION"
       - id: stage
         env:
+          CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ vars.CHAATHANS_SPARKLE_PUBLIC_KEY }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.candidate.outputs.version }}
           SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}

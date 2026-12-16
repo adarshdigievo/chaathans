@@ -1,7 +1,8 @@
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const product = require('./package.json');
-const { releaseSettings, writePackagedChannel, verifyPackagedApp, finishPublicInstallers } = require('./scripts/native-release.cjs');
+const { releaseSettings, writePackagedChannel, verifyPackagedApp, finishPublicInstallers, githubUpdatesEnabled } = require('./scripts/native-release.cjs');
+const { installSparkle, sparklePlist } = require('./scripts/sparkle.cjs');
 const { bundle } = require('./scripts/bundle-service.cjs');
 const { buildAppImage } = require('./scripts/appimage.cjs');
 const asset = name => path.join(__dirname, 'assets', name);
@@ -9,10 +10,11 @@ const asset = name => path.join(__dirname, 'assets', name);
 const settings = releaseSettings(process.env, process.platform);
 const { identity: macIdentity, thumbprint } = settings;
 const appName = product.productName;
+const sparkle = process.platform === 'darwin' && githubUpdatesEnabled(process.env) && process.env.CHAATHANS_SPARKLE_PUBLIC_KEY;
 const windowsSign = thumbprint ? { signWithParams: '/sha1 ' + thumbprint + ' /fd sha256 /tr https://timestamp.digicert.com /td sha256' } : undefined;
 module.exports = {
   packagerConfig: {
-    afterCopy: [writePackagedChannel],
+    afterCopy: [writePackagedChannel, ...(sparkle ? [installSparkle] : [])],
     afterExtract: [async options => {
       if (options.platform === 'darwin') await require('./scripts/mac-privacy.cjs').removeUnusedUsageDescriptions(options);
     }],
@@ -20,7 +22,7 @@ module.exports = {
     appCopyright: product.copyright, appVersion: product.version, buildVersion: product.version,
     win32metadata: { CompanyName: product.author, ProductName: appName, FileDescription: product.description,
       InternalName: appName, OriginalFilename: appName + '.exe' },
-    extendInfo: { CFBundleIconFile: 'chaathans.icns' },
+    extendInfo: { CFBundleIconFile: 'chaathans.icns', ...sparklePlist(sparkle) },
     ...(settings.publiclyDistributed && process.platform === 'darwin' ? { osxNotarize: { keychainProfile: settings.profile } } : {}),
     icon: asset('chaathans'), appCategoryType: 'public.app-category.developer-tools',
     windowsSign,

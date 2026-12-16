@@ -1,4 +1,5 @@
 const { compareVersions, readMetadata } = require('./release.cjs');
+const { writableAppImage } = require('./native-update.cjs');
 
 const repository = 'adarshdigievo/chaathans';
 const releases = 'https://github.com/' + repository + '/releases';
@@ -11,8 +12,31 @@ function installerName(version, { platform, arch, appImage, executablePath }) {
     if (executablePath === '/usr/lib/chaathans/Chaathans') {
       return `chaathans_${version}_${arch === 'x64' ? 'amd64' : arch}.deb`;
     }
+    return `Chaathans-linux-${arch}-${version}.zip`;
   }
   return null;
+}
+
+async function updateName(version, { platform, arch, appImage, squirrel, macSigned, sparkle }) {
+  if (!['arm64', 'x64'].includes(arch)) return null;
+  if (platform === 'darwin' && (macSigned || sparkle)) return `Chaathans-darwin-${arch}-${version}.zip`;
+  if (platform === 'win32' && squirrel && arch === 'x64') return `Chaathans-${version}-full.nupkg`;
+  if (platform === 'linux' && appImage) {
+    try { await writableAppImage(appImage); } catch { return null; }
+    return `Chaathans-${version}-${arch}.AppImage`;
+  }
+  return null;
+}
+
+function releaseAsset(record, name) {
+  if (!name) return null;
+  const file = record.assets.find(asset => asset?.name === name && asset.state === 'uploaded');
+  if (!file) return null;
+  const url = `${releases}/download/${record.tag_name}/${name}`;
+  if (file.browser_download_url !== url) throw new Error('The installer address does not match the Chaathans release.');
+  if (typeof file.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(file.digest)
+      || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 2 * 1024 ** 3) return null;
+  return { name, url, bytes: file.size, sha256: file.digest.slice(7) };
 }
 
 async function latestGitHubRelease(target, fetcher) {
@@ -31,20 +55,16 @@ async function latestGitHubRelease(target, fetcher) {
   compareVersions(version, '0.0.0');
   const page = `${releases}/tag/${tag}`;
   if (record.html_url !== page) throw new Error('The release does not belong to the Chaathans repository.');
-  const name = installerName(version, target);
-  const file = name && record.assets.find(asset => asset?.name === name && asset.state === 'uploaded');
-  let asset = null;
-  if (file) {
-    const url = `${releases}/download/${tag}/${name}`;
-    if (file.browser_download_url !== url) throw new Error('The installer address does not match the Chaathans release.');
-    if (typeof file.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(file.digest)
-        && Number.isSafeInteger(file.size) && file.size > 0 && file.size <= 2 * 1024 ** 3) {
-      asset = { name, url, bytes: file.size, sha256: file.digest.slice(7) };
-    }
+  const asset = releaseAsset(record, installerName(version, target));
+  let update = releaseAsset(record, await updateName(version, target));
+  if (update && target.platform === 'darwin' && target.sparkle) {
+    const signature = releaseAsset(record, update.name + '.sig');
+    if (signature?.bytes === 88) update.signature = signature;
+    else update = null;
   }
   const notes = typeof record.body === 'string'
     ? record.body.slice(0, 32000).replace(/^<!-- chaathans-source [a-f0-9]{40} -->\s*/, '') : '';
-  return { version, page, asset, notes };
+  return { version, page, asset, update, notes };
 }
 
 module.exports = { latestGitHubRelease };

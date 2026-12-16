@@ -37,9 +37,10 @@ if (offscreenTest) {
 }
 configureIdentity();
 if (process.platform === 'linux') app.setDesktopName('dev.chaathans.Chaathans.desktop');
+let squirrel = false;
 if (process.platform === 'win32' && !process.windowsStore) {
   const directory = path.dirname(process.execPath);
-  const squirrel = path.basename(directory).startsWith('app-') && fs.existsSync(path.join(directory, '..', 'Update.exe'));
+  squirrel = packaged && path.basename(directory) === 'app-' + app.getVersion() && fs.existsSync(path.join(directory, '..', 'Update.exe'));
   app.setAppUserModelId(squirrel ? 'com.squirrel.Chaathans.Chaathans' : 'dev.chaathans.desktop');
 }
 app.enableSandbox();
@@ -127,7 +128,7 @@ async function poll() {
       void agentBrowsing?.claim(activity.browser_pending).catch(() => {});
       void agentTerminals?.poll(activity.terminal_pending).catch(() => {});
       applyPowerState(activity);
-      void updater.tick(activity).catch(() => {});
+      if (updater.state().status !== 'waiting' || !shells.busy()) void updater.tick(activity).catch(() => {});
       // Offscreen workspaces exercise the normal sound path using a hard-muted player.
       await Promise.allSettled([
         offscreenTest ? undefined : notifyDesktop(activity.notifications),
@@ -306,12 +307,23 @@ async function setup() {
     credentials.set(projectId,target.origin,pair,persist === true);
   });
   claimAgentUpdate = async id => (await post('/api/agents/updates/notice/seen', {id, surface:'desktop'})).claimed;
+  const channel = packaged ? require('./release.json') : {};
+  const sparkle = process.platform === 'darwin' && channel.sparkle === true &&
+    require('./native-update.cjs').sparkleHelper(process.execPath);
+  const appImage = process.platform === 'linux' && process.env.APPDIR &&
+    process.execPath === path.join(process.env.APPDIR, 'usr/lib/chaathans/Chaathans') ? process.env.APPIMAGE : undefined;
   updater = updates({ version: app.getVersion(), platform: process.platform, arch: process.arch,
     onAvailable: version => {
       if (win && !win.isDestroyed()) win.webContents.send('updates:available', version);
     },
-    directory: path.join(app.getPath('userData'), 'updates'), channel: packaged ? require('./release.json') : {},
+    directory: path.join(app.getPath('userData'), 'updates'), channel, squirrel, sparkle,
+    macSigned: process.platform === 'darwin' && channel.macSigned === true && app.isInApplicationsFolder(),
     executablePath: process.execPath, openReleasePage: url => shell.openExternal(url),
+    openDiskImage: async file => {
+      if (process.platform !== 'darwin' || path.extname(file) !== '.dmg' || await shell.openPath(file)) {
+        throw new Error('Could not open the disk image. Save the installer and open it in Finder.');
+      }
+    },
     saveInstaller: (asset, progress) => saveGitHubInstaller(asset, progress, {
       chooseDestination: async name => {
         const options = { defaultPath: path.join(app.getPath('downloads'), name) };
@@ -320,7 +332,17 @@ async function setup() {
       },
       reveal: file => shell.showItemInFolder(file),
     }),
-    appImage: process.env.APPIMAGE, msix: process.windowsStore, autoUpdater, drain: enabled => post('/api/desktop/update-drain', { enabled }),
+    appImage, msix: process.windowsStore, autoUpdater,
+    drain: async enabled => {
+      if (!enabled) shells.pauseStarts(false);
+      const activity = await post('/api/desktop/update-drain', { enabled });
+      if (enabled && shells.busy()) {
+        activity.active_tasks++;
+        activity.active_titles.unshift('Close open terminals to restart');
+      }
+      if (enabled && !activity.active_tasks) shells.pauseStarts(true);
+      return activity;
+    },
     backup: () => post('/api/desktop/update-backup', {}),
     restart: async nextImage => {
       quitting = true; stopPolling(); await host.stop(); exited = true;
@@ -422,7 +444,8 @@ async function setup() {
   trustedHandler('updates:state', () => updater.state());
   trustedHandler('updates:check', () => updater.check());
   trustedHandler('updates:automatic', value => updater.automatic(value));
-  trustedHandler('updates:download', () => updater.download());
+  trustedHandler('updates:download', dmgId => updater.download(dmgId));
+  trustedHandler('updates:restart', id => updater.updateAndRestart(id));
   trustedHandler('updates:install', whenIdle => updater.install(whenIdle === true));
   trustedHandler('updates:cancel', () => updater.cancel());
   const appItems = [

@@ -14,7 +14,7 @@ Look for the installer for your system on [GitHub Releases](https://github.com/a
 | Windows (x64, alpha) | Run the unsigned Setup executable, then open **Chaathans** from Start. The separate MSIX is available for package testing and Store submissions. |
 | Linux (alpha) | Install the Debian package or make the AppImage executable and open it. On Debian, if the AppImage reports that `fusermount` is missing, run `sudo apt install fuse3` and open it again. |
 
-Desktop releases check GitHub for updates. Open **Settings → Updates** to download the next installer and choose when to install it. Microsoft Store installations update through the Store.
+Open **Settings → Updates** to compare your desktop version with the latest stable GitHub release. When **Update and restart** is available, Chaathans waits for work to finish and backs up your workspace before restarting. Close any open terminals to let it continue. Other builds offer a verified installer or a link to the release. Microsoft Store installations update through the Store.
 
 Launch the desktop app with `--background` to start its watches without opening the workspace window. On macOS, use `open -gj -a Chaathans --args --background`. Open Chaathans normally when you want to see the results.
 

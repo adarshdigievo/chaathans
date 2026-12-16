@@ -3,21 +3,24 @@ const path = require('node:path');
 const { artifactPath, compareVersions, downloadArtifact, fetchEnvelope, fileDigest, readRelease, secureUrl } = require('./release.cjs');
 const { stageNative, stageAppImage } = require('./native-update.cjs');
 const { latestGitHubRelease } = require('./github-updates.cjs');
+const { downloadGitHubAsset, downloadGitHubSignature, saveGitHubInstaller } = require('./github-installer.cjs');
 
-function updates({ version, platform, arch, directory, channel, appImage, msix, executablePath,
-  autoUpdater, drain, backup, restart, saveInstaller, openReleasePage, onAvailable, fetcher = fetch }) {
+function updates({ version, platform, arch, directory, channel, appImage, msix, executablePath, squirrel, macSigned, sparkle,
+  autoUpdater, drain, backup, restart, saveInstaller, openDiskImage, openReleasePage, onAvailable, fetcher = fetch }) {
   const configFile = path.join(directory, 'settings.json');
+  const cache = path.join(directory, 'github');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { /* First launch or unreadable settings. */ }
   const managed = msix || (platform === 'linux' && !appImage && Boolean(channel.manifest));
   const signed = Boolean(channel.manifest && channel.publicKey) && !managed;
   const github = channel.githubReleases === true && !channel.manifest && !managed;
+  const target = { platform, arch, appImage, executablePath, squirrel, macSigned, sparkle };
   const enabled = signed || github;
   const baseMessage = msix ? 'Get updates from the Microsoft Store or the source of your MSIX package.'
     : managed ? 'Install updates with your Linux package manager.' : 'This local build has no release feed.';
   const status = { version, status: enabled ? 'idle' : managed ? 'managed' : 'local', message: enabled ? 'Check for a stable release.' : baseMessage,
     automatic: saved.automatic !== false, lastChecked: saved.lastChecked || null, availableVersion: null, notes: '', progress: null };
-  if (github) Object.assign(status, { updateMode: 'github', githubReleasePageOnly: false });
+  if (github) Object.assign(status, { updateMode: 'github', githubReleasePageOnly: false, githubUpdateId: null, githubDmgId: null });
   const state = () => ({ ...status });
   const set = (next, message) => Object.assign(status, { status: next, message });
   function save() {
@@ -25,18 +28,23 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     fs.writeFileSync(configFile + '.tmp', JSON.stringify(saved), { mode: 0o600 });
     fs.renameSync(configFile + '.tmp', configFile);
   }
-  let release, envelope, githubRelease, work;
+  let release, envelope, githubRelease, work, pendingUpdate;
   // Remember the offer across launches, but only trust a fresh GitHub response for downloads.
   if (github && saved.githubOffer) {
     try {
       if (compareVersions(saved.githubOffer.version, version) > 0) {
         status.availableVersion = saved.githubOffer.version;
+        if (typeof saved.githubOffer.notes === 'string') status.notes = saved.githubOffer.notes.slice(0, 32000);
         status.githubReleasePageOnly = saved.githubOffer.pageOnly === true;
+        if (saved.githubOffer.target === targetKey()) {
+          status.githubUpdateId = saved.githubOffer.updateId || null;
+          status.githubDmgId = saved.githubOffer.dmgId || null;
+        }
         set('available', 'A newer release was found on GitHub.');
       }
     } catch { /* Ignore an invalid version in local settings. */ }
   }
-  if (signed && saved.installedVersion === version) {
+  if (enabled && !status.availableVersion && saved.installedVersion === version) {
     status.message = 'Updated to version ' + version + '.';
     status.status = 'current';
   }
@@ -70,35 +78,66 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     });
     return work;
   }
+  function targetKey() {
+    return [platform, arch, Boolean(appImage), Boolean(squirrel), Boolean(macSigned), Boolean(sparkle),
+      executablePath === '/usr/lib/chaathans/Chaathans'].join('/');
+  }
+  async function refresh() {
+    nextAuto = Date.now() + 6 * 3600 * 1000;
+    set('checking', 'Checking for a stable release.');
+    if (github) {
+      githubRelease = null;
+      // A failed check preserves the last known offer, never its download authority.
+      const latest = await latestGitHubRelease(target, fetcher);
+      Object.assign(status, { notes: '', progress: null, githubReleasePageOnly: false, githubUpdateId: null, githubDmgId: null });
+      if (latest && compareVersions(latest.version, version) > 0) {
+        githubRelease = latest;
+        Object.assign(status, { availableVersion: latest.version, notes: latest.notes, githubReleasePageOnly: !latest.asset,
+          githubUpdateId: latest.update ? [latest.version, latest.update.sha256, latest.update.signature?.sha256].filter(Boolean).join(':') : null });
+        if (!latest.update && platform === 'darwin' && openDiskImage && latest.asset?.name.endsWith('.dmg')) {
+          status.githubDmgId = latest.version + ':' + latest.asset.sha256;
+        }
+        set('available', latest.update ? 'Chaathans will verify the update, wait for active work and back up your workspace before restarting.'
+          : status.githubDmgId ? 'Chaathans will verify and open the disk image. Finish installing in Finder.'
+          : latest.asset ? 'An installer is available on GitHub.' : 'View this release on GitHub to choose a download.');
+      } else {
+        status.availableVersion = null;
+        set('current', latest ? 'There is no newer stable release.' : 'No public release is available on GitHub yet.');
+      }
+      saved.githubOffer = githubRelease && { version: githubRelease.version, notes: githubRelease.notes, pageOnly: !githubRelease.asset,
+        updateId: status.githubUpdateId, dmgId: status.githubDmgId, target: targetKey() };
+    } else {
+      const record = await fetchEnvelope(secureUrl(channel.manifest), fetcher);
+      if (use(record)) set('available', 'An update is available.');
+      else { release = null; envelope = null; status.availableVersion = null; status.notes = ''; set('current', 'You have the latest release.'); }
+    }
+    saved.lastChecked = status.lastChecked = new Date().toISOString(); save();
+    return state();
+  }
   async function check() {
     if (!enabled || ['ready', 'waiting', 'installing', 'downloading'].includes(status.status)) return state();
-    return once(async () => {
-      nextAuto = Date.now() + 6 * 3600 * 1000;
-      set('checking', 'Checking for a stable release.');
-      if (github) {
-        githubRelease = null;
-        // A window opening during a refresh should still see the last known version.
-        const latest = await latestGitHubRelease({ platform, arch, appImage, executablePath }, fetcher);
-        Object.assign(status, { notes: '', progress: null, githubReleasePageOnly: false });
-        if (latest && compareVersions(latest.version, version) > 0) {
-          githubRelease = latest;
-          Object.assign(status, { availableVersion: latest.version, notes: latest.notes, githubReleasePageOnly: !latest.asset });
-          set('available', latest.asset ? 'An installer is available on GitHub.' : 'View this release on GitHub to choose a download.');
-        } else {
-          status.availableVersion = null;
-          set('current', latest ? 'There is no newer stable release.' : 'No public release is available on GitHub yet.');
-        }
-        saved.githubOffer = githubRelease && { version: githubRelease.version, pageOnly: !githubRelease.asset };
-      } else {
-        const record = await fetchEnvelope(secureUrl(channel.manifest), fetcher);
-        if (use(record)) set('available', 'An update is available.');
-        else { release = null; envelope = null; status.availableVersion = null; status.notes = ''; set('current', 'You have the latest release.'); }
-      }
-      saved.lastChecked = status.lastChecked = new Date().toISOString(); save();
-      return state();
-    });
+    return once(refresh);
   }
-  async function download() {
+  async function download(dmgId) {
+    if (dmgId !== undefined) {
+      if (!github || !dmgId || dmgId !== status.githubDmgId || !['available', 'error'].includes(status.status)) return state();
+      return once(async () => {
+        await refresh();
+        if (status.githubDmgId !== dmgId) return state();
+        set('downloading', 'Downloading and verifying the disk image.');
+        status.progress = 0;
+        try {
+          await fs.promises.mkdir(cache, { recursive: true, mode: 0o700 });
+          await saveGitHubInstaller(githubRelease.asset, percent => { status.progress = percent; }, {
+            chooseDestination: () => path.join(cache, 'Chaathans.dmg'), reveal: openDiskImage, fetcher,
+          });
+          set('available', 'Disk image opened. Quit Chaathans, then drag the new app to Applications and reopen it.');
+        } finally {
+          status.progress = null;
+        }
+        return state();
+      });
+    }
     if (github && !githubRelease && status.availableVersion && ['available', 'error'].includes(status.status)) {
       const { availableVersion, githubReleasePageOnly } = status;
       const refreshed = await check();
@@ -123,7 +162,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
         return state();
       });
     }
-    if (!enabled || !release || !['available','error'].includes(status.status)) return state();
+    if (!signed || !release || !['available','error'].includes(status.status)) return state();
     return once(async () => {
       set('downloading', 'Downloading the update.'); status.progress = 0;
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -132,45 +171,106 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       return state();
     });
   }
-  async function install(whenIdle = false) {
-    if (!['ready','waiting'].includes(status.status) || !release) return state();
+  async function discardUpdate() {
+    if (pendingUpdate) {
+      const file = pendingUpdate.file;
+      pendingUpdate = null;
+      await fs.promises.rm(file, { force: true }).catch(() => {});
+    }
+  }
+  // Only this user action can authorize a GitHub install. The renderer cannot
+  // supply a download URL, a destination or a command to execute.
+  async function updateAndRestart(id) {
+    if (!github || !id || id !== status.githubUpdateId || !['available', 'error'].includes(status.status)) return state();
     return once(async () => {
+      await refresh();
+      if (id !== status.githubUpdateId) return state();
+      const { version, notes, update: artifact } = githubRelease;
+      const candidate = { version, platform, notes, artifact };
+      const file = artifactPath(cache, candidate);
+      await fs.promises.mkdir(cache, { recursive: true, mode: 0o700 });
+      set('downloading', 'Downloading and verifying the update.');
+      status.progress = 0;
       try {
-        const activity = await drain(true);
-        if (activity.active_tasks) {
-          const detail = activity.active_titles?.slice(0, 3).join(', ');
-          if (whenIdle || saved.waiting) {
-            saved.waiting = true; save();
-            set('waiting', 'Waiting for local work to finish.' + (detail ? ' ' + detail : ''));
-          } else {
-            await drain(false);
-            set('ready', 'Local work is still running.' + (detail ? ' ' + detail : ''));
-          }
+        if (artifact.signature) candidate.signature = await downloadGitHubSignature(artifact.signature, fetcher);
+        await downloadGitHubAsset(artifact, file, percent => { status.progress = percent; }, fetcher);
+      } finally {
+        status.progress = null;
+      }
+      pendingUpdate = { id, file, candidate };
+      return finishInstall(true);
+    });
+  }
+  async function finishInstall(whenIdle) {
+    const candidate = pendingUpdate?.candidate || release;
+    const file = pendingUpdate?.file || artifactPath(directory, candidate);
+    try {
+      const activity = await drain(true);
+      if (activity.active_tasks) {
+        const detail = activity.active_titles?.slice(0, 3).join(', ');
+        if (whenIdle || saved.waiting) {
+          // A GitHub restart request lasts for this process only.
+          if (signed) { saved.waiting = true; save(); }
+          set('waiting', 'Waiting for local work to finish.' + (detail ? ' ' + detail : ''));
+        } else {
+          await drain(false);
+          set('ready', 'Local work is still running.' + (detail ? ' ' + detail : ''));
+        }
+        return state();
+      }
+      if (github) {
+        // An offer can be withdrawn or replaced during a download or a long wait.
+        await refresh();
+        if (status.githubUpdateId !== pendingUpdate.id) {
+          await discardUpdate();
+          await drain(false);
           return state();
         }
-        set('installing', 'Backing up the workspace and preparing the update.');
-        const file = artifactPath(directory, release);
-        if (await fileDigest(file, 'sha256') !== release.artifact.sha256) throw new Error('The saved update failed verification. Download it again.');
-        const snapshot = await backup();
-        if (!snapshot.path) throw new Error('The workspace backup could not be verified.');
-        let nextImage;
-        if (platform === 'linux') nextImage = await stageAppImage(appImage, file, release.artifact.sha256);
-        else await stageNative(autoUpdater, platform, release, file);
-        saved.waiting = false; saved.installedVersion = release.version; saved.backup = snapshot.path; save();
-        await restart(nextImage);
-      } catch (error) {
-        saved.waiting = false;
-        try { save(); } finally { await drain(false); }
-        throw error;
+      }
+      set('installing', 'Backing up the workspace and preparing the update.');
+      if (await fileDigest(file, 'sha256') !== candidate.artifact.sha256) throw new Error('The saved update failed verification. Download it again.');
+      const snapshot = await backup();
+      if (!snapshot.path) throw new Error('The workspace backup could not be verified.');
+      saved.waiting = false; saved.backup = snapshot.path; save();
+      if (candidate.signature) {
+        // Sparkle asks macOS to quit and reopen this app. The existing
+        // before-quit handler stops the bundled service gracefully.
+        await stageNative(autoUpdater, platform, candidate, file, { helper: sparkle, ready: async () => {
+          saved.installedVersion = candidate.version; save();
+          await discardUpdate();
+        } });
+        return state();
+      }
+      let nextImage;
+      if (platform === 'linux') nextImage = await stageAppImage(appImage, file, candidate.artifact.sha256);
+      else await stageNative(autoUpdater, platform, candidate, file);
+      saved.installedVersion = candidate.version; save();
+      await discardUpdate();
+      await restart(nextImage);
+    } catch (error) {
+      await discardUpdate();
+      saved.waiting = false;
+      try { save(); } finally { await drain(false); }
+      throw error;
+    }
+    return state();
+  }
+  async function install(whenIdle = false) {
+    if (!['ready','waiting'].includes(status.status) || (!release && !pendingUpdate)) return state();
+    return once(() => finishInstall(whenIdle));
+  }
+  async function cancel() {
+    if (status.status !== 'waiting' || work) return state();
+    return once(async () => {
+      await drain(false);
+      if (github) {
+        await discardUpdate();
+        set('available', 'Scheduled update canceled.');
+      } else {
+        saved.waiting = false; save(); set('ready', 'The update is ready to install.');
       }
       return state();
     });
-  }
-  async function cancel() {
-    if (status.status === 'waiting' && !work) {
-      await drain(false); saved.waiting = false; save(); set('ready', 'The update is ready to install.');
-    }
-    return state();
   }
   function automatic(value) {
     if (typeof value !== 'boolean') throw new Error('Choose an automatic update setting.');
@@ -185,6 +285,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     }
   };
   let nextAuto = saved.lastChecked ? Date.parse(saved.lastChecked) + 6 * 3600 * 1000 || 0 : 0;
-  return { state, check, automatic, download, install, cancel, tick };
+  if (github && saved.githubOffer && saved.githubOffer.target !== targetKey()) nextAuto = 0;
+  return { state, check, automatic, download, updateAndRestart, install, cancel, tick };
 }
 module.exports = { updates };

@@ -3,13 +3,25 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { channelConfig } = require('../app/release.cjs');
 
+function githubUpdatesEnabled(env) {
+  if (env.CHAATHANS_RELEASE_CHANNEL) return false;
+  if (env.CHAATHANS_GITHUB_UPDATES !== undefined) return env.CHAATHANS_GITHUB_UPDATES === '1';
+  return env.CHAATHANS_PUBLIC_BUILD !== '1';
+}
+
 async function writePackagedChannel({ buildPath, platform, arch }, env = process.env) {
   let channel;
   if (env.CHAATHANS_RELEASE_CHANNEL) {
     const source = await fs.promises.readFile(path.resolve(env.CHAATHANS_RELEASE_CHANNEL), 'utf8');
     channel = channelConfig(JSON.parse(source), platform, arch);
-  } else if (env.CHAATHANS_GITHUB_UPDATES === '1') {
+  } else if (githubUpdatesEnabled(env)) {
     channel = { githubReleases: true };
+    if (platform === 'darwin' && env.CHAATHANS_SPARKLE_PUBLIC_KEY) channel.sparkle = true;
+    // Only a Developer ID build has a stable publisher identity for Squirrel.Mac.
+    if (platform === 'darwin' && env.CHAATHANS_PUBLIC_BUILD === '1') {
+      releaseSettings(env, platform);
+      channel.macSigned = true;
+    }
   } else {
     return;
   }
@@ -76,4 +88,4 @@ function finishPublicInstallers(platform, artifacts, settings) {
   }
 }
 
-module.exports = { releaseSettings, writePackagedChannel, verifyPackagedApp, finishPublicInstallers };
+module.exports = { releaseSettings, githubUpdatesEnabled, writePackagedChannel, verifyPackagedApp, finishPublicInstallers };

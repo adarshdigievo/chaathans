@@ -1,6 +1,11 @@
 name: Verify native packages
 on:
   workflow_dispatch:
+    inputs:
+      enable_github_updates:
+        description: Check public Chaathans releases for updates
+        default: true
+        type: boolean
   workflow_call:
     inputs:
       source_sha:
@@ -9,7 +14,7 @@ on:
         type: string
       enable_github_updates:
         description: Enable update checks against the public Chaathans GitHub releases
-        default: false
+        default: true
         type: boolean
 permissions:
   contents: read
@@ -31,6 +36,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
       CHAATHANS_PUBLIC_BUILD: '0'
       CHAATHANS_GITHUB_UPDATES: ${{ inputs.enable_github_updates && '1' || '0' }}
+      CHAATHANS_SPARKLE_PUBLIC_KEY: ${{ startsWith(matrix.target, 'macos-') && vars.CHAATHANS_SPARKLE_PUBLIC_KEY || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +92,9 @@ jobs:
         run: uv run --locked --python 3.13 pytest -q -rs tests/test_review_worker.py
       - run: npm test --prefix desktop
       - run: npm run make --prefix desktop
+      - name: Verify signed Mac updates and relaunch with a disposable key
+        if: runner.os == 'macOS'
+        run: node desktop/scripts/smoke-sparkle.cjs
       - name: Install the Debian package and test the AppImage payload
         if: runner.os == 'Linux'
         run: |
@@ -180,6 +189,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installers = New-Item -Type Directory "$env:RUNNER_TEMP/installers"
           Copy-Item -LiteralPath $setup.FullName -Destination $installers.FullName
+          $package = @(Get-ChildItem -LiteralPath $setup.DirectoryName -Filter 'Chaathans-*-full.nupkg' -File)
+          if ($package.Count -ne 1) { throw 'Expected one Squirrel update package' }
+          Copy-Item -LiteralPath $package[0].FullName -Destination $installers.FullName
           $msix = @(Get-ChildItem desktop/out/make/msix/x64/*.msix -File)
           if ($msix.Count -ne 1) { throw 'Expected one verified MSIX' }
           Copy-Item -LiteralPath $msix[0].FullName -Destination $installers.FullName
