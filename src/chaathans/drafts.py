@@ -220,8 +220,12 @@ def evaluation_is_current(store, project, proposal):
                 if (row.get("kind") == "file_edit" and row["status"] == "pending" and row.get("applying")
                         and row.get("github_work") == "issue_fix" and row.get("project_id") == project["id"]
                         and row.get("chat_id") == proposal.get("chat_id") and row.get("feedback_target") is None):
-                    _, _, base, _ = checkout_state(project, row, store)
-                    if base != row["base_sha256"]:
+                    target, current_bytes, base, wanted = checkout_state(project, row, store)
+                    # A mode-only write leaves the content hash unchanged.
+                    if base != row["base_sha256"] or (
+                        wanted is not None and current_bytes == wanted and "executable" in row
+                        and bool(target.stat().st_mode & stat.S_IXUSR) == row["executable"]
+                    ):
                         written.append(row)
         if inputs.get("maintained_sources"):
             applied = {row["path"] for row in written}
@@ -258,6 +262,8 @@ def evaluation_is_current(store, project, proposal):
                 expected[path] = sibling["result_sha256"]
                 if sibling.get("executable"):
                     executables.add(path)
+                elif "executable" in sibling:
+                    executables.discard(path)
     return expected == current and (not inputs.get("all_files")
         or executables == {p for p, item in files.items() if item.get("executable")})
 

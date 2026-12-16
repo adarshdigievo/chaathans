@@ -106,6 +106,39 @@ def test_issue_files_validate_the_whole_selection_before_writing(tmp_path, guard
             assert store.get("approval", files[2])["status"] == "stale"
 
 
+@pytest.mark.parametrize("interrupted,mode_only", [(False, False), (True, False), (True, True)])
+def test_issue_review_accepts_a_sibling_that_removed_execute_permission(tmp_path, monkeypatch, interrupted, mode_only):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        key = "experiment-inputs:" + run["id"]
+        inputs = store.setting(key, None)
+        store.set_setting(key, {**inputs, "executables": ["widget.py"]})
+        content = "original\n" if mode_only else "fixed\n"
+        store.update("approval", files[0], applying=interrupted, executable=False,
+                     content=content, result_sha256=digest(content.encode()))
+        if interrupted:
+            (root / "widget.py").write_bytes(content.encode())
+        snapshot = acp_workspace.snapshot
+
+        def with_permissions(*args, **kwargs):
+            # Simulate the POSIX execute bit on Windows as well.
+            result = snapshot(*args, **kwargs)
+            if result["widget.py"]["sha256"] != digest(content.encode()):
+                result["widget.py"]["executable"] = True
+            return result
+
+        monkeypatch.setattr(acp_workspace, "snapshot", with_permissions)
+        url = f"/api/runs/{run['id']}/issue-files"
+        selected = files[1:] if interrupted else files
+        response = http.post(url, json={"decision": "approve", "approval_ids": selected})
+        assert response.is_success, response.text
+        assert (root / "tests/test_widget.py").exists()
+        assert not (root / "old.py").exists()
+        assert (root / "widget.py").read_bytes() == content.encode()
+
+
 @pytest.mark.parametrize("index", [0, 1, 2])
 def test_issue_review_after_interrupted_sibling_write(tmp_path, index):
     with client(tmp_path / "data") as http:
