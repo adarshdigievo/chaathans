@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import stat
 import sys
 from contextlib import closing
 
@@ -19,6 +20,7 @@ def test_migration_waits_for_a_closing_host_and_reclaims_interrupted_copy(tmp_pa
     (abandoned / "owner").write_bytes(b"Chaathans workspace migration v1")
     (abandoned / "workspace").mkdir()
     (abandoned / "workspace/Cookies").write_bytes(b"stale")
+    (abandoned / "workspace/Cookies").chmod(stat.S_IREAD)
     attempts = []
     acquire = windows_data.lock_workspace
 
@@ -32,6 +34,50 @@ def test_migration_waits_for_a_closing_host_and_reclaims_interrupted_copy(tmp_pa
     migrate(monkeypatch, tmp_path)
     assert len(attempts) == 2 and not abandoned.exists()
     assert not (tmp_path / "ChaathansData/Cookies").exists()
+
+
+def test_migration_retries_after_copying_read_only_git_objects(tmp_path, monkeypatch):
+    from chaathans import windows_data
+
+    old = tmp_path / "Chaathans"
+    with closing(Store(old)):
+        pass
+    obj = old / "sessions/chat/.git/objects/aa/blob"
+    obj.parent.mkdir(parents=True)
+    obj.write_bytes(b"keep")
+    obj.chmod(stat.S_IREAD)
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", unavailable)
+        with pytest.raises(sqlite3.OperationalError, match="disk full"):
+            windows_data.migrate(tmp_path)
+    assert not (tmp_path / ".ChaathansData-migration").exists()
+    windows_data.migrate(tmp_path)
+    for path in (obj, tmp_path / "ChaathansData" / obj.relative_to(old)):
+        assert path.read_bytes() == b"keep"
+        assert not path.stat().st_mode & stat.S_IWRITE
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to delete read-only files")
+def test_migration_cleanup_never_changes_a_hard_link_target(tmp_path):
+    from chaathans import windows_data
+
+    original = tmp_path / "original"
+    original.write_bytes(b"untouched")
+    stage = tmp_path / "workspace"
+    stage.mkdir()
+    (stage / "linked").hardlink_to(original)
+    original.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(PermissionError):
+            windows_data.remove_stage(stage)
+        assert original.read_bytes() == b"untouched"
+        assert not original.stat().st_mode & stat.S_IWRITE
+    finally:
+        original.chmod(stat.S_IWRITE)
 
 
 def test_migration_never_clears_unknown_staging_data(tmp_path, monkeypatch):

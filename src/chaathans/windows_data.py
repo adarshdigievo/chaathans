@@ -1,8 +1,10 @@
 """Copy a legacy workspace out of Squirrel's replaceable installation directory."""
 
+import os
 import shutil
 import sqlite3
 import stat
+import sys
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -15,6 +17,29 @@ def check_path(path):
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise RuntimeError(f"Cannot migrate a linked workspace path: {path}")
+    return info
+
+
+def remove_stage(stage):
+    check_path(stage)
+
+    def retry_unlink(function, name, error):
+        # copytree preserves the read-only bit on Git objects. Only clear it
+        # on a private staged copy, never on a link to the original file.
+        if os.name != "nt" or function is not os.unlink or not isinstance(error, PermissionError):
+            raise error
+        path = Path(name)
+        info = check_path(path)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+            raise error
+        path.chmod(stat.S_IWRITE)
+        path.unlink()
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(stage, onexc=retry_unlink)
+    else:
+        shutil.rmtree(stage, onerror=lambda func, name, exc: retry_unlink(func, name, exc[1]))
 
 
 @contextmanager
@@ -34,8 +59,7 @@ def staging_directory(local):
         if marker.stat().st_size != len(signature) or marker.read_bytes() != signature:
             raise RuntimeError(f"Unknown migration marker in {root}.")
         if "workspace" in entries:
-            check_path(stage)
-            shutil.rmtree(stage)
+            remove_stage(stage)
     else:
         with marker.open("xb") as stream:
             stream.write(signature)
@@ -43,8 +67,7 @@ def staging_directory(local):
         yield stage
     finally:
         if stage.exists():
-            check_path(stage)
-            shutil.rmtree(stage)
+            remove_stage(stage)
         marker.unlink()
         root.rmdir()
 
