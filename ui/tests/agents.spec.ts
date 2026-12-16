@@ -554,7 +554,7 @@ test("browser and computer setup use the native MCP catalog without enabling a s
   await setup.click();
   await page.getByRole("button",{name:"Set up browser tools"}).click();
   await expect(dialog.getByLabel("Name",{exact:true})).toHaveValue("Playwright");
-  await dialog.getByRole("button",{name:"Save",exact:true}).click();
+  await dialog.getByRole("button",{name:"Save disabled",exact:true}).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(async()=>{
     const {extensions} = await (await page.request.get(origin(page)+"/api/state", {headers:{"X-Chaathans-View":"summary"}})).json();
@@ -1421,7 +1421,7 @@ test("an unlisted saved model can be cleared without typing or changing it on vi
 test("an existing PR edit shows its target and the checkout where Apply saved it", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const chat = await post(page,"/api/chats",{title:"Review feedback"});
-  const writer = run({id:"pr-feedback",chat_id:chat.id,origin:"watch",github_work:"feedback_fix",status:"completed"});
+  const writer = run({id:"pr-feedback",chat_id:chat.id,origin:"watch",github_work:"feedback_fix",status:"running"});
   const approval:Json = {id:"edit-pr",chat_id:chat.id,run_id:writer.id,kind:"file_edit",status:"pending",
     path:"tests/parser.py",title:"Edit tests/parser.py",description:"Open owner/parser on topic, then apply this draft.",
     feedback_target:{repository:"owner/parser",branch:"topic",revision:"a".repeat(40)},diff:"@@ -1 +1 @@\n-old\n+new",created_at:stamp};
@@ -1436,6 +1436,18 @@ test("an existing PR edit shows its target and the checkout where Apply saved it
   const card = page.getByRole("region",{name:approval.title,exact:true});
   await expect(card.getByText(/find or prepare a local checkout/)).toBeVisible();
   await expect(card.getByText("topic",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Chat settings",exact:true}).click();
+  const settings = page.getByRole("dialog",{name:"Chat settings"});
+  await expect(settings.getByRole("button",{name:"Archive chat"})).toBeDisabled();
+  await expect(settings).toContainText("Finish or stop this chat’s active work");
+  await expect(settings.getByRole("button",{name:"Review approval",exact:true})).toHaveCount(0);
+  writer.status = "completed";
+  await page.reload();
+  await page.getByRole("button",{name:"Chat settings",exact:true}).click();
+  await expect(settings).toContainText("Resolve the pending approval");
+  await settings.getByRole("button",{name:"Review approval",exact:true}).press("Enter");
+  await expect(settings).toHaveCount(0);
+  await expect(card).toBeFocused();
   await expect(card.getByText(/then apply this draft/)).toHaveCount(0);
   await card.getByRole("button",{name:"View diff"}).click();
   const panel = page.getByRole("complementary",{name:"Inspector"});
@@ -1605,7 +1617,8 @@ test("a completed turn can request one independent review, labelled by reviewer"
   await expect(requestReview.getByText("Request independent review", {exact:true})).toBeVisible();
   const copyBox = (await copyButton.boundingBox())!;
   const reviewBox = (await requestReview.boundingBox())!;
-  expect(Math.abs(reviewBox.width - copyBox.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(reviewBox.height - copyBox.height)).toBeLessThanOrEqual(1);
+  expect(reviewBox.x).toBeGreaterThanOrEqual(copyBox.x + copyBox.width);
   expect(Math.abs(reviewBox.y - copyBox.y)).toBeLessThanOrEqual(1);
   await page.getByRole("region", {name:"Chat transcript"}).screenshot({path:info.outputPath("chat-run-actions.png")});
   await page.keyboard.press("Enter");
@@ -1905,6 +1918,16 @@ test("a browser client explains how its headless host is updated", async ({
   await expect(page.locator("pre.source")).toContainText("uv tool upgrade chaathans");
   await expect(page.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
   await expect(page.getByLabel("Check automatically")).toHaveCount(0);
+  await section(page, "About").click();
+  const version = "Chaathans host " + health.version;
+  await expect(page.getByText(version, {exact:true})).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {value:{
+      writeText: async (text:string) => { document.body.dataset.copiedVersion = text; },
+    }});
+  });
+  await page.getByRole("button", {name:"Copy version"}).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied-version", version);
 });
 
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
@@ -2006,9 +2029,9 @@ test("the desktop updater shows controls for its state and is polled only while 
   expect((await updater()).automatic).toBe(false);
 
   await page.getByRole("button", { name: "Check for updates" }).click();
-  await expect(page.getByText("Version 1.4.0 · Checked just now")).toBeVisible();
-  const offer = page.locator(".record", { hasText: "Version 1.5.0" });
-  await expect(offer.locator(".tag")).toHaveText("Available");
+  await expect(page.getByText("1.4.0 installed → 1.5.0 available · Checked just now")).toBeVisible();
+  const offer = page.locator(".record", { hasText: "Release notes" });
+  await expect(offer.locator(".tag")).toHaveCount(0);
   await expect(offer.getByRole("listitem")).toHaveText("Faster reviews");
   await expect(page.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
 
@@ -2103,6 +2126,7 @@ test("a watch can target the correct same-named project by folder using the keyb
   });
   await page.goto(workspace.url);
   await page.goto(origin(page)+"/#/watches");
+  await page.getByRole("button",{name:"All watches",exact:true}).click();
   await page.getByRole("button",{name:"New watch",exact:true}).click();
   const dialog=page.getByRole("dialog",{name:"New watch",exact:true});
   const start=dialog.getByRole("button",{name:"Start watching",exact:true});
@@ -2127,6 +2151,7 @@ test("organization watches send only the chosen organization scope", async ({pag
   const project=await post(page,"/api/projects",{path:folder});
   await page.goto(origin(page)+"/#/watches");
   await page.reload();
+  await page.getByRole("button",{name:"All watches",exact:true}).click();
   await page.getByRole("button",{name:"New watch"}).click();
   const dialog=page.getByRole("dialog",{name:"New watch"});
   await dialog.getByRole("combobox",{name:"Watch source",exact:true}).selectOption("github_notifications");
@@ -4762,7 +4787,7 @@ test("a stale saved effort is hidden once the selected model reports fixed reaso
   await expect(trigger).not.toContainText(/high/i);
   await expect(trigger).toHaveAttribute("title",/default reasoning effort/);
   await trigger.click();
-  await expect(page.getByRole("dialog").getByRole("group",{name:"Reasoning effort"})).toHaveCount(0);
+  await expect(page.getByRole("dialog").getByRole("group",{name:"Reasoning effort"}).getByRole("radio")).toHaveCount(0);
 });
 
 test("choosing a model from the first signed-in agent binds workspace and project overrides to that connector", async ({page,workspace})=>{
@@ -4942,7 +4967,7 @@ for (const width of [1180, 320]) {
     await expect(list.getByRole("heading")).toHaveCount(2);
     await list.locator("details").first().locator("summary").press("Enter");
     await expect(list.getByText(prompt,{exact:true})).toBeVisible();
-    await list.getByRole("button",{name:"Start draft"}).first().press("Enter");
+    await list.getByRole("button",{name:"Open draft"}).first().press("Enter");
     const message=page.getByRole("textbox",{name:"Message",exact:true});
     await expect(message).toHaveValue(prompt);
     await expect(page.getByRole("link",{name:"Chat · "+source.title})).toBeVisible();
@@ -5128,7 +5153,7 @@ for (const [scope,width,height,placement] of [
   ["new project",1180,800,"below"],
   ["new one-off",1024,600,"below"],
   ["new one-off",360,800,"below"],
-  ["new one-off",375,560,"below"],
+  ["new one-off",375,560,"sheet"],
   ["new one-off",760,320,"centered"],
   ["existing",1180,800,"above"],
 ] as const) test(`Antigravity discovery keeps the ${scope} chat picker ${placement} at ${width}×${height}`, async ({page,workspace}) => {
@@ -5176,6 +5201,9 @@ for (const [scope,width,height,placement] of [
       if (width===1180) expect(button.top).toBeGreaterThan(height-button.bottom);
       expect(bounds.top-button.bottom).toBeGreaterThanOrEqual(0);
       expect(bounds.top-button.bottom).toBeLessThanOrEqual(12);
+    } else if (placement==="sheet") {
+      expect(bounds.height).toBeGreaterThanOrEqual(360);
+      expect(height-bounds.bottom).toBeLessThanOrEqual(12);
     } else if (placement==="above") {
       expect(button.top-bounds.bottom).toBeGreaterThanOrEqual(0);
       expect(button.top-bounds.bottom).toBeLessThanOrEqual(12);
@@ -5191,7 +5219,7 @@ for (const [scope,width,height,placement] of [
     const last=picker.getByRole("button",{name:"Antigravity model 17",exact:true});
     await last.click();
     await picker.getByRole("radio",{name:"High",exact:true}).check();
-    if (width===375) {
+    if (width===375 || width===360) {
       // Additional effort controls must leave at least one full model row usable.
       const list=picker.locator(".model-results");
       const rowHeight=await last.evaluate(el=>el.getBoundingClientRect().height);
@@ -5418,9 +5446,11 @@ test("Astra offers its own advertised efforts on the first frame while selected-
     });
     expect(firstFrame.choices).toEqual(["Default","High","Extra high"]);
     console.info("Astra effort controls visible on first frame (ms):", firstFrame.milliseconds);
+    await dialog.getByRole("radio",{name:"High",exact:true}).check();
     await dialog.getByRole("button",{name:"Fixed effort",exact:true}).click();
-    await expect(dialog.getByRole("group",{name:"Reasoning effort"})).toHaveCount(0);
+    await expect(dialog.getByRole("group",{name:"Reasoning effort"}).getByRole("radio")).toHaveCount(0);
     await dialog.getByRole("button",{name:"Astra",exact:true}).click();
+    await expect(dialog.getByRole("radio",{name:"High",exact:true})).toBeChecked();
     await dialog.getByRole("radio",{name:"Extra high"}).check();
     finish();
     await dialog.getByRole("button",{name:"Use selection"}).click();
@@ -5429,7 +5459,7 @@ test("Astra offers its own advertised efforts on the first frame while selected-
     await expect(dialog.getByRole("radio",{name:"Extra high"})).toBeChecked();
     await dialog.getByRole("button",{name:"Fixed effort",exact:true}).click();
     await expect(dialog.getByRole("button",{name:"Newly reported model"})).toBeVisible();
-    await expect(dialog.getByRole("group",{name:"Reasoning effort"})).toHaveCount(0);
+    await expect(dialog.getByRole("group",{name:"Reasoning effort"}).getByRole("radio")).toHaveCount(0);
     await dialog.getByRole("button",{name:"Missing confirmation"}).click();
     await expect(dialog.getByRole("button",{name:"Last reported model"})).toBeVisible();
     await expect(dialog.getByRole("radio",{name:"High",exact:true})).toBeVisible();
@@ -6139,6 +6169,21 @@ test("setup reuses a registered project, explains idle work, and can skip import
   await expect.poll(async()=>(await load()).projects.find((p:Json)=>p.id===project.id))
     .toMatchObject({role:"Maintainer",initiative:"high"});
   await expect(setup.getByRole("button",{name:"Continue"})).toBeEnabled();
+  const limits = setup.locator(".setup-limits");
+  await expect(limits).toContainText("No daily limit");
+  await limits.locator("summary").press("Enter");
+  const perDay = limits.getByRole("combobox",{name:"Per day"});
+  await expect(perDay).toHaveValue("0");
+  const headingLeft = await setup.getByText("High",{exact:true}).evaluate(e=>e.getBoundingClientRect().left);
+  const summaryLeft = await limits.locator("summary span").first().evaluate(e=>e.getBoundingClientRect().left);
+  expect(Math.abs(headingLeft-summaryLeft)).toBeLessThanOrEqual(1);
+  await perDay.selectOption("custom");
+  const cap = limits.getByRole("spinbutton");
+  await cap.fill("6");
+  await cap.press("Enter");
+  await expect(perDay).toHaveValue("6");
+  await perDay.selectOption("0");
+  await expect.poll(async()=>(await load()).preferences.background_daily_limit).toBe(0);
   await page.screenshot({path:info.outputPath("setup-maintainer.png")});
   await setup.getByRole("button",{name:"Continue"}).press("Enter");
   await expect(setup.getByRole("heading",{name:"Bring in previous chats"})).toBeFocused();
@@ -6599,7 +6644,7 @@ test("notebook schedule setup offers pages in scope, persists the selection and 
   await expect(destination.getByRole("option",{name:"Team / Results"})).toHaveCount(1);
   await expect(destination.getByRole("option",{name:"Private log"})).toHaveCount(0);
   await destination.selectOption(global.id+"/"+log.id);
-  await dialog.getByRole("button",{name:"Start watching"}).click();
+  await dialog.getByRole("button",{name:"Create schedule"}).click();
   await expect(dialog).toHaveCount(0);
   const watch=(await hostState(page)).watches.find((w:Json)=>w.prompt==="Summarize the local calculation.");
   expect(watch.notebook_target).toEqual({extension_id:global.id,page_id:log.id});

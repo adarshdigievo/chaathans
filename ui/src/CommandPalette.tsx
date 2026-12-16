@@ -64,6 +64,21 @@ function results(groups: Group[], query: string): Group[] {
   }).filter(group => group.items.length).sort((a, b) => b.score - a.score);
 }
 
+function highlight(value: string, query: string) {
+  const needle = query.trim();
+  if (!needle) return value;
+  // Match against the original string. Lowercasing can change UTF-16 offsets.
+  const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = [];
+  let offset = 0;
+  for (const match of value.matchAll(new RegExp(literal, "giu"))) {
+    const i = match.index;
+    parts.push(value.slice(offset, i), <mark key={i}>{match[0]}</mark>);
+    offset = i + match[0].length;
+  }
+  return [...parts,value.slice(offset)];
+}
+
 export function CommandPalette({ projects, chats, go, digestEnabled, githubWatcherEnabled, openProject, openSettings, close }: {
   githubWatcherEnabled: boolean; digestEnabled: boolean; projects: Project[]; chats: Chat[]; go: (route: Route) => void;
   openProject: () => void; openSettings: () => void; close: () => void;
@@ -151,8 +166,8 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
           {group.items.map(item => <button key={item.key} id={id(item)} role="option" type="button" tabIndex={-1}
             title={item.scope ? item.title + " · " + item.scope : item.title} aria-selected={item.key === active?.key} onMouseDown={e => e.preventDefault()}
             onPointerMove={e => { if (e.pointerType === "mouse") setSelected(item.key); }} onClick={() => choose(item)}>
-            <item.icon aria-hidden="true"/><span>{item.title}</span>
-            {item.scope && <small>{item.scope}</small>}
+            <item.icon aria-hidden="true"/><span>{highlight(item.title,query)}</span>
+            {item.scope && <small>{highlight(item.scope,query)}</small>}
           </button>)}
         </div>)}
       </div>

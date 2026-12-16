@@ -10,12 +10,17 @@ export function holdingTranscriptPosition(viewport: HTMLElement) {
 }
 
 /** Reveal a deep link without scrolling the sidebar, composer, or document. */
-export function focusTranscriptTarget(target: HTMLElement, align: "start" | "center") {
+export function focusTranscriptTarget(target: HTMLElement, align: "start" | "center", revealThrough?: HTMLElement) {
   const viewport = target.closest<HTMLElement>(".transcript-scroll");
   if (!viewport) return;
   target.focus({preventScroll: true});
   const rect = target.getBoundingClientRect();
   const inset = align === "center" ? Math.max(0, (viewport.clientHeight - rect.height) / 2) : 0;
-  viewport.scrollTop += rect.top - viewport.getBoundingClientRect().top - viewport.clientTop - inset;
+  const bounds = viewport.getBoundingClientRect();
+  const start = rect.top - bounds.top - viewport.clientTop - inset;
+  const end = revealThrough?.getBoundingClientRect().bottom;
+  // Keep the beginning of a long report visible instead of skipping several screens.
+  const overflow = end === undefined ? 0 : end - rect.top + 8 - viewport.clientHeight;
+  viewport.scrollTop += start + (overflow > 0 && overflow < viewport.clientHeight / 2 ? overflow : 0);
   links.set(viewport, { target, top: viewport.scrollTop });
 }

@@ -33,6 +33,11 @@ async function copyText(text: string) {
   }
 }
 
+const actionNames: Record<string, string> = {
+  "Copy response":"Copy", "Quote in reply":"Quote", "Inspect run":"Inspect",
+  "Request independent review":"Request review", "Queuing review":"Queuing review",
+};
+
 export function ChatActionButton({icon: Icon, label, hint = label, className = "", ...props}: Pick<
   ButtonHTMLAttributes<HTMLButtonElement>, "className" | "disabled" | "onClick" | "aria-expanded"
 > & {
@@ -43,6 +48,7 @@ export function ChatActionButton({icon: Icon, label, hint = label, className = "
     onFocus={() => setDismissed(false)} onPointerEnter={() => setDismissed(false)}
     onKeyDown={e => { if (e.key === "Escape") setDismissed(true); }}>
     <Icon aria-hidden="true"/>
+    {actionNames[label] && <span className="response-label" aria-hidden="true">{actionNames[label]}</span>}
     {!dismissed && <span className="chat-action-hint" aria-hidden="true">{hint}</span>}
   </button>;
 }

@@ -1,6 +1,6 @@
 import { Brain } from "lucide-react";
 import { useEffect, useState } from "react";
-import { toolCallKey, updateActionHeader, type ActionHeader } from "./agentObservations";
+import { toolStatus, toolCallKey, updateActionHeader, type ActionHeader } from "./agentObservations";
 import { progressTool } from "./progressIcons";
 import type { Approval, Message, RunEvent } from "./types";
 
@@ -126,7 +126,9 @@ export function RunProgress({rows, showAll}: {rows: ProgressRow[]; showAll?: boo
       const title = row.action.title || label;
       return <li key={row.key}>
         <Icon aria-hidden="true"/><span><span className="sr-only">{title === "Tool call" ? "" : "Tool call. "}</span><span>{title}</span>
-          {row.action.status === "failed" && <small className="progress-failure">Failed</small>}</span>
+          <small className={row.action.status === "failed" || row.action.exitCode || row.action.signal ? "progress-failure" : "progress-state"}>
+            {toolStatus(row.action, !showAll)}
+          </small></span>
       </li>;
     })}</ol>
   </div>;

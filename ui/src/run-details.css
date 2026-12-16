@@ -140,3 +140,6 @@
 .review-report-body {min-width:0;overflow-wrap:anywhere}
 .review-report-body .prose {margin-block:8px}
 .earlier-watch-result summary {cursor:pointer;color:var(--muted)}
+
+.progress-state,.progress-failure {margin-inline-start:8px;font-size:var(--text-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.progress-state {color:var(--muted)}

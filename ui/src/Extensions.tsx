@@ -318,7 +318,14 @@ export function ExtensionSettings({
         </section>
       ))}
       </div>
-      {!showBuiltin && !showGitHub && !groups.length && <p role="status" className="meta">No extensions match “{query}”.</p>}
+      {!showBuiltin && !showGitHub && !groups.length && <div className="extension-empty">
+        <p role="status" className="meta">No extensions match “{query}”.</p>
+        <div className="actions">
+          <button className="text-button" onClick={()=>setQuery("")}>Clear search</button>
+          <button className="secondary" onClick={()=>{setQuery("");open("skill");}}>Add skill</button>
+          <button className="secondary" onClick={()=>{setQuery("");open("mcp");}}>Add server</button>
+        </div>
+      </div>}
       {!dialog && error && (
         <p className="inline-error" role="alert">
           {error}
@@ -522,8 +529,7 @@ export function ExtensionSettings({
               )}
               {dialog === "mcp" && (
                 <p className="meta">
-                  Local commands use your OS account. New servers start
-                  disabled. Enable only servers you trust for interactive work.
+                  Local commands run under your OS account. New servers start disabled. Review the configuration and test the connection before enabling a server you trust.
                 </p>
               )}
               {error && (
@@ -540,7 +546,7 @@ export function ExtensionSettings({
                     ? preview
                       ? "Import components"
                       : "Preview contents"
-                    : "Save"}
+                    : dialog === "mcp" ? "Save disabled" : "Save"}
                 </button>
               </div>
             </form>

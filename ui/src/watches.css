@@ -107,3 +107,7 @@
   .watch-actions .watch-icon-action { min-width: 44px; }
   .watch-history { gap: 2px 12px; }
 }
+
+.watch-row .watch-summary {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--text)}
+.schedule-preview {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;justify-content:space-between;line-height:1.5;margin:0 0 12px}
+.schedule-preview button {font-size:var(--text-small);padding:0;min-height:0;color:var(--accent)}

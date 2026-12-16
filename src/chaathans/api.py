@@ -7,6 +7,7 @@ import hashlib
 import os
 import secrets
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -1063,6 +1064,11 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.post("/api/runs/{identifier}/answer")
     async def answer(identifier: str, body: dict):
         return host().answer(identifier, body)
+
+    @app.get("/api/schedules/preview")
+    async def schedule_preview(cron: str = Query(max_length=256), zone: str = Query(max_length=128)):
+        due = await asyncio.to_thread(schedules.next_occurrence, cron.strip(), zone.strip(), datetime.now(timezone.utc))
+        return {"next_run": due}
 
     @app.post("/api/watches", status_code=201)
     async def create_watch(request: WatchCreate):

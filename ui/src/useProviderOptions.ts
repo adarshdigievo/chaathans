@@ -175,7 +175,9 @@ export function useProviderOptions(provider: Provider | undefined, model: string
       o.id && o.type === "select" && !["model","thought_level","permissions","mode"].includes(o.category ?? "") &&
       !["permissions","mode","allow_all"].includes(o.id)
         ? [{id:o.id,name:o.name || o.id,description:o.description,choices:optionChoices(o)}] : []);
-    return {ordinarySettings, models, efforts, displayModel, defaultEffort, modeSettings, unavailable: exact?.source === "unavailable",
+    const configured = option(cache.get(keyFor(family, ""))?.value, "model")?.currentValue ?? saved?.default_model;
+    const configuredName = typeof configured === "string" ? models.find(m=>m.value===configured)?.name || configured : undefined;
+    return {ordinarySettings, models, efforts, configuredName, displayModel, defaultEffort, modeSettings, unavailable: exact?.source === "unavailable",
       live: exact?.source === "live", reportedModels: exact?.source === "live" && !!option(exact, "model"), loading,
       effortsKnown, loadingEfforts: loading && !effortsKnown,
       detail: id ? exact?.detail ?? "Loading choices from the agent…" : "Choose an available agent to see its choices."};

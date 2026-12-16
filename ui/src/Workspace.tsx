@@ -1,3 +1,4 @@
+import { cadence, scheduleTime } from "./scheduleTime";
 import { DestinationField, projectChoices } from "./DestinationField";
 import { ProjectExperiments } from "./ProjectExperiments";
 import { ProjectEditor } from "./ProjectEditor";
@@ -544,12 +545,12 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
           onClick={() => setAdding(jobsOnly || chat || !data.projects.length ? "schedule" : "file")}
         >
           <Plus />
-          {chat ? "New schedule" : "New watch"}
+          {jobsOnly || chat ? "New schedule" : "New watch"}
         </button>}
         </div>
       </div>
       {workspace && <div className="seg" role="group" aria-label="Show watches">
-        <button type="button" aria-pressed={jobsOnly} onClick={() => a.go({view:"watches"})}>Recurring jobs</button>
+        <button type="button" aria-pressed={jobsOnly} onClick={() => a.go({view:"watches"})}>Schedules</button>
         <button type="button" aria-pressed={!jobsOnly} onClick={() => a.go({view:"watches", allWatches:true})}>All watches</button>
       </div>}
       {project && !chat && <ProjectMeetingReminders key={project.id} projectId={project.id}
@@ -564,11 +565,11 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
       {watches.length === 0 ? (
         <Empty
           icon={Bell}
-          title={jobsOnly ? "No recurring jobs yet" : chat ? "No schedules yet" : "No watches yet"}
+          title={jobsOnly ? "No schedules yet" : chat ? "No schedules yet" : "No watches yet"}
           action={!chat && !canCreate ? "Start a chat" : undefined}
           act={() => a.go({view:"new"})}
         >
-          {jobsOnly ? (canCreate ? "Use New watch to schedule a recurring task." : "Start a chat to schedule a recurring task.")
+          {jobsOnly ? (canCreate ? "Use New schedule to set up a recurring task." : "Start a chat to schedule a recurring task.")
             : chat ? "Schedule a task to receive results in this chat." : canCreate
             ? "Schedule a task in a chat or watch a project for changes."
             : "Start a chat to schedule research, or open a project to watch its files and GitHub activity."}
@@ -586,7 +587,7 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
                 const automatic = w.enabled && initiative !== "no" && (w.kind !== "initiative" || (owner?.experiments_enabled ?? initiative === "high"));
                 const rateLimited = automatic && !!w.github_retry_at;
                 const stateLabel = !w.enabled ? "Paused" : initiative === "no" ? "Workspace initiative off"
-                  : rateLimited ? "GitHub rate limit" : automatic ? "Watching" : "Project experiments off";
+                  : rateLimited ? "GitHub rate limit" : automatic ? (w.kind === "schedule" ? "Schedule active" : "Watching") : "Project experiments off";
                 const StatusIcon = rateLimited ? Clock3 : automatic ? Radio : w.enabled ? CircleSlash : CirclePause;
                 const CheckIcon = w.example_check?.outcome === "passed" ? CircleCheck : w.example_check?.outcome === "failed" ? CircleX : CircleHelp;
                 const assessment = w.last_run_id ? assessments.get(w.last_run_id) : undefined;
@@ -594,7 +595,7 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
                 const scheduleError = scheduledOutcome && ["blocked","failed","interrupted"].includes(scheduledOutcome.status);
                 const source = w.kind === "schedule" ? [w.cron, w.timezone].filter(Boolean).join(" · ") : w.organization || w.repository || w.path;
                 const mode = w.kind === "github_notifications" && (w.inbox_mode === "assigned" ? "Issues assigned to me" : w.inbox_mode === "maintainer" ? "Issues, PRs and review feedback" : w.inbox_mode === "contributor" ? "Feedback on my PRs" : "Mentions and reviews");
-                const status = scheduledOutcome ? (scheduledOutcome.status === "completed" ? "Result ready" : runStatusLabel(scheduledOutcome.status))
+                const status = scheduledOutcome ? (scheduledOutcome.status === "completed" ? "Last run completed" : "Last run · " + runStatusLabel(scheduledOutcome.status))
                   : w.last_status === "baseline" ? "Baseline saved" : w.last_status === "queued" && assessment ? "Trigger recorded" : (w.last_status || "Waiting for changes").replaceAll("_", " ");
                 const openChat = async (): Promise<Route> => {
                   const result = await api<{chat:Chat; run_id:string | null}>("/watches/"+w.id+"/chat", "POST", {});
@@ -612,7 +613,7 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
                   <div className="watch-outcome-line">
                     <div className="watch-outcome">
                       <strong className={scheduleError ? "watch-run-error" : undefined}>{status}</strong>
-                      <ReportLink {...chatLink} className="watch-result" source={"watch:"+w.id}>Open chat<ArrowRight aria-hidden="true"/></ReportLink>
+                      <ReportLink {...chatLink} className="watch-result" source={"watch:"+w.id}>{scheduledOutcome ? "Open result" : "Open chat"}<ArrowRight aria-hidden="true"/></ReportLink>
                     </div>
                     <div className="watch-actions">
                       <button
@@ -659,11 +660,13 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
                         onClick={() => setEditing(w)}><Pencil aria-hidden="true" />Edit schedule</button>}
                     </div>
                   </div>
+                  {scheduledOutcome?.status === "completed" && scheduledOutcome.summary &&
+                    <p className="watch-note watch-summary" title={scheduledOutcome.summary}>{scheduledOutcome.summary}</p>}
                   <div className="watch-history">
-                    {source && <span><code>{source}</code></span>}
+                    {source && <span>{w.kind === "schedule" ? <span title={source}>{[cadence(w.cron),w.timezone].filter(Boolean).join(" · ")}</span> : <code>{source}</code>}</span>}
                     {mode && <span>{mode}</span>}
                     <span>{w.last_checked_at ? <>Last checked <time dateTime={w.last_checked_at} title={new Date(w.last_checked_at).toLocaleString()}>{relative(w.last_checked_at).toLowerCase()}</time></> : "Awaiting first check"}</span>
-                    {automatic && w.next_check_at && <span>Next {w.kind === "schedule" ? "run" : "check"} <time dateTime={w.next_check_at} title={new Date(w.next_check_at).toLocaleString()}>{new Date(w.next_check_at).toLocaleString(undefined, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</time></span>}
+                    {automatic && w.next_check_at && <span>Next {w.kind === "schedule" ? "run" : "check"} <time dateTime={w.next_check_at} title={new Date(w.next_check_at).toLocaleString()}>{scheduleTime(w.next_check_at, w.kind === "schedule" ? w.timezone : undefined)}</time></span>}
                   </div>
                   {w.example_check && <div className="watch-check" data-outcome={w.example_check.outcome}>
                     <CheckIcon aria-hidden="true"/>
@@ -709,6 +712,33 @@ export function WatchesPane({ data, project, actions: a, selectedWatch, chat, al
     </div>
   );
 }
+function SchedulePreview({cron,zone,setCron}: {cron:string; zone:string; setCron:(value:string)=>void}) {
+  const [preview, setPreview] = useState<{key:string; due?:string; error?:string}>();
+  const key = new URLSearchParams({cron:cron.trim(),zone:zone.trim()}).toString();
+  const complete = !!(cron.trim() && zone.trim());
+  useEffect(() => {
+    if (!complete) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api<{next_run:string}>("/schedules/preview?"+key,"GET",undefined,controller.signal);
+        if (!controller.signal.aborted) setPreview({key,due:result.next_run});
+      } catch (cause) {
+        if (!controller.signal.aborted) setPreview({key,error:asText(cause)});
+      }
+    },250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [key,complete]);
+  const current = preview?.key === key ? preview : undefined;
+  return <div className="schedule-preview">
+    <span role="status" className={current?.error ? "inline-error" : "meta"}>
+      {current?.error || (current?.due ? <>{cadence(cron)} · Next run <time dateTime={current.due}>{scheduleTime(current.due,zone.trim())}</time></>
+        : complete ? "Checking schedule…" : "Enter a cron expression and timezone.")}
+    </span>
+    {cron.trim() !== "0 9 * * 1-5" && <button className="text-button" type="button" onClick={()=>setCron("0 9 * * 1-5")}>Use weekdays at 09:00</button>}
+  </div>;
+}
+
 function ScheduleFields({prompt, setPrompt, cron, setCron, zone, setZone, webResearch, setWebResearch, focus}: {
   prompt:string; setPrompt:(v:string)=>void; cron:string; setCron:(v:string)=>void;
   zone:string; setZone:(v:string)=>void; focus?:boolean;
@@ -719,6 +749,7 @@ function ScheduleFields({prompt, setPrompt, cron, setCron, zone, setZone, webRes
     <Field label="Agent instruction"><textarea data-dialog-focus={focus || undefined} required rows={3} value={prompt} onChange={e=>setPrompt(e.target.value)} /></Field>
     <Field label="Cron schedule"><input required value={cron} onChange={e=>setCron(e.target.value)} /></Field>
     <Field label="Timezone"><input required value={zone} onChange={e=>setZone(e.target.value)} /></Field>
+    <SchedulePreview cron={cron} zone={zone} setCron={setCron}/>
     <div>
       <label className="extension-switch"><input type="checkbox" checked={webResearch} aria-describedby={searchHelp} onChange={e=>setWebResearch(e.target.checked)}/>Search the public web</label>
       <p className="meta" id={searchHelp}>Claude and Codex can use native search and, when connected, SerpApi.</p>
@@ -834,7 +865,7 @@ export function NewWatchDialog({ projects, chats = [], extensions = [], project,
     created(result);
   }
   return (
-    <Dialog title={chat || createChat ? "Schedule a task" : "New watch"} onClose={() => { if (!saving) close(); }} closeDisabled={saving}>
+    <Dialog title={chat || createChat ? "Schedule a task" : initialKind === "schedule" && kind === "schedule" ? "New schedule" : "New watch"} onClose={() => { if (!saving) close(); }} closeDisabled={saving}>
       <form onSubmit={submit}>
         {!chat && !createChat && <DestinationField label={project || !chats.length ? "Project" : "Destination"}
           dialogFocus required value={destination} change={value => { setDestination(value); setTarget(null); setSearchChoice(null); }}
@@ -843,7 +874,7 @@ export function NewWatchDialog({ projects, chats = [], extensions = [], project,
         {!chatSchedule && <Field label="Source">
           <select aria-label="Watch source" value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="file">Local specification file</option>
-            <option value="schedule">Scheduled agent instruction</option>
+            <option value="schedule">Schedule</option>
             <option value="github_release">GitHub releases</option>
             <option value="github_notifications">
               GitHub issues, pull requests and feedback
@@ -939,7 +970,7 @@ export function NewWatchDialog({ projects, chats = [], extensions = [], project,
             Cancel
           </button>
           <button className="primary" disabled={saving || !canStart}>
-            {chatSchedule ? "Create schedule" : "Start watching"}
+            {kind === "schedule" ? "Create schedule" : "Start watching"}
           </button>
         </div>
       </form>
@@ -949,7 +980,7 @@ export function NewWatchDialog({ projects, chats = [], extensions = [], project,
 export function Board({ data, project, actions }: PaneProps) {
   const pending = attentionItems(data).filter(item => !project || item.projectId === project.id);
   type Lane = "attention" | "active" | "results";
-  const cards: Record<Lane, { key: string; title: string; description: string; target: Route }[]> = {
+  const cards: Record<Lane, { key: string; title: string; description: string; failed?:boolean; reason?:string; target: Route }[]> = {
     attention: [], active: [], results: [],
   };
   for (const item of pending) {
@@ -965,7 +996,8 @@ export function Board({ data, project, actions }: PaneProps) {
     for (const run of runs) {
       if (decisionRuns.has(run.id) && (!activeRun(run) || run.question)) continue;
       cards[activeRun(run) ? "active" : "results"].push({key:"run-" + run.id, title: run.title || chat.title,
-        description: [projectName, runStatusLabel(run.status)].filter(Boolean).join(" · "), target: {view:"chat", id:chat.id, run:run.id}});
+        failed:run.status === "failed", reason:run.status === "failed" ? run.summary : undefined,
+        description: (run.status === "failed" ? ["Failed", projectName] : [projectName, runStatusLabel(run.status)]).filter(Boolean).join(" · "), target: {view:"chat", id:chat.id, run:run.id}});
     }
     if (!runs.length && !pending.some(item => item.chatId === chat.id)) {
       cards.results.push({key:"chat-" + chat.id, title:chat.title, description:[projectName, "Chat"].filter(Boolean).join(" · "), target:{view:"chat", id:chat.id}});
@@ -975,7 +1007,7 @@ export function Board({ data, project, actions }: PaneProps) {
     <div className="board">{([["attention","Needs you"], ["active","In progress"], ["results","Chats & results"]] as const).map(([lane,label]) =>
       <section key={lane} aria-label={label}><BoardLaneHeading label={label} status={lane} count={cards[lane].length}/>
         {cards[lane].map(card => <button key={card.key} onClick={() => actions.go(card.target)}>
-          <span><strong>{card.title}</strong><small>{card.description}</small></span><ArrowRight/>
+          <span><strong>{card.title}</strong><small className={card.failed ? "board-failed" : undefined}>{card.description}</small>{card.reason && <small className="board-reason">{card.reason}</small>}</span><ArrowRight/>
         </button>)}
       </section>)}
     </div>
