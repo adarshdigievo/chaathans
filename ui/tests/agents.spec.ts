@@ -6273,8 +6273,12 @@ test("setup reuses a registered project, explains idle work, and can skip import
   await expect(perDay).toHaveValue("6");
   await perDay.selectOption("0");
   await expect.poll(async()=>(await load()).preferences.background_daily_limit).toBe(0);
+  // The API can report the saved limit before setup finishes refreshing.
+  await expect(perDay).toHaveValue("0");
+  const next = setup.getByRole("button",{name:"Continue"});
+  await expect(next).toBeEnabled();
   await page.screenshot({path:info.outputPath("setup-maintainer.png")});
-  await setup.getByRole("button",{name:"Continue"}).press("Enter");
+  await next.press("Enter");
   await expect(setup.getByRole("heading",{name:"Bring in previous chats"})).toBeFocused();
   await page.screenshot({path:info.outputPath("setup-optional-import.png")});
   await setup.getByRole("button",{name:"Finish setup"}).press("Enter");
