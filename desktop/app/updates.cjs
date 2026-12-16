@@ -5,6 +5,21 @@ const { stageNative, stageAppImage } = require('./native-update.cjs');
 const { latestGitHubRelease } = require('./github-updates.cjs');
 const { downloadGitHubAsset, downloadGitHubSignature, saveGitHubInstaller } = require('./github-installer.cjs');
 
+// GitHub installs require fresh consent after a restart. Only remove our
+// automatic staging files, never user downloads or the disk image Finder opens.
+function pruneGitHubStaging(cache) {
+  const staged = /^Chaathans-\d+\.\d+\.\d+(?:-full\.nupkg|\.zip|\.AppImage)(?:\.[a-f0-9]{16}\.partial)?$/;
+  let entries;
+  try {
+    if (!fs.lstatSync(cache, {throwIfNoEntry:false})?.isDirectory()) return;
+    entries = fs.readdirSync(cache, {withFileTypes:true});
+  } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isFile() || !staged.test(entry.name)) continue;
+    try { fs.unlinkSync(path.join(cache, entry.name)); } catch { /* Retry locked files on the next launch. */ }
+  }
+}
+
 function updates({ version, platform, arch, directory, channel, appImage, msix, executablePath, squirrel, macSigned, sparkle,
   autoUpdater, drain, backup, restart, saveInstaller, openDiskImage, openReleasePage, onAvailable, fetcher = fetch }) {
   const configFile = path.join(directory, 'settings.json');
@@ -30,6 +45,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
   }
   let release, envelope, githubRelease, work, pendingUpdate;
   let cancelRequested = false, resumePending = false;
+  if (github) pruneGitHubStaging(cache);
   // Remember the offer across launches, but only trust a fresh GitHub response for downloads.
   if (github && saved.githubOffer) {
     try {

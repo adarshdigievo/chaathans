@@ -30,7 +30,7 @@ async function packages(root) {
     // Ubuntu runners can restrict unprivileged user namespaces. The installed
     // Debian package supplies the same Chromium sandbox with root ownership,
     // which cannot be preserved when a user extracts the AppImage.
-    if (!windows && require('node:child_process').spawnSync('unshare', ['--user', 'true']).status !== 0) {
+    if (!windows) {
       const helper = '/usr/lib/chaathans/chrome-sandbox';
       const bundled = path.join(dir, 'chrome-sandbox');
       const info = fs.statSync(helper);

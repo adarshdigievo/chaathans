@@ -442,6 +442,27 @@ test('cancelling a queued GitHub update or losing its release unpauses work and 
   assert.deepEqual(await fs.readdir(path.join(f.deps.directory,'github')), []);
 });
 
+test('relaunch drops abandoned update files without restoring permission to install', async t => {
+  const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
+  const first = updates(f.deps);
+  f.busy(true);
+  const offer = await first.check();
+  assert.equal((await first.updateAndRestart(offer.githubUpdateId)).status, 'waiting');
+  const cache = path.join(f.deps.directory, 'github');
+  assert.deepEqual(await fs.readdir(cache), [f.asset.name]);
+  await fs.writeFile(path.join(cache, 'Chaathans-1.9.0-full.nupkg.0123456789abcdef.partial'), 'interrupted');
+  await fs.writeFile(path.join(cache, 'Chaathans.dmg'), 'manual download');
+  await fs.writeFile(path.join(cache, 'notes.zip'), 'unrelated');
+  await fs.mkdir(path.join(cache, 'Chaathans-1.8.0-full.nupkg'));
+
+  f.busy(false);
+  const reopened = updates(f.deps);
+  await reopened.tick({draining:false, drain_tasks:0});
+  assert.equal(reopened.state().status, 'available');
+  assert.deepEqual(f.calls, ['download', 'drain:true']);
+  assert.deepEqual((await fs.readdir(cache)).sort(), ['Chaathans-1.8.0-full.nupkg', 'Chaathans.dmg', 'notes.zip']);
+});
+
 test('Squirrel never receives a package replaced during the workspace backup', async t => {
   const f = await upgradeFixture(t, {platform:'win32', arch:'x64', squirrel:true}, 'Chaathans-1.10.0-full.nupkg');
   f.deps.backup = async () => {
