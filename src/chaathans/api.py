@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import __version__, chat_lifecycle, project_lifecycle, release_research, schedules, suggestions
@@ -924,8 +924,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return host().finish(run, "cancelled", "You removed this queued follow-up.")
 
     @app.post("/api/runs/{identifier}/cancel")
-    async def cancel(identifier: str):
-        return host().cancel(identifier)
+    async def cancel(identifier: str, network_retry_at: str | None = Body(None, embed=True, min_length=1)):
+        return host().cancel(identifier, network_retry_at=network_retry_at)
 
     @app.post("/api/runs/{identifier}/review")
     async def review(identifier: str, request: ReviewCreate | None = None):

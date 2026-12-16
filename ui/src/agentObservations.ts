@@ -47,7 +47,7 @@ export function updateActionHeader(item: ActionHeader, event: RunEvent) {
   if (typeof terminal?.exit_code === "number") item.exitCode = terminal.exit_code;
   if (typeof terminal?.signal === "string") item.signal = terminal.signal;
   item.exited ||= terminal?.exited === true || item.exitCode !== undefined;
-  const stamp = Date.parse(event.created_at || "");
+  const stamp = Date.parse(event.at || event.created_at || "");
   if (item.startedMs === undefined && Number.isFinite(stamp) && ["running","in_progress"].includes(event.status as string)) {
     item.startedMs = stamp;
   }

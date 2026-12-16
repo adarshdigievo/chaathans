@@ -38,9 +38,20 @@ type Props = {
   configureTools: (preset: ToolPreset) => void;
 };
 
+export function appshotControls() {
+  const bridge = window.chaathansDesktop;
+  const mac = bridge?.platform === "darwin";
+  return {
+    screenRecording: mac && !!bridge.getAppshotSettings,
+    shortcut: !!bridge?.setAppshotShortcut,
+    visibleText: mac && !!bridge.captureWindow,
+  };
+}
+
 export function ComputerBrowserSettings({preferences, save, busy, configureTools}: Props) {
   const bridge = window.chaathansDesktop;
   const mac = bridge?.platform === "darwin";
+  const controls = appshotControls();
   const [settings, setSettings] = useState<AppshotSettings | null>(null);
   const [recording, setRecording] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
@@ -99,9 +110,9 @@ export function ComputerBrowserSettings({preferences, save, busy, configureTools
           <Camera aria-hidden="true"/>Capture a window
         </button>
       </header>
-      {mac && bridge?.getAppshotSettings && <div className="settings-row">
+      {controls.screenRecording && <div className="settings-row">
         <div><strong>Screen Recording</strong><p>{settings?.screenPermission === "denied" ? "Access denied. Allow Chaathans in System Settings, then try capturing again." : settings ? screenStatus[settings.screenPermission] : "Checking macOS permission…"}</p></div>
-        {bridge.openScreenRecordingSettings && <button type="button" className="secondary" onClick={() => {
+        {bridge?.openScreenRecordingSettings && <button type="button" className="secondary" onClick={() => {
           void bridge.openScreenRecordingSettings!().catch(cause => setError(asText(cause)));
         }}>Open System Settings</button>}
       </div>}
@@ -111,7 +122,7 @@ export function ComputerBrowserSettings({preferences, save, busy, configureTools
           checked={preferences.chat_image_previews !== false}
           onChange={event => void save({chat_image_previews:event.target.checked})}/>
       </div>
-      {bridge?.setAppshotShortcut && <div className="settings-row">
+      {controls.shortcut && <div className="settings-row">
         <div><strong>Global shortcut</strong>
           <p>{recording ? "Press a key combination. Esc cancels." : "Works while Chaathans is running, even in another app."}</p>
         </div>
@@ -127,7 +138,7 @@ export function ComputerBrowserSettings({preferences, save, busy, configureTools
       </div>}
       {hint && <p role="status" className="meta">{hint}</p>}
       {(settings?.shortcutError || (settings?.shortcut && !settings.shortcutActive)) && <p role="status" className="inline-error">{settings.shortcutError || "Shortcut inactive. Choose a different combination."}</p>}
-      {mac && bridge?.captureWindow && <div className="settings-row">
+      {controls.visibleText && <div className="settings-row">
         <div><strong>Read visible text</strong><p>Include editable text recognized in the captured image.</p></div>
         <input type="checkbox" role="switch" aria-label="Include visible text in Appshots" disabled={busy}
           checked={preferences.appshot_read_text === true} onChange={event => void save({appshot_read_text:event.target.checked})}/>

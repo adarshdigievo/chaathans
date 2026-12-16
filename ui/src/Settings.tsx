@@ -1,4 +1,4 @@
-import { SettingsSearch } from "./SettingsSearch";
+import { hasUpdateFeed, revealSetting, SettingsSearch, type SettingHit } from "./SettingsSearch";
 import { BackgroundRunLimits } from "./BackgroundRunLimits";
 import { ReportedAllowance } from "./UsageIndicator";
 import { DestinationField, projectChoices } from "./DestinationField";
@@ -49,7 +49,7 @@ Settings2,
 Undo2,
 X
 } from "lucide-react";
-import { useEffect,useId,useRef,useState } from "react";
+import { useEffect,useId,useLayoutEffect,useRef,useState } from "react";
 import { ChoiceField,Prose } from "./Chat";
 import { DisclosureSummary, Dialog,Field } from "./controls";
 import {
@@ -324,11 +324,11 @@ const UPDATE_STAGE: Partial<Record<UpdateState["status"], string>> = {
   installing: "Installing",
 };
 /** Mounted only while its tab shows, so the desktop is polled only then. */
-function Updates({ data }: { data: State }) {
+function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
   const bridge = window.chaathansDesktop;
   const native =
     bridge && typeof bridge.getUpdateState === "function" ? bridge : null;
-  const [state, setState] = useState<UpdateState | null>(null),
+  const [state, setState] = useState<UpdateState | null>(snapshot ?? null),
     [error, setError] = useState(""),
     [unread, setUnread] = useState(""),
     [pending, setPending] = useState(false);
@@ -398,7 +398,7 @@ function Updates({ data }: { data: State }) {
   const s = state.status,
     github = state.updateMode === "github",
     releasePage = github && state.githubReleasePageOnly === true,
-    feed = s !== "local" && s !== "managed",
+    feed = hasUpdateFeed(state),
     working = data.runs.some(activeRun),
     when = relative(state.lastChecked);
   const check = (text: string) => (
@@ -546,6 +546,7 @@ export function Settings({
   actions: a,
   initial = "Appearance",
   openAgentUpdates = false,
+  initialHit,
   onLeaveLinkedTab,
   onThemeChat,
   onSourceChat,
@@ -560,7 +561,8 @@ export function Settings({
   actions: Actions;
   initial?: string;
   openAgentUpdates?: boolean;
-  onLeaveLinkedTab?: (tab:string)=>void;
+  initialHit?: SettingHit;
+  onLeaveLinkedTab?: (tab:string,hit?:SettingHit)=>void;
   onThemeChat: () => void;
   onSourceChat: () => void;
   onExtensionDraft?: (text:string, project?:string) => void;
@@ -641,19 +643,24 @@ export function Settings({
     ["Updates", Download],
     ["About", Info],
   ] as const;
-  function switchTab(t: string) {
+  const [hit,setHit] = useState(initialHit);
+  useLayoutEffect(() => {
+    if (hit) revealSetting(tab,hit.title);
+  }, [tab,hit]);
+  function switchTab(t: string, selection?:SettingHit) {
     if (onLeaveLinkedTab && ((openAgentUpdates && t !== "Agents") || (initial === "Updates" && t !== "Updates"))) {
-      onLeaveLinkedTab(t);
+      onLeaveLinkedTab(t,selection);
       return;
     }
     setToolPreset(null);
     nav.current?.closest(".page-scroll")?.scrollTo({top:0, behavior:"instant"});
+    setHit(selection);
     setTab(t);
     setError("");
     setAdding(false);
   }
   const navigation = <nav ref={nav} className="settings-nav" aria-label="Settings sections">
-    <SettingsSearch select={switchTab}/>
+    <SettingsSearch select={switchTab} hostUpdates={!!data.host_update}/>
     <select className="settings-section-picker" aria-label="Settings section" value={tab} onChange={e => switchTab(e.target.value)}>
       {groups.map(([name]) => <option key={name}>{name}</option>)}
     </select>
@@ -996,7 +1003,7 @@ export function Settings({
             </Row>
           )}
           {tab === "Updates" && (window.chaathansDesktop
-            ? <Updates data={data} />
+            ? <Updates data={data} snapshot={hit?.snapshot} />
             : <HostUpdates data={data} busy={busy} act={act} />)}
           {tab === "About" && <About/>}
           {error && (

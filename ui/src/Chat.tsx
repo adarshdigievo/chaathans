@@ -1,7 +1,7 @@
 import { DiffBlock } from "./controls";
 import { suggestedPrompt } from "./suggestedPrompt";
 import { draftStorage } from "./draftStorage";
-import { AttachMenu, ComposerAgentMenu } from "./ComposerMenus";
+import { AttachMenu, ComposerAgentMenu, type ModelDefaults } from "./ComposerMenus";
 import { ChatPermissions, RegistryPermissions } from "./ChatPermissions";
 import { CommandList, composerCommands, useCommandCatalog, type ComposerCommand, type HostCommand } from "./ComposerCommands";
 import { AttachmentPreview, DraftImagePreview } from "./AttachmentPreview";
@@ -750,10 +750,11 @@ export function RunDetails({
       const answer = await api<{ outcome?: string }>(
         "/runs/" + r.id + "/" + verb,
         "POST",
-        {},
+        verb === "cancel" ? {network_retry_at:r.network_retry_at} : {},
       );
       await changed?.();
-      setFeedback(
+      if (verb === "cancel") setFeedback("");
+      else setFeedback(
         verb === "replay"
           ? "Replay: " + (answer.outcome || "complete")
           : "Queued for retry.",
@@ -894,6 +895,10 @@ export function RunDetails({
             {retryActive ? "Retry in progress" : r.helper_of ? "Retry assignment" : isReview ? "Retry review" : retryExperiment ? "Retry experiment" : "Retry turn"}
           </button>
         )}
+      {r.status === "queued" && r.network_retry_at && (
+        <button type="button" className="secondary run-retry" disabled={submittingCommand}
+          onClick={() => command("cancel")}>Cancel retry</button>
+      )}
       {feedback && (
         <p role="status" className="meta">
           {feedback}
@@ -1558,8 +1563,7 @@ export function Composer({
   openAgentSetup,
   goToQuestion,
   startsImportedSession,
-  configuredModel,
-  configuredEffort,
+  defaults,
   savedPermission,
   savedRegistryMode,
   permissionProvider,
@@ -1595,8 +1599,7 @@ export function Composer({
   openAgentSetup?: () => void;
   goToQuestion?: () => void;
   startsImportedSession?: boolean;
-  configuredModel?: string;
-  configuredEffort?: string;
+  defaults?: ModelDefaults;
   savedPermission?: PermissionMode;
   savedRegistryMode?: RegistryMode | null;
   permissionProvider?: string | null;
@@ -1790,6 +1793,8 @@ export function Composer({
   const commandMatch = /^([/$][\w.:-]*)(?:\s+([\s\S]*))?$/.exec(prose);
   const invocation = commandMatch?.[1];
   const explicitNative = selectedNative?.invocation === invocation ? selectedNative : null;
+  const configuredModel = defaults?.provider === provider ? defaults.model : undefined;
+  const configuredEffort = defaults?.provider === provider ? defaults.effort : undefined;
   const commandEffort = selection.effort || ((!selection.model || selection.model === configuredModel) ? configuredEffort : undefined);
   const catalog = useCommandCatalog(selectedAgent,scope,projectId,permission,selection.model || configuredModel,commandEffort,!!invocation);
   const commands = composerCommands(catalog.native,providerName(providers,provider),reviewable,mainChat);
@@ -1804,7 +1809,7 @@ export function Composer({
   const [delivery, setDelivery] = useState<{runId:string; mode:"steer"|"queue"}>();
   const queueSelected = queueOnly || (!!running && delivery?.runId === running.id && delivery.mode === "queue");
   const steeringRun = running && !queueSelected && running.provider === provider ? running : undefined;
-  const selectedModel = steeringRun ? runModel(steeringRun) || configuredModel : configuredModel;
+  const steeringModel = steeringRun ? runModel(steeringRun) || undefined : undefined;
   const selectedEffort = steeringRun ? runEffortName(steeringRun) || null : selection.effort ||
     ((!selection.model || selection.model === configuredModel) ? configuredEffort : undefined);
   const canPost = draft.ready && (!!text.trim() || draft.files.length > 0) && !busy && !posting && !checkingPermissions;
@@ -1917,8 +1922,8 @@ export function Composer({
       setPosting(false);
     }
   }
-  const agentProps={providers,provider,selection,openAgentSetup,configuredEffort,savedSelections:agentChoices,fullAccess:requested === "full",
-    configuredModel:selectedModel || undefined,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
+  const agentProps={providers,provider,selection,openAgentSetup,defaults,savedSelections:agentChoices,fullAccess:requested === "full",
+    steeringModel,displayEffort:selectedEffort,steering:!!steeringRun,onSelection:saveSelection};
   const attachment=<AttachMenu busy={busy || posting || !draft.ready} chooseFiles={()=>fileInput.current?.click()}
     chooseChat={()=>setPicking(true)} hasChats={related.length>0}/>;
   const sendLabel=running ? queueSelected ? "Queue follow-up" : "Steer run" : "Send message";

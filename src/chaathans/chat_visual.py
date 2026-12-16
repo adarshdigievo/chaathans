@@ -1,6 +1,7 @@
 """An optional, isolated illustration for a single assistant reply."""
 
 import re
+from html import escape
 from pathlib import Path
 
 from .acp_workspace import SECRET
@@ -32,4 +33,8 @@ def document(store, identifier):
     visual = store.get("chat_visual", identifier)
     # No extension context, page access, or host actions. Only the frame can render the source.
     preamble = Path(__file__).with_name("chat_visual.html").read_text(encoding="utf-8")
-    return render_document({"html": preamble + visual["html"]}, {})
+    # The direct parent of the untrusted document must forbid frame navigation.
+    # The workspace itself permits local previews, so keep this boundary separate.
+    wrapper = Path(__file__).with_name("chat_visual_frame.html").read_text(encoding="utf-8")
+    source = preamble + visual["html"]
+    return render_document({"html": wrapper.replace("{{source}}", escape(source))}, {})
