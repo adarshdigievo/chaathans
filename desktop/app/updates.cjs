@@ -5,7 +5,7 @@ const { stageNative, stageAppImage } = require('./native-update.cjs');
 const { latestGitHubRelease } = require('./github-updates.cjs');
 
 function updates({ version, platform, arch, directory, channel, appImage, msix, executablePath,
-  autoUpdater, drain, backup, restart, saveInstaller, openReleasePage, fetcher = fetch }) {
+  autoUpdater, drain, backup, restart, saveInstaller, openReleasePage, onAvailable, fetcher = fetch }) {
   const configFile = path.join(directory, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch { /* First launch or unreadable settings. */ }
@@ -26,6 +26,16 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     fs.renameSync(configFile + '.tmp', configFile);
   }
   let release, envelope, githubRelease, work;
+  // Remember the offer across launches, but only trust a fresh GitHub response for downloads.
+  if (github && saved.githubOffer) {
+    try {
+      if (compareVersions(saved.githubOffer.version, version) > 0) {
+        status.availableVersion = saved.githubOffer.version;
+        status.githubReleasePageOnly = saved.githubOffer.pageOnly === true;
+        set('available', 'A newer release was found on GitHub.');
+      }
+    } catch { /* Ignore an invalid version in local settings. */ }
+  }
   if (signed && saved.installedVersion === version) {
     status.message = 'Updated to version ' + version + '.';
     status.status = 'current';
@@ -46,11 +56,18 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       }
     } catch { delete saved.envelope; delete saved.waiting; save(); }
   }
+  let announced = status.availableVersion;
   function once(action) {
     if (!work) work = action().catch(error => {
       set('error', error.message || 'The update failed. Try again.');
       return state();
-    }).finally(() => { work = undefined; });
+    }).finally(() => {
+      work = undefined;
+      if (announced !== status.availableVersion) {
+        announced = status.availableVersion;
+        onAvailable?.(announced);
+      }
+    });
     return work;
   }
   async function check() {
@@ -60,15 +77,18 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       set('checking', 'Checking for a stable release.');
       if (github) {
         githubRelease = null;
-        Object.assign(status, { availableVersion: null, notes: '', progress: null, githubReleasePageOnly: false });
+        // A window opening during a refresh should still see the last known version.
         const latest = await latestGitHubRelease({ platform, arch, appImage, executablePath }, fetcher);
+        Object.assign(status, { notes: '', progress: null, githubReleasePageOnly: false });
         if (latest && compareVersions(latest.version, version) > 0) {
           githubRelease = latest;
           Object.assign(status, { availableVersion: latest.version, notes: latest.notes, githubReleasePageOnly: !latest.asset });
           set('available', latest.asset ? 'An installer is available on GitHub.' : 'View this release on GitHub to choose a download.');
         } else {
+          status.availableVersion = null;
           set('current', latest ? 'There is no newer stable release.' : 'No public release is available on GitHub yet.');
         }
+        saved.githubOffer = githubRelease && { version: githubRelease.version, pageOnly: !githubRelease.asset };
       } else {
         const record = await fetchEnvelope(secureUrl(channel.manifest), fetcher);
         if (use(record)) set('available', 'An update is available.');
@@ -79,6 +99,13 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     });
   }
   async function download() {
+    if (github && !githubRelease && status.availableVersion && ['available', 'error'].includes(status.status)) {
+      const { availableVersion, githubReleasePageOnly } = status;
+      const refreshed = await check();
+      // A changed version or action needs a new click.
+      if (refreshed.status !== 'available' || refreshed.availableVersion !== availableVersion ||
+          refreshed.githubReleasePageOnly !== githubReleasePageOnly) return refreshed;
+    }
     if (github && githubRelease && ['available', 'error'].includes(status.status)) {
       return once(async () => {
         if (githubRelease.asset) {
@@ -157,7 +184,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       await check();
     }
   };
-  let nextAuto = saved.lastChecked ? Date.parse(saved.lastChecked) + 6 * 3600 * 1000 : 0;
+  let nextAuto = saved.lastChecked ? Date.parse(saved.lastChecked) + 6 * 3600 * 1000 || 0 : 0;
   return { state, check, automatic, download, install, cancel, tick };
 }
 module.exports = { updates };

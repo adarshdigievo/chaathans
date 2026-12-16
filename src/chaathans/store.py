@@ -10,8 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .models import DEFAULT_PROJECT_ROLE
-
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -46,6 +44,23 @@ def lock_workspace(handle):
         import fcntl
 
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def backup_database(db, directory):
+    folder = directory / "backups"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    destination = folder / f"workspace-v1-{uuid4().hex}.sqlite3"
+    descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    os.close(descriptor)
+    target = sqlite3.connect(destination)
+    try:
+        db.backup(target)
+    except BaseException:
+        target.close()
+        destination.unlink(missing_ok=True)
+        raise
+    target.close()
+    return destination
 
 
 class Store:
@@ -214,6 +229,8 @@ class Store:
 
     def add(self, collection, *, identifier=None, created_at=None, updated_at=None, **fields):
         if collection == "project":
+            from .models import DEFAULT_PROJECT_ROLE
+
             fields["role_source"] = "explicit" if fields.get("role") else "default"
             fields["role"] = fields.get("role") or DEFAULT_PROJECT_ROLE
         stamp = created_at or now()
@@ -406,20 +423,7 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?)", (identifier, body))
 
     def backup(self):
-        folder = self.directory / "backups"
-        folder.mkdir(mode=0o700, exist_ok=True)
-        destination = folder / f"workspace-v1-{uuid4().hex}.sqlite3"
-        descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-        os.close(descriptor)
-        target = sqlite3.connect(destination)
-        try:
-            self.db.backup(target)
-        except BaseException:
-            target.close()
-            destination.unlink(missing_ok=True)
-            raise
-        target.close()
-        return destination
+        return backup_database(self.db, self.directory)
 
     def close(self):
         self.db.close()

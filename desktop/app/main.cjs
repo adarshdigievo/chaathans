@@ -307,6 +307,9 @@ async function setup() {
   });
   claimAgentUpdate = async id => (await post('/api/agents/updates/notice/seen', {id, surface:'desktop'})).claimed;
   updater = updates({ version: app.getVersion(), platform: process.platform, arch: process.arch,
+    onAvailable: version => {
+      if (win && !win.isDestroyed()) win.webContents.send('updates:available', version);
+    },
     directory: path.join(app.getPath('userData'), 'updates'), channel: packaged ? require('./release.json') : {},
     executablePath: process.execPath, openReleasePage: url => shell.openExternal(url),
     saveInstaller: (asset, progress) => saveGitHubInstaller(asset, progress, {

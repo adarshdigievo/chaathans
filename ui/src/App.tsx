@@ -39,6 +39,7 @@ Activity,
 Archive,
 GitPullRequest,
 ArrowRight,
+ArrowUpCircle,
 Bell,
 CalendarClock,
 Bot,
@@ -133,6 +134,28 @@ function readFailure(error: unknown) {
 function lostConnection(error: Error | null) {
   return error instanceof RequestError && (error.status === 0 || error.status === 408);
 }
+function UpdateShortcut({data, open}: {data: State; open: () => void}) {
+  const bridge = window.chaathansDesktop;
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (!bridge?.onUpdateAvailable || !bridge.getUpdateState) return;
+    let initial = true;
+    const unsubscribe = bridge.onUpdateAvailable(next => {
+      initial = false;
+      setVersion(next);
+    });
+    void bridge.getUpdateState().then(state => {
+      if (initial) setVersion(state.availableVersion);
+    }).catch(() => {});
+    return () => { initial = false; unsubscribe(); };
+  }, [bridge]);
+  const available = bridge ? version : data.host_update?.available && data.host_update.latest;
+  if (!available) return null;
+  return <button className="side-row" onClick={open}>
+    <ArrowUpCircle aria-hidden="true"/>Update to {available}
+  </button>;
+}
+
 export function App() {
   const [planRevision, setPlanRevision] = useState(0);
   const [data, setData] = useState<State | null>(null),
@@ -1068,6 +1091,7 @@ export function App() {
             <Settings2 />
             Settings
           </button>
+          <UpdateShortcut data={data} open={() => settings("Updates")} />
           <UsageIndicator providers={data.providers} selected={selectedProvider}
             anchor={quotaAnchor} visible={navigationVisible || !!quotaAnchor} />
         </div>
@@ -1305,7 +1329,7 @@ export function App() {
                 actions={actions}
                 initial={route.id==="agents" || route.id==="agent-updates" ? "Agents" : settingsTab}
                 openAgentUpdates={route.id==="agent-updates"}
-                onLeaveAgentUpdates={settings}
+                onLeaveLinkedTab={settings}
                 onThemeChat={themeChat}
                 onSourceChat={()=>openDialog("source-chat")}
                 onExtensionDraft={(text, projectId) => {

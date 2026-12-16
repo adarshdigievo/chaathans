@@ -7,6 +7,7 @@ import os
 import secrets
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -128,6 +129,11 @@ def main():
         migration.add_argument("--show-progress", action="store_true")
     agents = commands.add_parser("agents", help="Manage headless coding-agent adapters")
     agents.add_argument("action", choices=["install"])
+    commands.add_parser("doctor", help="Check the Python host, coding clients and adapters")
+    upgrade = commands.add_parser("upgrade", help="Upgrade the Python host after stopping it")
+    upgrade.add_argument("--check", action="store_true", help="Only check the latest stable version on PyPI")
+    upgrade.add_argument("--data-dir", type=Path, default=default_directory(),
+                         help="Workspace to lock and back up, as passed to serve")
     extensions = commands.add_parser("extensions", help="List or import workspace extensions")
     extensions.add_argument("--data-dir", type=Path, default=default_directory())
     catalog = extensions.add_subparsers(dest="action", required=True)
@@ -159,6 +165,16 @@ def main():
             operation.add_argument("cols", type=int)
             operation.add_argument("rows", type=int)
     args = parser.parse_args()
+    if args.command in ("doctor", "upgrade"):
+        from . import maintenance
+
+        try:
+            if args.command == "doctor":
+                parser.exit(0 if maintenance.doctor() else 1)
+            maintenance.upgrade(args)
+        except (OSError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as exc:
+            parser.exit(1, f"{exc}\n")
+        return
     default_host = args.command == "serve" and args.data_dir is None
     if args.command == "_migrate-windows-data" or (
         default_host and sys.platform == "win32" and not os.environ.get("CHAATHANS_DATA_DIR")
@@ -221,7 +237,7 @@ def main():
 
         try:
             print(f"Installed ACP adapters at {install()}")
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             parser.exit(1, f"{exc}\n")
         return
     if args.command == "_compat":

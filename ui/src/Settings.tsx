@@ -13,6 +13,7 @@ import { RegisteredAdapters } from "./RegisteredAdapters";
 import { AgentWorkPreferences } from "./AgentWorkPreferences";
 import { ReviewWorkerSettings } from "./ReviewWorkerSettings";
 import { AgentUpdates } from "./AgentUpdates";
+import { CommandStep } from "./CommandStep";
 import { MemoryConditions } from "./RunMemory";
 import { MemoryMarkdown } from "./MemoryMarkdown";
 import { useMemoryResource } from "./useMemoryResource";
@@ -238,6 +239,83 @@ export function AgentFields({
     </>
   );
 }
+function HostAdapters({sync}: {sync: () => void}) {
+  type Status = {ready: boolean; managed: boolean};
+  const [status, setStatus] = useState<Status>();
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    api<Status>("/host/adapters", "GET", undefined, controller.signal)
+      .then(setStatus).catch(() => {
+        if (!controller.signal.aborted) setError("Run chaathans doctor to check your adapters.");
+      });
+    return () => controller.abort();
+  }, []);
+  async function install() {
+    setInstalling(true);
+    setError("");
+    try {
+      setStatus(await api<Status>("/host/adapters/install", "POST", {}));
+      sync();
+    } catch (e) {
+      setError(asText(e));
+    } finally {
+      setInstalling(false);
+    }
+  }
+  return <>
+    {status?.managed && <Row title="Codex and Claude adapters" detail={status.ready
+      ? "The adapters for this version of Chaathans are installed."
+      : "Download the versions pinned by Chaathans using npm. Requires Node.js 22 or later."}>
+      {!status.ready && <button className="secondary" disabled={installing} onClick={install}>
+        {installing ? <LoaderCircle className="spin"/> : <Download/>}
+        {installing ? "Installing…" : "Install adapters"}
+      </button>}
+    </Row>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </>;
+}
+function HostUpdates({data, busy, act}: {
+  data: State; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const host = data.host_update;
+  const [automatic, setAutomatic] = useSavedPreference(host?.automatic ?? false,
+    enabled => act(() => api("/host/updates/automatic", "POST", {enabled})));
+  if (!host) return <p className="meta">Open Settings → Updates in the desktop app that runs this workspace.</p>;
+  const {checked_at, latest, available} = host;
+  const failed = host.check_failed || (checked_at && !latest);
+  const when = relative(checked_at);
+  return <>
+    <Row title="Chaathans host" detail={"Version " + host.version + (checked_at
+      ? " · Checked " + (when === "Just now" ? "just now" : when) : " · Not checked yet")}>
+      <button className="secondary" disabled={busy} onClick={() => void act(() => api("/host/updates/check", "POST"))}>
+        {busy ? <LoaderCircle className="spin"/> : <RefreshCw/>}
+        {busy ? "Checking…" : failed ? "Try again" : "Check for updates"}
+      </button>
+    </Row>
+    {failed ? <p className="inline-error" role="alert">Could not verify the latest stable release on PyPI.
+      {available && " The last successful check found version " + latest + "."}</p> :
+      <p className="meta update-status" role="status">{available ? "Version " + latest + " is available on PyPI."
+        : latest ? "No newer stable release on PyPI." : "Check PyPI for a stable release."}</p>}
+    <Row title="Check automatically" detail="Check PyPI every six hours while the workspace is open.">
+      <input type="checkbox" role="switch" aria-label="Check automatically" checked={automatic} disabled={busy}
+        onChange={e => setAutomatic(e.target.checked)}/>
+    </Row>
+    <Row title="Upgrade the Python host" detail={data.runs.some(activeRun)
+      ? "Work is running. Wait for it to finish before stopping the host."
+      : host.shell ? "Stop chaathans serve, then run the command below in " + host.shell + "."
+      : "Stop chaathans serve before upgrading. Use the terminal where you installed Chaathans."}>
+      {latest && <a className="version-guide" target="_blank" rel="noreferrer"
+        href={"https://github.com/adarshdigievo/chaathans/releases/tag/v" + latest}>View release <ExternalLink/></a>}
+    </Row>
+    {host.command ? <CommandStep action={{id:"host.upgrade", runnable:false, command:host.command,
+        detail:"This backs up the workspace database and refreshes installed adapters."}}/> :
+      <p className="meta update-note">{host.instructions} Then run <code>chaathans agents install</code>.</p>}
+    <p className="meta update-note">After the upgrade succeeds, restart <code>chaathans serve</code> with your usual options and open the new sign-in link.</p>
+    <p className="meta update-note">Run <code>chaathans doctor</code> to check Node.js, npm, coding clients and adapters.</p>
+  </>;
+}
 const UPDATE_STAGE: Partial<Record<UpdateState["status"], string>> = {
   available: "Available",
   downloading: "Downloading",
@@ -251,7 +329,6 @@ function Updates({ data }: { data: State }) {
   const native =
     bridge && typeof bridge.getUpdateState === "function" ? bridge : null;
   const [state, setState] = useState<UpdateState | null>(null),
-    [host, setHost] = useState(""),
     [error, setError] = useState(""),
     [unread, setUnread] = useState(""),
     [pending, setPending] = useState(false);
@@ -275,10 +352,6 @@ function Updates({ data }: { data: State }) {
   }
   useEffect(() => {
     live.current = true;
-    if (!bridge)
-      api<{ version?: string }>("/health")
-        .then((h) => live.current && setHost(h.version || ""))
-        .catch(() => {});
     void read();
     const timer = native ? window.setInterval(read, 1000) : undefined;
     return () => {
@@ -286,28 +359,6 @@ function Updates({ data }: { data: State }) {
       clearInterval(timer);
     };
   }, []);
-  if (!bridge)
-    return (
-      <>
-        <Row
-          title="Chaathans host"
-          detail={host ? "Version " + host : undefined}
-        >
-          {null}
-        </Row>
-        <p className="meta update-note">
-          This browser uses the host that served it, so updates happen there.
-          When no work is running, upgrade that host and start it again:
-        </p>
-        <pre className="source">
-          uv tool upgrade chaathans{"\n"}chaathans serve
-        </pre>
-        <p className="meta update-note">
-          For a host installed from a local wheel, install the newer wheel
-          with <code>uv tool install --force</code> instead.
-        </p>
-      </>
-    );
   if (!native)
     return (
       <p className="meta">
@@ -391,7 +442,7 @@ function Updates({ data }: { data: State }) {
               Checking…
             </button>
           )}
-          {s === "available" && download}
+          {s === "available" && <>{github && check("Check again")}{download}</>}
           {s === "error" && (
             <>
               {state.availableVersion && download}
@@ -495,7 +546,7 @@ export function Settings({
   actions: a,
   initial = "Appearance",
   openAgentUpdates = false,
-  onLeaveAgentUpdates,
+  onLeaveLinkedTab,
   onThemeChat,
   onSourceChat,
   onExtensionDraft,
@@ -509,7 +560,7 @@ export function Settings({
   actions: Actions;
   initial?: string;
   openAgentUpdates?: boolean;
-  onLeaveAgentUpdates?: (tab:string)=>void;
+  onLeaveLinkedTab?: (tab:string)=>void;
   onThemeChat: () => void;
   onSourceChat: () => void;
   onExtensionDraft?: (text:string, project?:string) => void;
@@ -591,8 +642,8 @@ export function Settings({
     ["About", Info],
   ] as const;
   function switchTab(t: string) {
-    if (openAgentUpdates && t !== "Agents") {
-      onLeaveAgentUpdates?.(t);
+    if (onLeaveLinkedTab && ((openAgentUpdates && t !== "Agents") || (initial === "Updates" && t !== "Updates"))) {
+      onLeaveLinkedTab(t);
       return;
     }
     setToolPreset(null);
@@ -688,8 +739,9 @@ export function Settings({
               </section>
               <section className="agent-settings-section agent-tools" aria-labelledby="agent-tools">
               <h3 id="agent-tools">Setup and maintenance</h3>
+              {data.host_update && !window.chaathansDesktop && <HostAdapters sync={a.sync}/>}
               <ReviewWorkerSettings/>
-              <AgentUpdates providers={data.providers} initiallyOpen={openAgentUpdates} onCloseLink={()=>onLeaveAgentUpdates?.("Agents")}/>
+              <AgentUpdates providers={data.providers} initiallyOpen={openAgentUpdates} onCloseLink={()=>onLeaveLinkedTab?.("Agents")}/>
               {onImportChats && <Row title="Chat history" detail="Choose chats from a connected agent and assign them to projects.">
                 <button className="secondary" onClick={onImportChats}>Import chats</button>
               </Row>}
@@ -943,7 +995,9 @@ export function Settings({
                 checked={dynamicChat} onChange={e => setDynamicChat(e.target.checked)}/>
             </Row>
           )}
-          {tab === "Updates" && <Updates data={data} />}
+          {tab === "Updates" && (window.chaathansDesktop
+            ? <Updates data={data} />
+            : <HostUpdates data={data} busy={busy} act={act} />)}
           {tab === "About" && <About/>}
           {error && (
             <p className="inline-error" role="alert">

@@ -107,7 +107,7 @@ test('a failed or untrusted check cannot reuse a previously offered installer', 
     change(release);
     const invalid = await up.check();
     assert.equal(invalid.status, 'error');
-    assert.equal(invalid.availableVersion, null);
+    assert.equal(invalid.availableVersion, version);
     await up.download();
   }
   assert.deepEqual(files, []);
@@ -170,4 +170,64 @@ test('automatic checks respect saved preferences and interval and never trigger 
   assert.equal((await managed.check()).status, 'managed');
   assert.equal((await updates({ ...deps, channel: {} }).check()).status, 'local');
   assert.equal(requests.length, 1);
+});
+
+test('a pending patch survives restart and rechecks the installer before it can be saved', async t => {
+  const { deps, release, requests, files } = await fixture(t);
+  const notices = [];
+  deps.onAvailable = value => notices.push(value);
+  release.body = '<!-- chaathans-source ' + 'a'.repeat(40) + ' -->\n\nFaster startup.';
+  const up = updates(deps);
+  await up.tick({});
+  assert.equal(up.state().notes, 'Faster startup.');
+  assert.deepEqual(notices, [version]);
+  up.automatic(false);
+  const reopened = updates(deps);
+  await reopened.tick({});
+  assert.equal(reopened.state().availableVersion, version);
+  assert.equal(reopened.state().status, 'available');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(files, []);
+  release.assets[0].digest = 'sha256:' + 'a'.repeat(64);
+  const pending = reopened.download();
+  assert.equal(reopened.state().status, 'checking');
+  assert.equal(reopened.state().availableVersion, version);
+  await pending;
+  assert.equal(requests.length, 2);
+  assert.equal(files.pop().sha256, 'a'.repeat(64));
+  const installed = updates({ ...deps, version });
+  assert.equal(installed.state().availableVersion, null);
+  release.draft = true;
+  assert.equal((await reopened.check()).status, 'error');
+  assert.deepEqual(notices, [version]);
+  assert.equal(updates(deps).state().availableVersion, version);
+  assert.deepEqual(files, []);
+});
+
+test('an offline refresh retains the last offer, never the installer, until a successful check', async t => {
+  const { deps, release, files, opened } = await fixture(t);
+  release.assets = [];
+  const up = updates(deps);
+  await up.check();
+  const offline = updates({ ...deps, fetcher: async () => new Response(null, { status: 503 }) });
+  assert.equal((await offline.download()).status, 'error');
+  assert.equal(offline.state().availableVersion, version);
+  assert.equal(offline.state().githubReleasePageOnly, true);
+  assert.equal(updates(deps).state().availableVersion, version);
+  assert.deepEqual(files, []);
+  assert.deepEqual(opened, []);
+  await updates({ ...deps, fetcher: async () => new Response(null, { status: 404 }) }).check();
+  assert.equal(updates(deps).state().availableVersion, null);
+});
+
+test('a restored offer never opens a browser instead of saving the requested installer', async t => {
+  const { deps, release, files, opened } = await fixture(t);
+  await updates(deps).check();
+  release.assets = [];
+  const up = updates(deps);
+  assert.equal((await up.download()).githubReleasePageOnly, true);
+  assert.deepEqual(files, []);
+  assert.deepEqual(opened, []);
+  await up.download();
+  assert.deepEqual(opened, [release.html_url]);
 });

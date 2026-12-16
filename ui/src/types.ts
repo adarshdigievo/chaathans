@@ -593,6 +593,7 @@ export interface AllowanceResult {
   report: AllowanceReport | null;
 }
 export interface State {
+  host_update?: HostUpdate;
   github_watcher_enabled?: boolean;
   goals?: import("./ChatGoal").ChatGoal[];
   agent_update_notice?: import("./AgentUpdates").AgentUpdateNotice | null;
@@ -656,6 +657,18 @@ export type UpdateStatus =
   | "waiting"
   | "installing"
   | "error";
+export interface HostUpdate {
+  shell?: "PowerShell";
+  version: string;
+  installation: string;
+  command?: string;
+  instructions?: string;
+  checked_at: string | null;
+  check_failed: boolean;
+  automatic: boolean;
+  latest: string | null;
+  available: boolean;
+}
 export interface UpdateState {
   version: string;
   updateMode?: "github";
@@ -741,6 +754,7 @@ export interface DesktopBridge {
   reconnectWorkspace?(): Promise<void>;
   /** Missing on desktop builds that predate in-app updates. */
   getUpdateState?(): Promise<UpdateState>;
+  onUpdateAvailable?(callback: (version: string | null) => void): () => void;
   checkForUpdates(): Promise<UpdateState>;
   downloadUpdate(): Promise<UpdateState>;
   installUpdate(whenIdle?: boolean): Promise<UpdateState | void>;
