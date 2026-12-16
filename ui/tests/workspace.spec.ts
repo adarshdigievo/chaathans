@@ -2967,9 +2967,10 @@ test.describe("offline Copilot schedule", () => {
     await expect(pending).toBeVisible();
     await page.screenshot({path: info.outputPath("schedule-network-retry.png")});
     const cancel = page.getByRole("button", {name:"Cancel retry"});
-    await page.route("**/api/runs/*/cancel", route => route.fulfill({
-      status:409, json:{detail:"Retry cancellation failed."},
-    }), {times:1});
+    await page.route("**/api/runs/*/cancel", route => {
+      expect(route.request().postDataJSON().network_retry_at).toEqual(expect.any(String));
+      return route.fulfill({status:409, json:{detail:"Retry cancellation failed."}});
+    }, {times:1});
     await cancel.click();
     const failure = page.getByText("Retry cancellation failed.");
     await expect(failure).toBeVisible();

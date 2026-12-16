@@ -390,6 +390,8 @@ def test_deferred_copilot_schedule_obeys_owner_changes_and_retry_limit(tmp_path,
         elif action == "run_now":
             runtime.failure = None
             assert post(http, url + "/check")["agent_run"]["id"] == run["id"]
+            stale = http.post("/api/runs/" + run["id"] + "/cancel", json={"network_retry_at": run["network_retry_at"]})
+            assert stale.status_code == 409
             expected = "completed"
         else:
             store.update("run", run["id"], network_retry_at="2000-01-01T00:00:00.000+00:00")
@@ -447,6 +449,21 @@ def test_manual_retry_does_not_restart_unattended_backoff(tmp_path):
         assert not retried.get("manual_trigger") and not retried.get("network_retry_at")
         eventually(lambda: http.get("/api" + url).json()["status"] == "failed")
         assert runtime.attempts == 2
+
+
+def test_cancel_retry_only_stops_the_retry_shown_to_the_owner(tmp_path):
+    with client(tmp_path, ScheduledCopilot()) as http:
+        run = due_schedule(http)
+        url = "/api/runs/" + run["id"] + "/cancel"
+        store = http.app.state.host.store
+        old = {"network_retry_at": run["network_retry_at"]}
+        newer = "2099-01-01T00:00:00.000+00:00"
+        store.update("run", run["id"], network_retry_at=newer)
+        assert http.post(url, json=old).status_code == 409
+        assert store.get("run", run["id"])["network_retry_at"] == newer
+        assert not store.get("run", run["id"]).get("stop_requested")
+        stopped = http.post(url, json={"network_retry_at": newer})
+        assert stopped.status_code == 200 and stopped.json()["status"] == "cancelled"
 
 
 def test_stopped_network_retry_stays_stopped_until_owner_retries(tmp_path):

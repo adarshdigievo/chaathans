@@ -2005,8 +2005,20 @@ test("a late desktop update result keeps the selected version search hit", async
   const about = page.getByRole("option",{name:/Chaathans.*About/});
   await expect(about).toHaveAttribute("aria-selected","true");
   await page.evaluate(()=>window.dispatchEvent(new Event("show-test-feed")));
-  await expect(page.getByRole("option",{name:/Check automatically/})).toBeVisible();
+  const updates = page.getByRole("option",{name:/Check automatically/});
+  await expect(updates).toBeVisible();
   await expect(about).toHaveAttribute("aria-selected","true");
+  await search.press("ArrowDown");
+  await expect(updates).toHaveAttribute("aria-selected","true");
+  await search.blur();
+  await page.evaluate(() => {
+    Object.assign(window.chaathansDesktop!, {getUpdateState:() => new Promise(() => {})});
+  });
+  await search.focus();
+  await expect(updates).toHaveCount(0);
+  await expect(about).toHaveAttribute("aria-selected","true");
+  await search.press("Enter");
+  await expect(page.locator(".settings-main h2")).toHaveText("About");
 });
 
 test("Settings search omits controls unavailable on a managed desktop", async ({page,workspace}) => {

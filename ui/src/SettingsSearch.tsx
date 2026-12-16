@@ -100,10 +100,10 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string,hi
   function choose(i:number) {
     const result = matches[i];
     if (result) openResult(result.section,result.title,result.section === "Updates" ? desktopUpdates ?? undefined : undefined);
-    else if (checking) chooseWhenReady.current = true;
+    else if (checking && !matches.length) chooseWhenReady.current = true;
   }
   return <div className="settings-search" onBlur={e=>{
-    if (!e.currentTarget.contains(e.relatedTarget)) { chooseWhenReady.current = false; setOpen(false); }
+    if (!e.currentTarget.contains(e.relatedTarget)) { chooseWhenReady.current = false; setIndex(0); setOpen(false); }
   }}>
     <Search size={15} aria-hidden="true"/>
     <input type="search" role="combobox" aria-label="Find a setting" placeholder="Find a setting"
@@ -121,6 +121,7 @@ export function SettingsSearch({select, hostUpdates}: {select:(section:string,hi
         if (!matches.length) return;
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
+          chooseWhenReady.current = false;
           const next = (index+(e.key==="ArrowDown" ? 1 : -1)+matches.length)%matches.length;
           setIndex(next);
           document.getElementById(list+"-"+next)?.scrollIntoView({block:"nearest"});

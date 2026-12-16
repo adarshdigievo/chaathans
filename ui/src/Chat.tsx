@@ -750,7 +750,7 @@ export function RunDetails({
       const answer = await api<{ outcome?: string }>(
         "/runs/" + r.id + "/" + verb,
         "POST",
-        {},
+        verb === "cancel" ? {network_retry_at:r.network_retry_at} : {},
       );
       await changed?.();
       if (verb === "cancel") setFeedback("");
