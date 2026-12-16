@@ -165,6 +165,7 @@
   overflow-wrap: anywhere;
 }
 .issue-file-heading code { font: 600 var(--code-size)/1.5 var(--font-mono); }
+.issue-permission { display: block; font-size: var(--text-small); }
 .issue-file-heading .issue-diff-counts { margin-inline-start: auto; }
 .issue-file pre.diff-view { margin-block: 5px; padding-inline: 0; }
 .issue-file .diff-view code { width: 100%; }

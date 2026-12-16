@@ -312,6 +312,8 @@ export type SidebarProjectEntry = Pick<Project, "id" | "name"> & { folder: strin
 export interface Approval {
   followup_run_id?: string;
   applying?: boolean;
+  executable?: boolean;
+  delete?: boolean;
   feedback_target?: Record<string, unknown> | null;
   applied_checkout?: string;
   github_work?: Run["github_work"];

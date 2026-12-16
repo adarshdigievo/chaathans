@@ -20,7 +20,7 @@ import { ExperimentChecks, ExperimentResult } from "./ExperimentResult";
 import { appearancePreview } from "./AppearanceProposal";
 import { sidebarProjectPreview } from "./SidebarProjects";
 import { actionableApproval, issueFileGroups, issueFilesTitle } from "./attention";
-import { DiffCounts, IssueFileList } from "./IssueFileList";
+import { DiffCounts, exactProposal, IssueFileList, permissionLabel } from "./IssueFileList";
 import { approvalStatus, proposalStatusLabel } from "./types";
 import { findDecision, focusDecision, questionKey } from "./decisionFocus";
 import { focusTranscriptTarget, holdingTranscriptPosition } from "./transcriptFocus";
@@ -198,6 +198,7 @@ export function ApprovalCard({
         {!inInbox && <div className="approval-review-title">{a.followup_watch ? <Radar aria-hidden="true"/> : <FileDiff aria-hidden="true"/>}<strong>{title.content}</strong></div>}
         {a.followup_watch ? <FollowupWatchPreview approval={a} finding={a.followup_watch}/> : preview ?? (a.description && <p className="approval-review-description">{description.content}</p>)}
       </>}
+      {permissionLabel(a) && <p className="meta">{permissionLabel(a)}</p>}
       {a.path && !title.matched && !description.matched && <code className="approval-path">{a.path}</code>}
       {patch.length > 0 && <div className="inbox-diff">
         <DiffBlock text={patch.slice(0, previewLines).join("\n")}/>
@@ -450,6 +451,7 @@ function RecordedInspector({ approval, run: summary, log, footer, close, issueCh
     tabs.push({ label: patch ? "Changes" : "Proposal", content: <>
       <ApprovalStatusTag status={approval.status} label={proposalStatusLabel(approval,run)}/>
       {prCheckoutSummary(approval)}
+      {permissionLabel(approval) && <p className="meta">{permissionLabel(approval)}</p>}
       {push && <div className="push-details"><dl className="push-target">
         {[
           ["Local branch", push.branch], ["Destination", push.destination], ["Target ref", push.target_ref], ["Revision", push.revision],
@@ -461,8 +463,8 @@ function RecordedInspector({ approval, run: summary, log, footer, close, issueCh
         {approval.path && <p className="inspector-filename">{approval.path}</p>}
         <pre>{approval.content || approval.path || approval.description}</pre>
       </>}
-      {!githubReply && (patch || preview) && <details><DisclosureSummary>Exact proposal</DisclosureSummary>
-        <pre>{approval.content || JSON.stringify(approval.value ?? approval, null, 2)}</pre>
+      {!githubReply && (patch || preview || permissionLabel(approval)) && <details><DisclosureSummary>Exact proposal</DisclosureSummary>
+        <pre>{exactProposal(approval)}</pre>
       </details>}
     </> });
   }

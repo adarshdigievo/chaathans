@@ -17,7 +17,7 @@ const python = resolve(
     ? ".venv/Scripts/python.exe"
     : ".venv/bin/python",
 );
-const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; issueFilesFixture:boolean; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
+const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent: boolean | "offline-schedule"; sidebarFixture: boolean; actionFixture:boolean; watchFixture:boolean; fileTrialFixture:boolean; issueFilesFixture:boolean | 'permissions'; timelineFixture:boolean; githubReviewFixture:boolean; memoryFixture:boolean }>({
   fixtureAgent: [false, { option: true }],
   sidebarFixture: [false, { option: true }],
   actionFixture: [false, { option: true }],
@@ -32,7 +32,7 @@ const test = base.extend<{ workspace: { url: string; dir: string }; fixtureAgent
     await page.route("**/api/allowances/*", route => route.fulfill({status:503, json:{detail:"No test subscription."}}));
     const dir = await mkdtemp(join(tmpdir(), "Chaathans UI "));
     if (fileTrialFixture) execFileSync(python, ["ui/tests/fixtures/experiment_files.py", dir], {cwd:root});
-    if (issueFilesFixture) execFileSync(python, ["ui/tests/fixtures/issue_files.py", dir], {cwd:root});
+    if (issueFilesFixture) execFileSync(python, ["ui/tests/fixtures/issue_files.py", dir, String(issueFilesFixture)], {cwd:root});
     if (watchFixture) execFileSync(python, ["ui/tests/fixtures/followup_watches.py", dir], {cwd:root});
     if (actionFixture) execFileSync(python, ["ui/tests/fixtures/interface_actions.py", dir], {cwd: root});
     if (memoryFixture) execFileSync(python, ["ui/tests/fixtures/feedback_memories.py", dir], {cwd:root});
@@ -4051,6 +4051,24 @@ test.describe("automated issue file review", () => {
     await expect(count).toContainText("1 open request");
     expect((await state()).map((a:{status:string}) => a.status)).toEqual(["rejected","rejected","rejected","pending"]);
     expect(await readFile(join(workspace.dir,"project","widget.py"),"utf8")).toBe("original\n");
+  });
+
+  test.describe("executable permissions", () => {
+    test.use({issueFilesFixture:"permissions"});
+    test("shows permission-only changes and the exact proposal before deciding", async ({page, workspace}) => {
+      const {chat} = await issue(page, workspace.url);
+      await page.goto(chat);
+      await page.getByRole("button", {name:"See changes"}).click();
+      const panel = page.getByRole("complementary", {name:"Inspector"});
+      const edit = panel.getByRole("region", {name:"Edit widget.py"});
+      await expect(edit.getByText("Executable permission enabled")).toBeVisible();
+      await expect(panel.getByText("Executable permission disabled")).toBeVisible();
+      await edit.getByText("Exact proposal").click();
+      await expect(edit.locator("details pre")).toContainText('"executable": true');
+      await expect(edit.locator("details pre")).toContainText("original");
+      await panel.getByRole("button", {name:"Collapse all"}).click();
+      await expect(edit.getByText("Executable permission enabled")).toBeVisible();
+    });
   });
 
   test("a changed destination stops the review without applying earlier files", async ({page,workspace}) => {

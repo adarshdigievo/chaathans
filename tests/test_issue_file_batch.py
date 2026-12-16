@@ -139,6 +139,29 @@ def test_issue_review_accepts_a_sibling_that_removed_execute_permission(tmp_path
         assert (root / "widget.py").read_bytes() == content.encode()
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_decline_recovers_completed_execute_permission_write(tmp_path, batch):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        key = "experiment-inputs:" + run["id"]
+        store.set_setting(key, {**store.setting(key, None), "executables": ["widget.py"]})
+        store.update("approval", files[0], applying=True, executable=False,
+                     content="original\n", result_sha256=digest(b"original\n"))
+        url = f"/api/runs/{run['id']}/issue-files"
+        if batch:
+            response = http.post(url, json={"decision": "reject", "approval_ids": files[:2]})
+        else:
+            response = http.post(f"/api/approvals/{files[0]}/reject")
+        assert response.status_code == 409, response.text
+        recovered = store.get("approval", files[0])
+        assert recovered["status"] == "approved" and not recovered["applying"]
+        assert store.get("approval", files[1])["status"] == "pending"
+        assert http.post(url, json={"decision": "approve", "approval_ids": files[1:]}).is_success
+        assert (root / "tests/test_widget.py").exists()
+
+
 @pytest.mark.parametrize("index", [0, 1, 2])
 def test_issue_review_after_interrupted_sibling_write(tmp_path, index):
     with client(tmp_path / "data") as http:

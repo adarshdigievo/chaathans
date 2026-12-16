@@ -220,12 +220,8 @@ def evaluation_is_current(store, project, proposal):
                 if (row.get("kind") == "file_edit" and row["status"] == "pending" and row.get("applying")
                         and row.get("github_work") == "issue_fix" and row.get("project_id") == project["id"]
                         and row.get("chat_id") == proposal.get("chat_id") and row.get("feedback_target") is None):
-                    target, current_bytes, base, wanted = checkout_state(project, row, store)
-                    # A mode-only write leaves the content hash unchanged.
-                    if base != row["base_sha256"] or (
-                        wanted is not None and current_bytes == wanted and "executable" in row
-                        and bool(target.stat().st_mode & stat.S_IXUSR) == row["executable"]
-                    ):
+                    _, _, _, completed = checkout_state(project, row, store)
+                    if completed:
                         written.append(row)
         if inputs.get("maintained_sources"):
             applied = {row["path"] for row in written}
@@ -283,9 +279,17 @@ def checkout_state(project, proposal, store):
             base = proposal["base_sha256"]
         # A feedback checkout may only become available at approval time.
         content = checkout_text(proposal["path"], current, content)
-    if base != proposal["base_sha256"] and not (proposal.get("applying") and current == content):
+    changed = base != proposal["base_sha256"]
+    matches = bool(proposal.get("applying")) and current == content
+    if changed and not matches:
         raise Problem(409, "The destination changed. Ask the agent for a fresh draft.")
-    return target, current, base, content
+    # A permission-only replacement leaves the original hash on disk. Use the
+    # same completion check for recovery, individual decisions and group review.
+    completed = matches and (changed or (
+        content is not None and "executable" in proposal
+        and bool(target.stat().st_mode & stat.S_IXUSR) == proposal["executable"]
+    ))
+    return target, current, content, completed
 
 
 def recover_pr_receipt(store, proposal):
@@ -294,10 +298,10 @@ def recover_pr_receipt(store, proposal):
         return False
     try:
         root = github_drafts.require_checkout(store, proposal)
-        _, _, base, _ = checkout_state({"path":str(root)}, proposal, store)
+        _, _, _, completed = checkout_state({"path":str(root)}, proposal, store)
     except (OSError, Problem, RuntimeError):
         return False
-    if base == proposal["base_sha256"]:
+    if not completed:
         return False
     store.update("approval", proposal["id"], status="approved", applying=False, decided_at=now(), applied_checkout=str(root))
     return True
@@ -321,8 +325,8 @@ def decide_draft(store, identifier, *, approve):
             if not matches_github_project(store, run, project):
                 stale_reason = STALE_CHECKOUT
                 raise Problem(409, stale_reason)
-        target, current, base, content = checkout_state(project, proposal, store)
-        if base == proposal["base_sha256"]:
+        target, current, content, completed = checkout_state(project, proposal, store)
+        if not completed:
             if not approve:
                 return store.update("approval", identifier, status="rejected", applying=False, decided_at=now())
             if not evaluation_is_current(store, project, proposal):
@@ -333,7 +337,7 @@ def decide_draft(store, identifier, *, approve):
                          **({"applied_checkout": project["path"]} if proposal.get("feedback_target") else {}))
             if proposal.get("delete"):
                 if (
-                    base is None
+                    current is None
                     or destination(project, proposal["path"]) != target
                     or original(target) != current
                 ):
@@ -430,14 +434,14 @@ def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
         if not approve and not proposal.get("applying"):
             continue
         try:
-            _, _, base, _ = checkout_state(project, proposal, store)
+            _, _, _, completed = checkout_state(project, proposal, store)
         except (Problem, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
             store.update("approval", proposal["id"], status="stale", applying=False,
                          description=STALE_FILE if issue_fix else STALE_DESCRIPTION)
             raise Problem(409, f"Review {proposal['path']}: its destination changed. No new files were applied.") from exc
         except OSError as exc:
             raise Problem(409, f"Could not check {proposal['path']}: {exc.strerror}. No new files were applied.") from exc
-        if base != proposal["base_sha256"]:  # checkout_state verified the exact result of a previous Apply.
+        if completed:
             store.update("approval", proposal["id"], status="approved", applying=False, decided_at=now())
             if not approve:
                 raise Problem(409, "A previous Apply already wrote this file. Review the remaining changes.")

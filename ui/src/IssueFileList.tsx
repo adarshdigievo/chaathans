@@ -4,6 +4,16 @@ import { approvalPath } from "./approvalPath";
 import { ApprovalStatusTag, DiffBlock, DisclosureSummary } from "./controls";
 import type { Approval } from "./types";
 
+export function permissionLabel(file: Approval) {
+  if (file.kind !== "file_edit" || file.delete || typeof file.executable !== "boolean") return null;
+  return file.executable ? "Executable permission enabled" : "Executable permission disabled";
+}
+
+export function exactProposal(file: Approval) {
+  if (permissionLabel(file)) return JSON.stringify(file, null, 2);
+  return file.content || JSON.stringify(file.value ?? file, null, 2);
+}
+
 export function DiffCounts({files}: {files: Approval[]}) {
   let added = 0, removed = 0;
   for (const file of files) {
@@ -51,20 +61,23 @@ export function IssueFileList({files, selected, select, busy}: {
     {files.map(file => {
       const open = !collapsed.has(file.id);
       const title = approvalPath(file.title, file.path);
+      const permission = permissionLabel(file);
       return <section key={file.id} aria-label={file.title} className="issue-file">
         <div className="issue-file-heading">
           {pending && <label><input type="checkbox" aria-label={"Include " + file.path} disabled={busy} checked={selected.has(file.id)}
             onChange={() => select(toggle(selected, file.id))}/></label>}
           <button aria-expanded={open} onClick={() => setCollapsed(toggle(collapsed, file.id))}>
             <ChevronRight className="disclosure-mark" aria-hidden="true"/>
-            <span>{title.content}{!title.matched && <> <code>{file.path}</code></>}</span>
+            <span>{title.content}{!title.matched && <> <code>{file.path}</code></>}
+              {permission && <small className="issue-permission">{permission}</small>}
+            </span>
             <DiffCounts files={[file]}/>
           </button>
         </div>
         {open && <>
           <FileDiff patch={file.diff} content={file.content}/>
-          {file.diff && <details className="issue-exact"><DisclosureSummary>Exact proposal</DisclosureSummary>
-            <pre>{file.content || JSON.stringify(file.value ?? file, null, 2)}</pre>
+          {(file.diff || permission) && <details className="issue-exact"><DisclosureSummary>Exact proposal</DisclosureSummary>
+            <pre>{exactProposal(file)}</pre>
           </details>}
           {file.decided_at && <p className="meta">Decision recorded <time dateTime={file.decided_at}>
             {new Date(file.decided_at).toLocaleString()}</time></p>}
