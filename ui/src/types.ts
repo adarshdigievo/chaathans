@@ -312,6 +312,11 @@ export type SidebarProjectEntry = Pick<Project, "id" | "name"> & { folder: strin
 export interface Approval {
   followup_run_id?: string;
   applying?: boolean;
+  base_sha256?: string | null;
+  result_sha256?: string | null;
+  permission_changed?: boolean;
+  executable?: boolean;
+  delete?: boolean;
   feedback_target?: Record<string, unknown> | null;
   applied_checkout?: string;
   github_work?: Run["github_work"];
@@ -565,6 +570,7 @@ export interface Digest {
       experiment?: boolean;
       status?: string;
       question_id?: string | null;
+      approval_ids?: string[];
       question_kind?: string;
       source?: {id: string; outcome?: string; summary?: string; evidence_count: number; checks: {title: string; content: string}[]};
     }[];

@@ -129,6 +129,55 @@
 }
 
 .approval-review code,.approval-inbox-item .attention-content code {white-space:pre-wrap;overflow-wrap:anywhere;}
+.issue-file-review {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.issue-file-review .approval-review-title { min-width: 0; }
+.issue-file-review .approval-review-actions { margin-inline-start: auto; }
+.issue-file-review .disclosure-mark { color: inherit; }
+.issue-diff-counts {
+  display: inline-flex;
+  gap: 6px;
+  font: 550 var(--text-small)/1.4 var(--font-mono);
+  white-space: nowrap;
+}
+.issue-diff-counts .added { color: var(--ok); }
+.issue-diff-counts .removed { color: var(--danger); }
+.issue-file-toolbar, .issue-file-toolbar label, .issue-file-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.issue-file-toolbar { justify-content: space-between; color: var(--muted); margin-block: -6px 6px; flex-wrap: wrap; }
+.issue-file-toolbar button { padding-inline: 4px; }
+.issue-file-list label { cursor: pointer; padding: 8px; margin: -8px; display: flex; }
+.issue-file-list input { margin: 0; width: 15px; height: 15px; flex: none; accent-color: var(--accent); cursor: pointer; }
+.issue-file { border-block-start: 1px solid var(--border); padding-block: 6px; }
+.issue-file-heading button {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  padding-inline: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.issue-file-heading code { font: 600 var(--code-size)/1.5 var(--font-mono); }
+.issue-permission { display: block; font-size: var(--text-small); }
+.issue-file-heading .issue-diff-counts { margin-inline-start: auto; }
+.issue-file pre.diff-view { margin-block: 5px; padding-inline: 0; }
+.issue-file .diff-view code { width: 100%; }
+.issue-file .diff-view .diff-row {
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.issue-exact > summary { width: fit-content; color: var(--muted); font-size: var(--text-small); }
+.issue-exact pre { margin-block: 4px; }
 .github-comment-preview {
   min-width: 0;
   margin-block: 10px;

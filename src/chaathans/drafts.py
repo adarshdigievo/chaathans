@@ -50,6 +50,9 @@ def destination(project, relative):
 
 STALE_DESCRIPTION = "The project file changed after this experiment started. Request a fresh draft before applying this change."
 STALE_EVAL = "The evaluation inputs changed or could not be verified. Run a fresh experiment before applying this change."
+STALE_ISSUE_EVAL = "The files used to check this issue fix changed or could not be verified. Request a fresh draft."
+STALE_CHECKOUT = "This checkout no longer matches the GitHub item. Request a fresh draft."
+STALE_FILE = "The project file changed. Request a fresh draft against the current checkout."
 
 
 def original(path):
@@ -90,6 +93,17 @@ def checkout_text(path, current, data):
     return data
 
 
+def execute_bits(target):
+    # Windows stat infers execute bits from names like run.cmd. These are not
+    # writable permissions, and windows_source.snapshot never records them.
+    return 0 if os.name == "nt" else target.stat().st_mode & 0o111
+
+
+def permission_matches(bits, executable):
+    # Enabling sets owner execute, disabling clears owner, group and other.
+    return bool(bits & stat.S_IXUSR) if executable else bits == 0
+
+
 def create_draft(store, run, event):
     project = github_drafts.followup_project(store, run)
     path, content = event.get("path"), event.get("content")
@@ -116,8 +130,9 @@ def create_draft(store, run, event):
     stale_description = STALE_DESCRIPTION
     feedback = run.get("github_work") == "feedback_fix" or bool(run.get("github_fix_rule"))
     feedback_target = (run.get("pr_followup") or {}).get("target")
+    permissions = {}
     if feedback:
-        body, feedback_target = github_drafts.original(store, run, path)
+        body, feedback_target, was_executable = github_drafts.original(store, run, path)
         matches = bool(feedback_target) and (digest(body) if body is not None else None) == event["base_sha256"]
         stale_description = "The PR source or head branch could not be verified. Inspect the captured patch in this chat."
     elif run.get("github_work") and not matches_github_project(store, run, project):
@@ -125,7 +140,10 @@ def create_draft(store, run, event):
         stale_description = "This GitHub item belongs to a different checkout. Inspect the captured patch in this chat."
     else:
         try:
-            body = original(destination(project, path))
+            target = destination(project, path)
+            body = original(target)
+            if "executable" in event and not event.get("delete"):
+                permissions["base_execute_bits"] = execute_bits(target) if body is not None else 0
             matches = (digest(body) if body is not None else None) == event["base_sha256"]
             if not matches and run.get("github_work") and not binary and windows_github_base(body, event["base_sha256"]):
                 # Bind approval to the actual checkout bytes from this point on.
@@ -137,6 +155,12 @@ def create_draft(store, run, event):
             matches = False
     base = event["base_sha256"]
     if matches:
+        if "executable" in event and not event.get("delete"):
+            enabled = bool(event["executable"])
+            permissions["permission_changed"] = (
+                was_executable != enabled if feedback
+                else not permission_matches(permissions["base_execute_bits"], enabled)
+            )
         try:
             old = body.decode() if body is not None else ""
         except UnicodeDecodeError:
@@ -164,6 +188,7 @@ def create_draft(store, run, event):
         session_key=run.get("session_key"),
         result_sha256=None if event.get("delete") else digest(data),
         **({"executable": bool(event["executable"])} if "executable" in event else {}),
+        **permissions,
         project_id=project["id"],
         chat_id=run["chat_id"],
         run_id=run["id"],
@@ -207,13 +232,28 @@ def evaluation_is_current(store, project, proposal):
     from .experiment_workspace import evaluation_inputs, maintained_snapshot, suite_inputs
 
     siblings = store.items("approval", run_id=run_id)
+    written = [row for row in siblings if row.get("kind") == "file_edit" and row["status"] == "approved"]
     try:
+        if proposal.get("github_work") == "issue_fix":
+            # A crash can leave another file on disk before its receipt is
+            # recorded. Count only an exact completed write in this check.
+            # The owner's decision on that separate card stays untouched.
+            for row in siblings:
+                if (row.get("kind") == "file_edit" and row["status"] == "pending" and row.get("applying")
+                        and row.get("github_work") == "issue_fix" and row.get("project_id") == project["id"]
+                        and row.get("chat_id") == proposal.get("chat_id") and row.get("feedback_target") is None):
+                    # Only inspect a sibling if its write can affect the measured inputs.
+                    if not inputs.get("all_files") and not suite_inputs({row["path"]: None}, inputs["entries"]):
+                        continue
+                    _, _, _, completed = checkout_state(project, row, store)
+                    if completed:
+                        written.append(row)
         if inputs.get("maintained_sources"):
-            applied = {row["path"] for row in siblings if row.get("kind") == "file_edit" and row["status"] == "approved"}
+            applied = {row["path"] for row in written}
             files = maintained_snapshot(project["path"], include=applied)
         else:
             files = acp_workspace.snapshot(project["path"])
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, Problem):
         return False
     if proposal.get("github_work"):
         # A PR worker may receive only its changed files. Tests outside that
@@ -233,9 +273,7 @@ def evaluation_is_current(store, project, proposal):
         current = evaluation_inputs(files, pinned=inputs["entries"], focus=inputs["focus"])["hashes"]
     expected = dict(inputs["hashes"])
     # The owner may already have applied an evaluated test or fixture from this same experiment.
-    for sibling in siblings:
-        if sibling.get("kind") != "file_edit" or sibling["status"] != "approved":
-            continue
+    for sibling in written:
         path = sibling["path"]
         if inputs.get("all_files") or suite_inputs({path: None}, inputs["entries"]):
             if sibling.get("delete"):
@@ -243,8 +281,10 @@ def evaluation_is_current(store, project, proposal):
                 executables.discard(path)
             else:
                 expected[path] = sibling["result_sha256"]
-                if sibling.get("executable"):
+                if sibling.get("executable") and os.name != "nt":
                     executables.add(path)
+                elif "executable" in sibling:
+                    executables.discard(path)
     return expected == current and (not inputs.get("all_files")
         or executables == {p for p, item in files.items() if item.get("executable")})
 
@@ -264,9 +304,21 @@ def checkout_state(project, proposal, store):
             base = proposal["base_sha256"]
         # A feedback checkout may only become available at approval time.
         content = checkout_text(proposal["path"], current, content)
-    if base != proposal["base_sha256"] and not (proposal.get("applying") and current == content):
+    changed = base != proposal["base_sha256"]
+    # A content-changing Windows write can only be verified by bytes. A
+    # POSIX executable flag may have been saved on another platform.
+    check_mode = (current is not None and content is not None and "executable" in proposal
+                  and not (os.name == "nt" and changed))
+    bits = execute_bits(target) if check_mode else None
+    # A permission-only replacement leaves the original hash on disk. Recover
+    # only when both the reviewed contents and the requested mode reached disk.
+    completed = bool(proposal.get("applying")) and current == content and (
+        permission_matches(bits, proposal["executable"]) if check_mode else changed
+    )
+    mode_changed = check_mode and bits != proposal.get("base_execute_bits", bits)
+    if (changed or mode_changed) and not completed:
         raise Problem(409, "The destination changed. Ask the agent for a fresh draft.")
-    return target, current, base, content
+    return target, current, content, completed
 
 
 def recover_pr_receipt(store, proposal):
@@ -275,12 +327,55 @@ def recover_pr_receipt(store, proposal):
         return False
     try:
         root = github_drafts.require_checkout(store, proposal)
-        _, _, base, _ = checkout_state({"path":str(root)}, proposal, store)
+        _, _, _, completed = checkout_state({"path":str(root)}, proposal, store)
     except (OSError, Problem, RuntimeError):
         return False
-    if base == proposal["base_sha256"]:
+    if not completed:
         return False
     store.update("approval", proposal["id"], status="approved", applying=False, decided_at=now(), applied_checkout=str(root))
+    return True
+
+
+class WatchRemoved(Problem):
+    """Refuse a new write without discarding an interrupted approval."""
+
+    def __init__(self):
+        super().__init__(409, "The original watch was removed. No new files can be applied.")
+
+
+def preserve_recovery_fork(store, watch):
+    """Keep the fork mapping only on interrupted writes when deleting a watch."""
+    if not watch.get("resolve_fork_parent") or not watch.get("checkout_repository"):
+        return
+    fork = {key: watch.get(key) for key in ("resolve_fork_parent", "repository", "checkout_repository")}
+    rows = store.db.execute("""
+        SELECT a.id FROM objects a JOIN objects r ON r.kind='run' AND r.id=json_extract(a.data,'$.run_id')
+        WHERE a.kind='approval' AND json_extract(a.data,'$.kind')='file_edit'
+          AND json_extract(a.data,'$.github_work')='issue_fix' AND json_extract(a.data,'$.status')='pending'
+          AND json_extract(a.data,'$.applying') AND json_extract(r.data,'$.watch_id')=?
+    """, (watch["id"],)).fetchall()
+    for (identifier,) in rows:
+        store.update("approval", identifier, touch=False, recovery_fork=fork)
+
+
+def issue_checkout_writable(store, run, project, pending):
+    """Verify the checkout. A deleted watch allows only reconciling existing writes."""
+    from .pr_checks import checkout_matches
+
+    try:
+        matched = matches_github_project(store, run, project)
+    except Problem as exc:
+        if exc.status != 404:
+            raise
+        receipts = [p for p in pending if p.get("applying")]
+        if not receipts:
+            raise WatchRemoved() from exc
+        repository = orchestration.source_record(store, run)["repository"]
+        if all(checkout_matches(project, p.get("recovery_fork", {}), repository) for p in receipts):
+            return False
+        matched = False
+    if not matched:
+        raise Problem(409, "Restore the original GitHub checkout and try again. No new files were applied.")
     return True
 
 
@@ -292,29 +387,36 @@ def decide_draft(store, identifier, *, approve):
         raise Problem(409, "This draft is no longer pending. Review the latest result.")
     project = store.get("project", proposal["project_id"])
     stale_reason = None
+    recovering_issue = (proposal.get("github_work") == "issue_fix" and proposal.get("applying")
+                        and not proposal.get("feedback_target"))
+    writable = not recovering_issue or issue_checkout_writable(
+        store, store.get("run", proposal["run_id"]), project, [proposal]
+    )
     if not approve and proposal.get("feedback_target") and not proposal.get("applying"):
         return store.update("approval", identifier, status="rejected", decided_at=now())
     try:
         if proposal.get("feedback_target"):
             project = {**project, "path": str(github_drafts.require_checkout(store, proposal))}
-        elif approve and proposal.get("github_work"):
+        elif approve and proposal.get("github_work") and not recovering_issue:
             run = store.get("run", proposal["run_id"])
             if not matches_github_project(store, run, project):
-                stale_reason = "This checkout no longer matches the GitHub item. Request a fresh draft."
+                stale_reason = STALE_CHECKOUT
                 raise Problem(409, stale_reason)
-        target, current, base, content = checkout_state(project, proposal, store)
-        if base == proposal["base_sha256"]:
+        target, current, content, completed = checkout_state(project, proposal, store)
+        if not completed:
             if not approve:
                 return store.update("approval", identifier, status="rejected", applying=False, decided_at=now())
+            if not writable:
+                raise WatchRemoved()
             if not evaluation_is_current(store, project, proposal):
-                stale_reason = STALE_EVAL
+                stale_reason = STALE_ISSUE_EVAL if proposal.get("github_work") == "issue_fix" else STALE_EVAL
                 raise Problem(409, stale_reason)
             store.update("approval", identifier, applying=True,
                          result_sha256=digest(content) if content is not None else None,
                          **({"applied_checkout": project["path"]} if proposal.get("feedback_target") else {}))
             if proposal.get("delete"):
                 if (
-                    base is None
+                    current is None
                     or destination(project, proposal["path"]) != target
                     or original(target) != current
                 ):
@@ -351,6 +453,7 @@ def decide_draft(store, identifier, *, approve):
                     if (
                         destination(project, proposal["path"]) != target
                         or original(target) != current
+                        or ("base_execute_bits" in proposal and execute_bits(target) != proposal["base_execute_bits"])
                     ):
                         raise Problem(409, "The destination changed during review.")
                     if proposal.get("feedback_target"):
@@ -358,13 +461,15 @@ def decide_draft(store, identifier, *, approve):
                     os.replace(staged, target)
             finally:
                 Path(staged).unlink(missing_ok=True)
+    except WatchRemoved:
+        raise
     except github_drafts.CheckoutRequired:
         if not proposal.get("applying"):
             store.update("approval", identifier, applying=False)
         raise
     except (Problem, FileExistsError, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
         store.update("approval", identifier, status="stale", applying=False,
-                     description=stale_reason or "The project file changed. Request a fresh draft against the current checkout.")
+                     description=stale_reason or STALE_FILE)
         raise Problem(409, stale_reason or "The destination changed. Ask the agent for a fresh draft.") from exc
     except OSError as exc:
         raise Problem(409, f"Could not apply the file edit: {exc.strerror}.") from exc
@@ -377,46 +482,58 @@ def decide_draft(store, identifier, *, approve):
     return result
 
 
-def decide_experiment_files(store, run_id, identifiers, *, approve):
-    """Apply an explicit list from a finished private trial. Never include other proposals."""
+def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
+    """Decide only the named local files from one completed experiment or issue fix."""
     run = store.get("run", run_id)
-    if not run.get("experiment") or run.get("github_work") or run["status"] != "completed":
+    if issue_fix:
+        if (run.get("github_work") != "issue_fix" or run.get("experiment") or run["status"] != "completed"
+                or not run.get("project_id") or not run.get("chat_id") or not run.get("source_run_id")):
+            raise Problem(409, "Choose a completed GitHub issue fix.")
+    elif not run.get("experiment") or run.get("github_work") or run["status"] != "completed":
         raise Problem(409, "Choose a completed local project experiment.")
     project = store.get("project", run["project_id"])
     if len(set(identifiers)) != len(identifiers):
         raise Problem(422, "Choose each file once.")
     requested = [store.get("approval", identifier) for identifier in identifiers]
-    if any(p.get("kind") != "file_edit" or p.get("run_id") != run_id or
+    if any(p.get("kind") != "file_edit" or not p.get("path") or p.get("run_id") != run_id or
            p.get("project_id") != project["id"] or p.get("chat_id") != run.get("chat_id") or
-           p.get("github_work") or p.get("feedback_target") for p in requested):
-        raise Problem(422, "Choose only local file changes from this experiment.")
+           p.get("github_work") != run.get("github_work") or p.get("feedback_target") is not None for p in requested):
+        raise Problem(422, "Choose only local file changes from this run.")
     closed = {"approved"} if approve else {"rejected", "stale"}
     if any(p["status"] not in closed and p["status"] != "pending" for p in requested):
         raise Problem(409, "A file decision changed. Review the current list before continuing.")
     pending = [p for p in requested if p["status"] == "pending"]
 
+    writable = True
+    if issue_fix and pending and (approve or any(p.get("applying") for p in pending)):
+        writable = issue_checkout_writable(store, run, project, pending)
+
     # Check all targets before writing; a later sibling may have changed. A saved
     # Apply intent can also need its receipt repaired after a previous interruption.
     for proposal in list(pending):
-        if not approve and not proposal.get("applying"):
+        if (not approve or not writable) and not proposal.get("applying"):
             continue
         try:
-            _, _, base, _ = checkout_state(project, proposal, store)
+            _, _, _, completed = checkout_state(project, proposal, store)
         except (Problem, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
-            store.update("approval", proposal["id"], status="stale", applying=False, description=STALE_DESCRIPTION)
+            store.update("approval", proposal["id"], status="stale", applying=False,
+                         description=STALE_FILE if issue_fix else STALE_DESCRIPTION)
             raise Problem(409, f"Review {proposal['path']}: its destination changed. No new files were applied.") from exc
         except OSError as exc:
             raise Problem(409, f"Could not check {proposal['path']}: {exc.strerror}. No new files were applied.") from exc
-        if base != proposal["base_sha256"]:  # checkout_state verified the exact result of a previous Apply.
+        if completed:
             store.update("approval", proposal["id"], status="approved", applying=False, decided_at=now())
             if not approve:
                 raise Problem(409, "A previous Apply already wrote this file. Review the remaining changes.")
             pending.remove(proposal)
+    if approve and pending and not writable:
+        raise WatchRemoved()
     if approve and pending and not evaluation_is_current(store, project, pending[0]):
+        reason = STALE_ISSUE_EVAL if issue_fix else STALE_EVAL
         with store.transaction():
             for proposal in pending:
-                store.update("approval", proposal["id"], status="stale", description=STALE_EVAL)
-        raise Problem(409, STALE_EVAL + " No new files were applied.")
+                store.update("approval", proposal["id"], status="stale", description=reason)
+        raise Problem(409, reason + " No new files were applied.")
     if not approve:
         with store.transaction():
             for proposal in pending:

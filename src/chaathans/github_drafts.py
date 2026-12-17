@@ -103,7 +103,7 @@ def original(store, run, path):
     if base and base.get("redacted"):
         raise Problem(422, "This review copy has masked lines. It cannot be used as the base for a file edit.")
     target = run.get("verified_pr_target") if run.get("github_fix_rule") else sensor.get("feedback_target")
-    return (pr_review_source.file_bytes(base) if base else None), target
+    return (pr_review_source.file_bytes(base) if base else None), target, bool(base and base.get("executable"))
 
 
 def checkout_hint(target):

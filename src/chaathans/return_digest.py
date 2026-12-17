@@ -26,9 +26,31 @@ def retire_items(store, ids):
     store.set_setting("morning_digest", receipt)
 
 
+def group_issue_files(receipt):
+    """Group only the displayed copy. Older hosts still need one saved item per file."""
+    projects = []
+    for project in receipt["projects"]:
+        reviews = {}
+        items = []
+        for item in project["items"]:
+            key = item.get("issue_review")
+            if not key:
+                items.append(item)
+                continue
+            if key not in reviews:
+                reviews[key] = {**item, "approval_ids": []}
+                items.append(reviews[key])
+            review = reviews[key]
+            review["approval_ids"].append(item["id"])
+            count = len(review["approval_ids"])
+            review["title"] = "1 file change" if count == 1 else f"{count} file changes"
+        projects.append({**project, "items": items})
+    return {**receipt, "projects": projects, "count": sum(len(p["items"]) for p in projects)}
+
+
 def start(host, since):
     store = host.store
-    receipt = host.digest(since)
+    receipt = host.digest(since, group_files=False)
     pending = {"checks": {}, "runs": []}
     projects = {p["id"]: p for p in store.items("project")}
     preferences = host.preferences()
@@ -67,7 +89,7 @@ def read(host, observed=None):
     checks = dict(pending.get("checks", {}))
     tracked = set(pending.get("runs", []))
     if not checks and not tracked:
-        return receipt
+        return group_issue_files(receipt)
 
     replace = set()
     for identifier, (prior_run, prior_check) in list(checks.items()):
@@ -120,7 +142,7 @@ def read(host, observed=None):
         """, (json.dumps(linked),))]
         replace.update(linked)
         replace.update(a["id"] for a in approvals)
-        fresh = host.digest(receipt["since"], runs=runs, approvals=approvals, watches=[])
+        fresh = host.digest(receipt["since"], runs=runs, approvals=approvals, watches=[], group_files=False)
         tracked = {r["id"] for r in runs if r["status"] in {"queued", "running"}}
     else:
         fresh = {"projects": []}
@@ -139,4 +161,4 @@ def read(host, observed=None):
     ):
         store.set_setting("morning_digest", receipt)
         store.set_setting("morning_pending", {"checks": checks, "runs": sorted(tracked)})
-    return receipt
+    return group_issue_files(receipt)

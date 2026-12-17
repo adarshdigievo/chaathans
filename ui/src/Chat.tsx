@@ -19,9 +19,10 @@ import { GitHubCommentPreview } from "./GitHubCommentPreview";
 import { ExperimentChecks, ExperimentResult } from "./ExperimentResult";
 import { appearancePreview } from "./AppearanceProposal";
 import { sidebarProjectPreview } from "./SidebarProjects";
-import { actionableApproval } from "./attention";
+import { actionableApproval, issueFileGroups, issueFilesTitle } from "./attention";
+import { DiffCounts, exactProposal, hasPermissionDetails, IssueFileList, permissionLabel, permissionOnly } from "./IssueFileList";
 import { approvalStatus, proposalStatusLabel } from "./types";
-import { focusDecision, questionKey } from "./decisionFocus";
+import { findDecision, focusDecision, questionKey } from "./decisionFocus";
 import { focusTranscriptTarget, holdingTranscriptPosition } from "./transcriptFocus";
 import { browserReport, RunBrowserEvidence } from "./RunBrowserEvidence";
 import { useProviderOptions } from "./useProviderOptions";
@@ -197,6 +198,7 @@ export function ApprovalCard({
         {!inInbox && <div className="approval-review-title">{a.followup_watch ? <Radar aria-hidden="true"/> : <FileDiff aria-hidden="true"/>}<strong>{title.content}</strong></div>}
         {a.followup_watch ? <FollowupWatchPreview approval={a} finding={a.followup_watch}/> : preview ?? (a.description && <p className="approval-review-description">{description.content}</p>)}
       </>}
+      {permissionLabel(a) && <p className="meta">{permissionLabel(a)}</p>}
       {a.path && !title.matched && !description.matched && <code className="approval-path">{a.path}</code>}
       {patch.length > 0 && <div className="inbox-diff">
         <DiffBlock text={patch.slice(0, previewLines).join("\n")}/>
@@ -253,6 +255,64 @@ export function ApprovalCard({
       )}
     </section>
   );
+}
+
+export function IssueFileReview({files, run, project, changed, resolved, inInbox, openChat, report}: {
+  files: Approval[]; run: Run; project?: string; changed: () => void;
+  resolved?: (key: string) => void; inInbox?: boolean; openChat?: () => void; report?: (message: string) => void;
+}) {
+  const first = files[0];
+  const pending = first.status === "pending";
+  const title = issueFilesTitle(files, project);
+  const heading = project || "Project files";
+  const inspector = useInspectorSource(heading);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // Only include IDs present when the owner opened the review or selected them.
+  const [selection, select] = useState<Set<string>>();
+  const selected = files.filter(file => selection?.has(file.id)).map(file => file.id);
+  const count = selected.length + (selected.length === 1 ? " file" : " files");
+  async function decide(decision: "approve" | "reject") {
+    if (busy || !pending || !selected.length) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("/runs/" + run.id + "/issue-files", "POST", {decision, approval_ids: selected});
+      inspector.close();
+      select(undefined);
+      resolved?.("approval:" + selected[0]);
+    } catch (cause) {
+      setError(asText(cause));
+      // A stale file can split the group and unmount this inspector on refresh.
+      report?.(asText(cause));
+    } finally {
+      try { await changed(); } finally { setBusy(false); }
+    }
+  }
+  return <section className="action-card approval-review issue-file-review" tabIndex={-1} aria-label={title}
+    data-decision-key={pending ? "approval:" + first.id : undefined} data-decision-title={title}
+    data-decision-keys={pending ? files.map(file => "approval:" + file.id).join(" ") : undefined}>
+    {!pending && <ApprovalStatusTag status={first.status}/>}
+    {!inInbox && <div className="approval-review-title"><FileDiff aria-hidden="true"/><strong>{title}</strong></div>}
+    <DiffCounts files={files}/>
+    <div className="approval-review-actions">
+      <button className={pending && !inspector.active ? "primary approve-action" : "secondary"} aria-expanded={inspector.active} onClick={e => {
+        if (inspector.active) return inspector.close();
+        if (!selection) select(new Set(files.map(file => file.id)));
+        inspector.open(e.currentTarget, heading, "Issue changes");
+      }}>{inspector.active ? "Close changes" : "See changes"}<ChevronRight className="disclosure-mark" aria-hidden="true"/></button>
+      {openChat && <button className="approval-review-chat" aria-label="Open chat" title="Open chat" onClick={openChat}><MessageSquare aria-hidden="true"/></button>}
+    </div>
+    {inspector.panel(<RecordedInspector run={run} approval={first} close={inspector.close}
+      issueChanges={<IssueFileList files={files} selected={new Set(selected)} select={select} busy={busy}/>}
+      footer={pending && <>
+        <div className="actions approval-inspector-actions">
+          <button className="secondary" disabled={busy || !selected.length} onClick={() => decide("reject")}>Decline {count}</button>
+          <button className="primary approve-action" disabled={busy || !selected.length} onClick={() => decide("approve")}>Apply {count} to project</button>
+        </div>
+        {error && <p role="alert" className="danger">{error}</p>}
+      </>}/>)}
+  </section>;
 }
 
 function ProposalCard({
@@ -358,7 +418,9 @@ function ProposalCard({
   );
 }
 
-function RecordedInspector({ approval, run: summary, log, footer, close }: { approval?: Approval; run?: Run; log?: RunEventLog; footer?: ReactNode; close?:()=>void; }) {
+function RecordedInspector({ approval, run: summary, log, footer, close, issueChanges }: {
+  approval?: Approval; run?: Run; log?: RunEventLog; footer?: ReactNode; close?:()=>void; issueChanges?: ReactNode;
+}) {
   const [evidence, setEvidence] = useState<{id: string; items: Run["evidence"]}>();
   const [evidenceError, setEvidenceError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -381,12 +443,15 @@ function RecordedInspector({ approval, run: summary, log, footer, close }: { app
   const artifacts = run?.evidence || [];
   const push = approval?.tool === "draft_git_action" && approval.value?.action === "push" ? approval.value : null;
   const patch = approval?.value?.diff || approval?.diff;
-  if (approval) {
+  if (issueChanges) {
+    tabs.push({label: "Changes", content: issueChanges});
+  } else if (approval) {
     const githubReply = approval.tool === "draft_github_reply";
     const preview = memoryPreview(approval) ?? sidebarProjectPreview(approval) ?? appearancePreview(approval);
     tabs.push({ label: patch ? "Changes" : "Proposal", content: <>
       <ApprovalStatusTag status={approval.status} label={proposalStatusLabel(approval,run)}/>
       {prCheckoutSummary(approval)}
+      {permissionLabel(approval) && <p className="meta">{permissionLabel(approval)}</p>}
       {push && <div className="push-details"><dl className="push-target">
         {[
           ["Local branch", push.branch], ["Destination", push.destination], ["Target ref", push.target_ref], ["Revision", push.revision],
@@ -394,12 +459,13 @@ function RecordedInspector({ approval, run: summary, log, footer, close }: { app
       </dl>
       {push.commits && <><strong>Commits</strong><pre>{push.commits}</pre></>}
       </div>}
-      {githubReply ? <GitHubCommentPreview value={approval.value} content={approval.content}/> : patch ? <PatchFiles text={patch} path={approval.path} /> : preview ?? <>
+      {permissionOnly(approval) ? <p className="meta">Permission change only</p>
+        : githubReply ? <GitHubCommentPreview value={approval.value} content={approval.content}/> : patch ? <PatchFiles text={patch} path={approval.path} /> : preview ?? <>
         {approval.path && <p className="inspector-filename">{approval.path}</p>}
         <pre>{approval.content || approval.path || approval.description}</pre>
       </>}
-      {!githubReply && (patch || preview) && <details><DisclosureSummary>Exact proposal</DisclosureSummary>
-        <pre>{approval.content || JSON.stringify(approval.value ?? approval, null, 2)}</pre>
+      {!githubReply && (patch || preview || hasPermissionDetails(approval)) && <details><DisclosureSummary>Exact proposal</DisclosureSummary>
+        <pre>{exactProposal(approval)}</pre>
       </details>}
     </> });
   }
@@ -791,6 +857,7 @@ export function RunDetails({
     reportProgress?.(r.id, displayedLog);
   }, [r.id, displayedLog, reportProgress]);
   const pendingApprovals = data?.approvals.filter(a => a.run_id === r.id && actionableApproval(a)) || [];
+  const issueFiles = issueFileGroups(pendingApprovals, new Map([[r.id, r]]));
   const inspectorReview = inTranscript && !inspectorSlot && !r.summary?.trim() && data && canRequestReview(r, data);
   const inspectorDecisions = reveal && (pendingApprovals.length > 0 || waiting && r.question);
   const isReview = !!r.review_of || r.origin === "review";
@@ -841,9 +908,13 @@ export function RunDetails({
       {inspector.panel(<RecordedInspector run={r} log={showActivity ? liveLog : undefined} close={inspector.close} footer={inspectorReview || inspectorDecisions ? <>
         {inspectorReview && <ReviewAction run={r} data={data!} changed={changed} labeled/>}
         {inspectorDecisions && <div className="actions run-decision-links">
-        {pendingApprovals.map(a => <button key={a.id} onClick={() => { inspector.close(); requestAnimationFrame(() => reveal("approval:" + a.id)); }}>
-          Review approval · {a.title}
-        </button>)}
+        {pendingApprovals.map(a => {
+          const files = issueFiles.get(a.id);
+          if (files && files[0] !== a) return null;
+          return <button key={a.id} onClick={() => { inspector.close(); requestAnimationFrame(() => reveal("approval:" + a.id)); }}>
+            Review approval · {files ? issueFilesTitle(files) : a.title}
+          </button>;
+        })}
         {waiting && r.question && <button onClick={() => { inspector.close(); requestAnimationFrame(() => reveal(questionKey(r))); }}>Go to question</button>}
       </div>}</> : undefined} />)}
       {r.handoff && !(inTranscript && r.model_change_id && r.handoff.reason === "new_session") && <p className="meta">{r.handoff.reason === "native_reload_failed" ? "Native history could not be restored. " : ""}
@@ -996,6 +1067,7 @@ export function Transcript({
   check,
   data,
   changed,
+  report,
   emptySetup,
   onQuote,
 }: {
@@ -1006,6 +1078,7 @@ export function Transcript({
   check?: string;
   data: State;
   changed: () => void;
+  report?: (message: string) => void;
   emptySetup?: ReactNode;
   onQuote?: (text: string) => void;
 }) {
@@ -1075,7 +1148,7 @@ export function Transcript({
     }
     if (!decision) lastRequest.current = "";
     const root = frame.current;
-    if (!resolvedKey || !root || [...root.querySelectorAll<HTMLElement>("[data-decision-key]")].some(el => el.dataset.decisionKey === resolvedKey)) return;
+    if (!resolvedKey || !root || findDecision(root, resolvedKey)) return;
     const nextControl = root.querySelector<HTMLElement>("[data-decision-key]");
     const next = nextControl?.dataset.decisionKey;
     if (next) reveal(next);
@@ -1145,6 +1218,7 @@ export function Transcript({
   const commandProposals = useMemo(() => new Map(detail.messages.flatMap(m =>
     m.proposal?.approval_id ? [[m.proposal.approval_id, m] as const] : [])), [detail.messages]);
   const chatApprovals = useMemo(() => data.approvals.filter(a => a.chat_id === detail.id), [data.approvals, detail.id]);
+  const issueFiles = useMemo(() => issueFileGroups(chatApprovals, runsById), [chatApprovals, runsById]);
   const pendingPermissions = detail.runs.filter(r => r.question?.kind === "permission" &&
     ["waiting", "waiting_user", "waiting_input"].includes(r.status));
   const pendingApprovals = useMemo(() => chatApprovals.filter(a => {
@@ -1241,8 +1315,13 @@ export function Transcript({
     }
     return {byResult, peers};
   }, [detail.runs, runsById, messagesByRun, lastReplyByRun]);
-  const renderApproval = (a: Approval) => <ApprovalCard key={a.id} approval={a} changed={changed} resolved={setResolvedKey} draftFollowup={onQuote}
-    run={runsById.get(a.run_id)} />;
+  const renderApproval = (a: Approval) => {
+    const files = issueFiles.get(a.id);
+    if (files) return files[0] === a && <IssueFileReview key={a.run_id + ":" + a.status} files={files} run={runsById.get(a.run_id)!}
+      project={data.projects.find(p => p.id === a.project_id)?.name} changed={changed} resolved={setResolvedKey} report={report}/>;
+    return <ApprovalCard key={a.id} approval={a} changed={changed} resolved={setResolvedKey} draftFollowup={onQuote}
+      run={runsById.get(a.run_id)} />;
+  };
   const renderProposal = (m: Message) => <ProposalCard key={m.id} proposal={m.proposal!} chatId={detail.id}
     messageId={m.id} resolved={setResolvedKey} state={data} project={detail.project_id} changed={changed}/>;
   const responseActions = (text: string, writer?: Run, message?: string) => <ResponseActions content={text}>
@@ -1363,8 +1442,12 @@ export function Transcript({
             : r && lastReplyByRun.get(r.id) === m.id ? replyDecisions.byRun.get(r.id) ?? [] : [];
           const updatedDecision = replyApprovals.some(a => a.decided_at &&
             Date.parse(a.decided_at) >= Date.parse(m.created_at));
-          const decisions = updatedDecision ? replyApprovals.map(a =>
-            (proposalStatusLabel(a, r) || approvalStatus(a.status)) + " · " + a.title) : [];
+          const decisions = updatedDecision ? replyApprovals.flatMap(a => {
+            const files = !directApproval && issueFiles.get(a.id);
+            if (files && files[0] !== a) return [];
+            const title = files ? issueFilesTitle(files) : a.title;
+            return [(proposalStatusLabel(a, r) || approvalStatus(a.status)) + " · " + title];
+          }) : [];
           const agentText = m.role === "assistant" && <Prose run={r} chatId={detail.id} projectId={detail.project_id || undefined}
             messageId={m.sourceId ?? m.id} copyCode={finishedReply}>{m.content}</Prose>;
           const userBody = <><ReviewedMessage text={m.content} chatId={detail.id} refs={m.image_refs} render={value=><Prose projectId={detail.project_id || undefined} messageId={m.id}>{value}</Prose>}/>
@@ -1405,7 +1488,7 @@ export function Transcript({
               {resultPeers && r?.origin === "watch" && <h3 className="watch-result-title">{r.revision_of ? "Revised result" : "Watch result"}</h3>}
               {updatedDecision ? <>
                 <div className="reply-decision" role="status" aria-label="Decision update">
-                  {replyApprovals.map((a, i) => <p key={a.id}>{decisions[i]}</p>)}
+                  {decisions.map((text, i) => <p key={i}>{text}</p>)}
                 </div>
                 <details className="reply-before-decision"><summary>Original reply</summary>
                   <TurnMeta message={m}>{identity}</TurnMeta>{agentText}

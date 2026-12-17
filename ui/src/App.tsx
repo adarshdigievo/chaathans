@@ -1206,7 +1206,7 @@ export function App() {
                 {detailError.message}
               </Empty>
             ) : detail?.id === route.id && detail ? (
-              <Transcript key={"transcript-" + detail.id} detail={detail} data={data} decision={route.decision} message={route.message} run={route.run} check={route.check} changed={actions.sync}
+              <Transcript key={"transcript-" + detail.id} detail={detail} data={data} decision={route.decision} message={route.message} run={route.run} check={route.check} changed={actions.sync} report={setToast}
                 onQuote={chat && !chat.archived ? text => setSeed({key: Date.now(), text, appendTo: chat.id}) : undefined}
                 emptySetup={detail.suggestion_id ? <>
                   <p>Review the suggested draft below before sending.</p>
@@ -1359,7 +1359,7 @@ export function App() {
               <Board data={data} project={project} actions={actions} />
             )}
             {route.view === "suggestions" && <Suggestions key={route.id || route.project || "global"} data={data} route={route} go={go} refresh={sync} openSettings={() => settings("Workspace")}/>}
-            {route.view === "approvals" && <AttentionInbox data={data} items={attention} route={route} go={go} refresh={actions.sync}/>}
+            {route.view === "approvals" && <AttentionInbox data={data} items={attention} route={route} go={go} refresh={actions.sync} report={setToast}/>}
             {route.view === "archive" && <ArchivedChats chats={data.chats} projects={data.projects} removedProjects={data.removed_projects} open={id=>go({view:"chat",id})} restored={restoreChat} deleted={async()=>{await sync(); setToast("Chat deleted");}}/>}
             {route.view === "digest" && (
               <div className="page">

@@ -4,7 +4,7 @@ import { AgentSignIn } from "./AgentSignIn";
 import { AgentMark } from "./AgentMark";
 import { ArrowRight, CheckCheck, ChevronDown, ChevronRight, CircleAlert, CircleCheck, GitPullRequest, Inbox, Radio } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { ApprovalCard } from "./Chat";
+import { ApprovalCard, IssueFileReview } from "./Chat";
 import { ApprovalStatusTag, DisclosureSummary, Empty } from "./controls";
 import { Question } from "./RunQuestion";
 import { api, asText, approvalStatus, proposalStatusLabel, providerName, type Digest, type Route, type Run, type State } from "./types";
@@ -49,7 +49,9 @@ function RetryHeldReview({run,refresh}: {run:Run; refresh:()=>void}) {
     }}>Retry review</button>{error && <p role="alert">{error}</p>}</>;
 }
 
-export function AttentionInbox({ data, items, route, go, refresh }: { data: State; items: Item[]; route: Route; go: Go; refresh: () => void }) {
+export function AttentionInbox({ data, items, route, go, refresh, report }: {
+  data: State; items: Item[]; route: Route; go: Go; refresh: () => void; report: (message: string) => void;
+}) {
   const scoped = route.project ? items.filter(x => x.projectId === route.project) : items;
   const experiments = scoped.filter(x => x.kind === "experiment").length;
   const requests = scoped.length - experiments;
@@ -58,7 +60,7 @@ export function AttentionInbox({ data, items, route, go, refresh }: { data: Stat
     experiments > 0 && (experiments === 1 ? "1 experiment ready to review" : experiments + " experiments ready to review"),
   ].filter(Boolean).join(" · ");
   const page = useRef<HTMLDivElement>(null);
-  const selected = scoped.find(x => x.key === route.id || (x.kind === "experiment" && x.files.some(a => "approval-" + a.id === route.id)));
+  const selected = scoped.find(x => x.key === route.id || ("files" in x && x.files?.some(a => "approval-" + a.id === route.id)));
   const project = data.projects.find(x => x.id === route.project);
   const selectedKey = selected?.key;
   const runsById = new Map(data.runs.map(r => [r.id,r]));
@@ -92,6 +94,7 @@ export function AttentionInbox({ data, items, route, go, refresh }: { data: Stat
       const measured = verdict && (item.kind === "experiment" || item.approval?.kind === "file_edit") ? measuredVerdicts[verdict][0] : null;
       const filesLabel = item.kind === "experiment" ? item.files.length + (item.files.length === 1 ? " file to review" : " files to review") : null;
       const draftStatus = item.approval && proposalStatusLabel(item.approval,writer);
+      const openChat = chat && !chat.archived ? () => go(decisionRoute(data, item)) : undefined;
       return <li key={item.key} className={item.approval ? "approval-inbox-item" : item.kind === "signin" ? "signin-inbox-item" : undefined}>
         <button className="attention-row" aria-label={[label, item.title, filesLabel, item.approval && (draftStatus || approvalStatus(item.approval.status)), measured, projectName + " · " + chatName, expanded ? "Hide details" : action].filter(Boolean).join(" · ")} aria-expanded={expanded} aria-controls={expanded ? detailsId : undefined}
           onClick={() => go(expanded ? { view: "approvals", project: route.project } : inboxRoute(item, route.project))}>
@@ -121,7 +124,9 @@ export function AttentionInbox({ data, items, route, go, refresh }: { data: Stat
               <ApprovalCard approval={a} run={item.run} changed={refresh}/>
             </details>)}
           </>}
-          {item.approval && <ApprovalCard inInbox openChat={chat && !chat.archived ? () => go(decisionRoute(data, item)) : undefined} approval={item.approval} run={writer} changed={refresh}/>}
+          {item.approval && (item.files && writer
+            ? <IssueFileReview inInbox files={item.files} run={writer} project={projectName} changed={refresh} openChat={openChat} report={report}/>
+            : <ApprovalCard inInbox openChat={openChat} approval={item.approval} run={writer} changed={refresh}/>)}
           {!item.approval && chat && !chat.archived && <button className="attention-chat" onClick={() => go(item.kind === "signin" ? {view:"chat",id:chat.id} : decisionRoute(data, item))}>Open chat<ArrowRight/></button>}
         </div>}
       </li>;
@@ -170,7 +175,10 @@ function digestEntry(data: State, pending: Item[], item: DigestItem, project: st
   }
 
   const request = pending.find(x => {
-    if (item.kind === "approval") return x.approval?.id === item.id || (x.kind === "experiment" && x.files.some(a => a.id === item.id));
+    if (item.kind === "approval") {
+      const ids = item.approval_ids ?? [item.id];
+      return (x.approval && ids.includes(x.approval.id)) || ("files" in x && x.files?.some(a => ids.includes(a.id)));
+    }
     if (item.kind !== "question" || x.run?.id !== item.id || !x.run.question) return false;
     // Older snapshots only stored the original question text.
     return item.question_id ? x.run.question.id === item.question_id : (x.run.question.message || x.run.title) === item.title;
@@ -181,6 +189,7 @@ function digestEntry(data: State, pending: Item[], item: DigestItem, project: st
     return {Icon, tone: "quiet", label: label + (run ? " · no longer waiting" : ""), target, action};
   }
   if (item.kind === "approval") {
+    if (item.approval_ids) return {Icon: GitPullRequest, tone: "quiet", label: "File review closed", target, action};
     const approval = data.approvals.find(a => a.id === item.id);
     const tone = approval?.status === "approved" ? "success" : approval?.status === "stale" || approval?.status === "unconfirmed" ? "attention" : "quiet";
     return {Icon: GitPullRequest, tone, label: approval ? "Approval · " + approvalStatus(approval.status) : "Approval", target, action};

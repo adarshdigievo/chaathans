@@ -41,6 +41,24 @@ test('daily agent updates share a receipt with the app, group providers, and ope
   assert.equal(shown.length,1);
 });
 
+test('partial file decisions keep one alert that opens the remaining review', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-issue-notices-'));
+  t.after(() => fs.rmSync(directory, {recursive:true, force:true}));
+  const shown = [], targets = [];
+  class Notification extends EventEmitter {
+    static isSupported() { return true; }
+    show() { shown.push(this); }
+    close() { this.emit('close'); }
+  }
+  const update = desktopNotices({Notification, directory, navigate:(...args) => targets.push(args)});
+  const notice = {id:'issue-files-run', kind:'approval', target:'approval-first'};
+  await update([notice]);
+  await update([{...notice, target:'approval-last'}]);
+  assert.equal(shown.length, 1);
+  shown[0].emit('click');
+  assert.deepEqual(targets, [['approvals','approval-last']]);
+});
+
 test('desktop notices open the selected decision, disappear on resolution and survive a restart without repeating', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chaathans-notices-'));
   t.after(() => fs.rmSync(directory, {recursive:true, force:true}));

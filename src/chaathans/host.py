@@ -16,7 +16,7 @@ from . import acp_workspace, artifacts, browser_evidence, continuity, custom_ada
 from .account_usage import AccountUsage, BOUND_PROVIDERS as ALLOWANCE_PROVIDERS, FRESH_SECONDS
 from .agent_updates import AgentUpdates
 from .desktop_browser import DesktopBrowser
-from .desktop_notices import DesktopSounds, finding_completed
+from .desktop_notices import DesktopSounds, finding_completed, issue_file_groups
 from .desktop_terminal import DesktopTerminal
 from .preview_services import PreviewServices
 from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline
@@ -690,7 +690,7 @@ class Host:
         revision = hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return {**receipt, "revision": revision}
 
-    def digest(self, since, *, runs=None, approvals=None, watches=None):
+    def digest(self, since, *, runs=None, approvals=None, watches=None, group_files=True):
         projects = {p["id"]: p["name"] for p in self.store.items("project")}
         grouped = {}
 
@@ -747,8 +747,12 @@ class Host:
         if approvals is None:
             approvals = self.store.items("approval", status="pending")
         optional_files = experiment_results.optional_file_ids(self.store, approvals)
+        issue_files = issue_file_groups(self.store, [a["id"] for a in approvals if a.get("github_work") == "issue_fix"])
         for approval in approvals:
             if approval["status"] != "pending":
+                continue
+            if approval["id"] in issue_files:
+                put(approval, "approval", title=approval["title"], issue_review=approval["run_id"])
                 continue
             owning_run = by_id.get(approval.get("run_id"))
             if owning_run and approval["id"] in optional_files:
@@ -763,12 +767,13 @@ class Host:
             elif watch["last_status"] == "unchanged" and (watch.get("last_catchup") or {}).get("checked_at", "") >= since:
                 gap = watch["last_catchup"]
                 put(watch, "catchup", title=watch["name"], summary=f"Due {gap['due_at']}. {gap['detail']}")
-        return {
+        receipt = {
             "since": since,
             "until": now(),
             "projects": list(grouped.values()),
             "count": sum(len(group["items"]) for group in grouped.values()),
         }
+        return return_digest.group_issue_files(receipt) if group_files else receipt
 
     def start(self):
         # A lost reply after a write must never turn into a duplicate post or push.
