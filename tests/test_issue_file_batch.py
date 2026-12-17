@@ -131,6 +131,58 @@ def test_checkout_mismatch_keeps_interrupted_issue_receipt(tmp_path, decision):
         assert all(store.get("approval", item)["status"] == "approved" for item in files)
 
 
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("written", [False, True])
+def test_issue_receipt_after_watch_deletion(tmp_path, batch, written):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.update("approval", files[0], applying=True)
+        if written:
+            (root / "widget.py").write_bytes(b"fixed\n")
+        http.delete("/api/watches/" + run["watch_id"]).raise_for_status()
+
+        def decline():
+            if batch:
+                return http.post(f"/api/runs/{run['id']}/issue-files",
+                                 json={"decision": "reject", "approval_ids": files[:1]})
+            return http.post(f"/api/approvals/{files[0]}/reject")
+
+        git(root, "remote", "set-url", "origin", "https://github.com/other/widget.git")
+        assert decline().status_code == 409
+        assert store.get("approval", files[0])["applying"]
+        git(root, "remote", "set-url", "origin", "https://github.com/example/widget.git")
+        assert decline().status_code == (409 if written else 200)
+        receipt = store.get("approval", files[0])
+        assert not receipt["applying"] and receipt["status"] == ("approved" if written else "rejected")
+        assert store.get("approval", files[1])["status"] == "pending"
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("measured", [False, True])
+def test_interrupted_sibling_only_blocks_measured_inputs(tmp_path, batch, measured):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        entry = "widget.py" if measured else "check.py"
+        store.set_setting("experiment-inputs:" + run["id"], {
+            "entries": [entry], "focus": None, "hashes": {entry: digest((root / entry).read_bytes())},
+        })
+        store.update("approval", files[0], applying=True)
+        (root / "widget.py").write_bytes(b"owner edit\n")
+        if batch:
+            result = http.post(f"/api/runs/{run['id']}/issue-files",
+                               json={"decision": "approve", "approval_ids": files[2:]})
+        else:
+            result = http.post(f"/api/approvals/{files[2]}/approve")
+        assert result.status_code == (409 if measured else 200), result.text
+        assert (root / "old.py").exists() == measured
+        assert store.get("approval", files[0])["applying"]
+        assert (root / "widget.py").read_bytes() == b"owner edit\n"
+
+
 @pytest.mark.parametrize("interrupted,mode_only", [(False, False), (True, False), (True, True)])
 def test_issue_review_accepts_a_sibling_that_removed_execute_permission(tmp_path, monkeypatch, interrupted, mode_only):
     with client(tmp_path / "data") as http:

@@ -209,7 +209,14 @@ def matches_github_project(store, run, project):
     from .pr_checks import checkout_matches
 
     sensor = orchestration.source_record(store, run)
-    watch = {} if run.get("github_feedback_approval_id") else store.get("watch", run["watch_id"])
+    try:
+        watch = {} if run.get("github_feedback_approval_id") else store.get("watch", run["watch_id"])
+    except Problem as exc:
+        if exc.status != 404 or run.get("github_work") != "issue_fix":
+            raise
+        # A deleted watch can no longer authorize a fork. The retained source
+        # still allows the exact repository to be verified for recovery.
+        watch = {}
     return checkout_matches(project, watch, sensor["repository"])
 
 
@@ -242,6 +249,9 @@ def evaluation_is_current(store, project, proposal):
                 if (row.get("kind") == "file_edit" and row["status"] == "pending" and row.get("applying")
                         and row.get("github_work") == "issue_fix" and row.get("project_id") == project["id"]
                         and row.get("chat_id") == proposal.get("chat_id") and row.get("feedback_target") is None):
+                    # Only inspect a sibling if its write can affect the measured inputs.
+                    if not inputs.get("all_files") and not suite_inputs({row["path"]: None}, inputs["entries"]):
+                        continue
                     _, _, _, completed = checkout_state(project, row, store)
                     if completed:
                         written.append(row)
