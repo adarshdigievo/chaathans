@@ -1,578 +1,129 @@
 <!doctype html>
-<html lang="en" data-sky="night">
+<html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0c1039" />
-    <title>Chaathans | A desktop workspace for coding agents</title>
-    <meta
-      name="description"
-      content="Use your coding agents to follow GitHub reviews and test fixes while you’re away. See what changed and decide what to send."
-    />
-    <meta property="og:title" content="Chaathans | Coding agents that take initiative" />
-    <meta
-      property="og:description"
-      content="See how an agent can pick up a GitHub review overnight and have a fix ready for you in the morning."
-    />
-    <meta property="og:image" content="assets/night.webp" />
-    <link rel="icon" href="assets/watchful-imp.svg" />
-    <link rel="preload" href="assets/geist.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="assets/night.webp" as="image" fetchpriority="high" />
-    <link rel="stylesheet" href="site.css" />
-    <noscript>
-      <style>
-        .interactive-only,
-        .mobile-menu,
-        .sky-switch,
-        .event,
-        .timeline,
-        .transport,
-        .workbench,
-        .commands button,
-        .window-title #phase,
-        #reply {
-          display: none;
-        }
-        .shift,
-        .moments article[hidden] {
-          display: block !important;
-        }
-        .moments article + article {
-          margin-top: 32px;
-        }
-        @media (max-width: 740px) {
-          .horizon {
-            height: 44px;
-          }
-        }
-      </style>
-    </noscript>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#7d1418">
+    <title>Chaathans | Proactive coding agent</title>
+    <meta name="description" content="Chaathans watches your GitHub projects and puts your coding agent on reviews, issues and pull requests. You check the result and decide.">
+    <meta property="og:title" content="Chaathans | Proactive coding agent">
+    <meta property="og:description" content="Chaathans watches your GitHub projects and puts your coding agent on reviews, issues and pull requests. You check the result and decide.">
+    <meta property="og:image" content="https://adarshdigievo.github.io/chaathans/assets/social.jpg">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="assets/watchful-imp.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rozha+One&family=Mukta:wght@400;500;600;700&display=swap">
+    <link rel="stylesheet" href="site.css">
+    <noscript><style>
+      .play,.house,.band{height:auto;min-height:0} .house,.cap{position:relative;transform:none} .band{padding-top:66px}
+      .screen,.cues,.cap button,.acts,#hint{display:none} .cap{opacity:1} .panel{grid-template-rows:1fr;visibility:visible}
+    </style></noscript>
     <script defer src="icons.js"></script>
+    <script defer src="theatre.js"></script>
     <script defer src="site.js"></script>
   </head>
   <body>
-    <a href="#main" class="skip">Skip to content</a>
-    <header class="masthead wrap">
-      <a class="brand" href="#top"><img src="assets/imp.svg" width="35" height="32" alt="" />Chaathans</a>
-      <nav id="main-links" aria-label="Main">
-        <a href="#how">How it works</a>
-        <a href="#workspace">Workspace</a>
-        <a href="name/index.html">The story</a>
-        <a href="#questions">FAQ</a>
+    <a class="skip" href="#needs">Skip the play</a>
+    <header class="bar">
+      <a class="b" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill-rule="evenodd" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.800C33.2 33.2 27.5 36 20 36S6.800 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.800Zm5.3 17.8c2.9-4.1 6.2-5.7 10.2-5.7 3.9 0 7.4 1.9 9.7 5.5-2.6 3.9-6.2 5.8-10.1 5.8-3.7 0-7.1-1.800-9.8-5.6Z"/><circle cx="21.4" cy="22.2" r="2.9"/></svg>Chaathans</a>
+      <nav aria-label="Main">
+        <a href="#needs">Needs you</a>
+        <a href="#reasons">Reasons</a>
+        <a class="name" href="name/index.html">The name</a>
       </nav>
-      <div class="header-actions">
-        <a class="github" aria-label="Chaathans on GitHub" href="https://github.com/adarshdigievo/chaathans">
-          <i data-icon="github"></i><span>GitHub</span>
-        </a>
-        <a href="#start" class="get-started"><i data-icon="download"></i>Install</a>
-        <button class="mobile-menu" aria-expanded="false" aria-controls="main-links" aria-label="Menu">
-          <i data-icon="menu"></i><i data-icon="x"></i>
-        </button>
-      </div>
+      <a class="ic" href="https://github.com/adarshdigievo/chaathans" aria-label="GitHub"><i data-icon="github"></i><span>GitHub</span></a>
+      <a class="ic dl" href="#get" aria-label="Download"><i data-icon="download"></i><span>Download</span></a>
     </header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <path id="l-imp" fill-rule="evenodd" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.8C33.2 33.2 27.5 36 20 36S6.8 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.8Zm5.3 17.8c2.9-4.1 6.2-5.7 10.2-5.7 3.9 0 7.4 1.9 9.7 5.5-2.6 3.9-6.2 5.8-10.1 5.8-3.7 0-7.1-1.800-9.8-5.6Z"/>
+    <path id="l-head" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.800C33.2 33.2 27.5 36 20 36S6.800 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.800Z"/>
+    <path id="l-eye" d="M10.300 22.300c2.900-4.100 6.200-5.700 10.200-5.700 3.900 0 7.400 1.900 9.700 5.500-2.600 3.900-6.200 5.800-10.100 5.800-3.700 0-7.100-1.800-9.800-5.600Z"/>
+    <g id="l-ros"><circle r="13"/><g fill="var(--c2)"><circle cy="-7" r="3.600"/><circle cy="7" r="3.600"/><circle cx="-7" r="3.600"/><circle cx="7" r="3.600"/></g><circle r="2.600" fill="var(--c2)"/></g>
+  </defs>
+</svg>
 
-    <main id="main">
-      <section class="hero" id="top" aria-labelledby="headline">
-        <div class="panorama" aria-hidden="true">
-          <img src="assets/night.webp" class="night" alt="" width="1774" height="887" fetchpriority="high" />
-          <img src="assets/dawn.webp" class="dawn" alt="" width="1774" height="887" fetchpriority="low" />
-          <div class="starlight"><b></b><b></b><b></b><b></b><b></b></div>
-        </div>
-        <div class="wrap lead">
-          <h1 id="headline">Coding agents that<br />take initiative.</h1>
-          <p id="pitch">
-            Chaathans runs on your computer. Your agents can follow GitHub reviews and test fixes while you’re away. You decide which changes to keep.
-          </p>
-          <div class="hero-actions">
-            <a class="button solid" href="https://github.com/adarshdigievo/chaathans/releases/latest" aria-describedby="platforms"
-              ><i data-icon="download"></i>Download</a
-            >
-            <a class="button glass" href="#how" id="preview"
-              ><i data-icon="play" class="filled"></i><span>See it in action</span></a
-            >
-          </div>
-          <small id="platforms">macOS · Windows (alpha) · Linux (alpha)</small>
-        </div>
-        <div class="wrap horizon">
-          <a class="event" href="#how" id="event">
-            <span class="pulse"></span><time datetime="02:14">2:14 AM</time>
-            <span class="event-message">Testing a fix for PR #42</span><i data-icon="chevron-right"></i>
-          </a>
-          <div class="sky-switch" role="group" aria-label="Time of day">
-            <button type="button" data-time="night" aria-label="Night" title="Night" aria-pressed="true">
-              <i data-icon="moon"></i>Night
-            </button>
-            <button type="button" data-time="dawn" aria-label="Morning" title="Morning" aria-pressed="false">
-              <i data-icon="sun"></i>Morning
-            </button>
-          </div>
-        </div>
-      </section>
 
-      <div class="providers">
-        <div class="wrap">
-          <span>Works with</span>
-          <ul aria-label="Supported coding agents">
-            <li><img src="assets/codex.svg" width="28" height="28" alt="" />Codex</li>
-            <li><img src="assets/claudecode.svg" width="32" height="32" alt="" />Claude Code</li>
-            <li><img src="assets/copilot-black.svg" width="28" height="28" alt="" />GitHub Copilot</li>
-            <li><img src="assets/antigravity.svg" width="28" height="28" alt="" />Antigravity</li>
-            <li><i data-icon="blocks"></i>Other ACP agents</li>
-          </ul>
-        </div>
-      </div>
+<main id="top">
+<div class="play" id="play"><div class="house">
+  <div class="screen"><svg id="stage" viewBox="0 0 1440 560" preserveAspectRatio="xMidYMax slice" role="img" aria-label="A shadow puppet play. An imp with one large eye looks after a tree that stands for your project."></svg></div>
+  <div class="band">
+    <div class="cues" id="cues" role="group" aria-label="Scenes"></div>
+    <section class="cap on"><h1>Proactive coding agent</h1>
+          <div><p>Chaathans watches your GitHub projects. When a review, issue or pull request comes in, it puts your coding agent on it. You check the result and decide.</p>
+          <p class="s">It runs on the Codex, Claude Code or Copilot subscription you already have. Chaathans is just the harness, connected through ACP.</p>
+          <div class="cta"><a class="btn" href="#get"><i data-icon="download"></i>Download</a><a class="btn l" href="https://github.com/adarshdigievo/chaathans"><i data-icon="github"></i>GitHub</a></div></div></section>
+    <section class="cap"><h2>Someone reviews your code.</h2>
+          <div><p>Chaathans checks GitHub every five minutes, so it sees the new review. If you maintain the project, it also sees new issues and pull requests from other people.</p>
+          </div></section>
+    <section class="cap"><h2>Your agent works on a copy.</h2>
+          <div><p>It makes a separate copy of the project, finds the problem there, then writes a fix and a test. Your own files don’t change.</p>
+          </div></section>
+    <section class="cap"><h2>It tries ideas while you’re away.</h2>
+          <div><p>Say it finds a way to make your code faster. Chaathans runs your benchmark on the old code and the new code, and shows you both numbers.</p>
+          <p class="s">This part needs macOS or Linux.</p>
+          </div></section>
+    <section class="cap"><h2>Another agent checks the work.</h2>
+          <div><p>If you want, a second agent or model reviews the change before you see it.</p>
+          </div></section>
+    <section class="cap"><h2>Then you decide.</h2>
+          <div><p id="line">A fix is ready. The app no longer crashes on empty files.</p>
+          <div class="cta"><button class="btn" id="ok"><i data-icon="check"></i><span>Apply the fix</span></button><button class="btn l" id="no"><i data-icon="x"></i>Decline</button></div></div></section>
+  </div>
+</div></div>
 
-      <section id="how" class="wrap chapter" aria-labelledby="run-title">
-        <div class="intro">
-          <h2 id="run-title">A code review comes in at 2 AM.</h2>
-          <p>You’ve gone to bed. In this example, a reviewer finds a bug in your pull request (PR). See what your agent does before you wake up.</p>
-        </div>
-        <div class="shift">
-          <div class="timeline" role="group" aria-label="Choose a moment in the review">
-            <button data-step="0" aria-pressed="true">
-              <i data-icon="radar"></i><time datetime="22:00">10:00 PM</time><strong>Watch for reviews</strong>
-            </button>
-            <button data-step="1" aria-pressed="false">
-              <i data-icon="message-square"></i><time datetime="02:08">2:08 AM</time
-              ><strong>A reviewer spots a bug</strong>
-            </button>
-            <button data-step="2" aria-pressed="false">
-              <i data-icon="terminal"></i><time datetime="02:14">2:14 AM</time
-              ><strong>Your agent tests a fix</strong>
-            </button>
-            <button data-step="3" aria-pressed="false">
-              <i data-icon="coffee"></i><time datetime="07:30">7:30 AM</time><strong>You review the fix</strong>
-            </button>
-          </div>
-          <div class="run-window">
-            <div class="window-title">
-              <span><i data-icon="git-pull-request"></i> trail-docs <span class="muted">/ PR #42</span></span>
-              <span id="phase">Watching</span>
-            </div>
-            <div class="moments">
-              <article>
-                <h3>Tell Chaathans what to watch</h3>
-                <p>
-                  You connect GitHub and choose Contributor for <b>trail-docs</b>. With background work on, Chaathans starts a chat each time someone reviews one of your pull requests.
-                </p>
-                <dl class="settings">
-                  <div>
-                    <dt>Project role</dt>
-                    <dd><i data-icon="folder-git-2"></i>Contributor</dd>
-                  </div>
-                  <div>
-                    <dt>Agent</dt>
-                    <dd><img src="assets/codex.svg" width="17" height="17" alt="" />Codex</dd>
-                  </div>
-                  <div>
-                    <dt>Quiet until</dt>
-                    <dd><i data-icon="sun"></i>7:30 AM</dd>
-                  </div>
-                </dl>
-              </article>
-              <article hidden>
-                <h3>A page is missing from search</h3>
-                <blockquote>
-                  “I added Guide.MD to the docs folder. It only shows up in search if I rename it to Guide.md.”<cite>Maya, reviewing PR #42</cite>
-                </blockquote>
-                <p>
-                  Chaathans passes Maya’s review to Codex. In a separate copy of your code, Codex tries both filenames and sees the same problem.
-                </p>
-              </article>
-              <article hidden>
-                <h3>Both filenames now work</h3>
-                <p>
-                  The search tool only looked for <code>.md</code>. Codex changes the check to read the file extension in lowercase, then runs the tests again.
-                </p>
-                <div class="patch">
-                  <div><i data-icon="file-diff"></i> indexer.py</div>
-                  <code class="remove">− return path.suffix == ".md"</code>
-                  <code class="add">+ return path.suffix.lower() == ".md"</code>
-                </div>
-                <div class="checkline">
-                  <i data-icon="circle-check"></i>3 checks passed <span>1 failed before</span>
-                </div>
-              </article>
-              <article hidden id="decision">
-                <h3>Your morning review</h3>
-                <p class="interactive-only">
-                  <button class="inline-link" data-step="2">Inspect the patch</button> or edit the reply. In this demo, your decision stays on this page. Nothing goes to GitHub.
-                </p>
-                <noscript
-                  ><p>
-                    Review the patch and proposed reply separately. You decide what to apply and what to send.
-                  </p></noscript
-                >
-                <form id="reply">
-                  <label for="draft">Draft reply to Maya</label>
-                  <textarea id="draft" rows="3" maxlength="700" required>
-Thanks, Maya. I tried both filenames. The fix checks the extension in lowercase, and all three tests pass.</textarea
-                  >
-                  <div class="choice">
-                    <button type="submit" class="mini positive">Approve reply</button>
-                    <button type="button" class="mini" id="decline">Decline</button>
-                  </div>
-                </form>
-                <div id="receipt" hidden>
-                  <strong></strong>
-                  <p></p>
-                  <button class="mini" id="retry"><i data-icon="rotate-ccw"></i>Try again</button>
-                </div>
-              </article>
-            </div>
-            <div class="transport">
-              <span id="elapsed" aria-hidden="true"></span>
-              <button id="play" aria-label="Play walkthrough"><i data-icon="play" class="filled"></i></button>
-              <span id="position" aria-live="polite" aria-atomic="true">1 of 4</span>
-              <button id="back" aria-label="Previous step" disabled><i data-icon="arrow-left"></i></button>
-              <button id="next"><span>Next</span><i data-icon="arrow-right"></i></button>
-            </div>
-          </div>
-        </div>
-      </section>
+<section class="needs" id="needs" data-left="5"><div class="sec">
+  <div class="t"><h2 aria-live="polite"><span id="num">Five things<br>need you.</span></h2>
+    <p>When an agent finishes something, it goes on this list. Open it, read it, then say yes or no. These five are samples, so try them.</p>
+    <p>Chaathans can’t merge or approve pull requests, and it can’t force push. When you chat with an agent yourself, it can edit your files directly.</p></div>
+  <div class="queue" role="group" aria-label="Sample Needs you list">
+    <div class="qhead">Needs you <span class="count" id="count">5</span><small id="hint">Sample list</small><button class="reset" id="reset" hidden><i data-icon="rotate-ccw"></i> Start over</button></div>
+    <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row"><i data-icon="file-diff"></i><span class="what">Keep the last row of a CSV</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">A reviewer said your importer loses the last row of some files. The agent found out why, fixed it and added a test.</p>
+        <div class="code" tabindex="0" aria-label="The change"><div class="f">importer/reader.py</div><div class="d">-    if char == "\n":</div><div class="a">+    if char == "\n" or at_end:</div><div>         rows.append(flush(buffer))</div></div>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the fix</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
+    <div class="item" data-yes="Pushed." data-no="Declined. The commit stays on your computer."><button class="row"><i data-icon="upload"></i><span class="what">Push your README fix to GitHub</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">You already said yes to the commit. The push is a separate question.</p>
+        <div class="code" tabindex="0" aria-label="The commit to push"><div class="f">readme-fix → origin/readme-fix</div><div>1 commit   Correct the install steps</div></div>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Push to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
+    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row"><i data-icon="message-square"></i><span class="what">Comment on a pull request</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">Someone sent a pull request to your project. The agent read the code, ran the tests and wrote this comment for you.</p>
+        <div class="say">The export uses much less memory now. One problem: the file stays open if the user disconnects. Closing it in a <code>finally</code> block would fix that.</div>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
+    <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row"><i data-icon="timer"></i><span class="what">Make CSV import faster</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">You were away, so the agent tried an idea on a copy. Chaathans timed the old code and the new code.</p>
+        <table class="res"><tr><th></th><th>Old</th><th>New</th></tr><tr><td>Import time</td><td>4.1 s</td><td>2.6 s</td></tr><tr><td>Tests</td><td>Passed</td><td>Passed</td></tr></table>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the change</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
+    <div class="item" data-yes="Draft opened. Not sent." data-no="Dismissed."><button class="row"><i data-icon="notebook-text"></i><span class="what">Finish something from yesterday</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">You told the agent the retry code needed a test, then moved on to something else. It wrote a message to pick that up again.</p>
+        <div class="say">Add a test for the retry code in <code>client.py</code>. Cover a timeout on the second try.</div>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Open the draft</button><button class="act no" data-d="no"><i data-icon="x"></i>Dismiss</button></div></div></div></div></div>
+  </div>
+</div></section>
 
-      <section id="workspace" class="studio chapter" aria-labelledby="studio-title">
-        <div class="wrap">
-          <div class="intro">
-            <h2 id="studio-title">Change your workspace in chat</h2>
-            <p class="interactive-only">
-              Ask Chaathans for a task board, a notebook extension or a new theme. Edit a sample message and send it to see a preview. This demo runs in your browser.
-            </p>
-            <noscript
-              ><p>
-                Ask your agent to build a board for your project or add a notebook to the sidebar. You can preview changes before you approve them. Turn on JavaScript to try these examples.
-              </p></noscript
-            >
-          </div>
-          <div class="workbench" data-palette="midnight">
-            <div class="bar">
-              <img src="assets/imp.svg" width="23" height="22" alt="" />Chaathans
-              <button id="reset"><i data-icon="rotate-ccw"></i>Reset example</button>
-            </div>
-            <div class="desk">
-              <div class="drawer" role="group" aria-label="Workspace views">
-                <span>Ask in chat</span>
-                <button data-view="board" aria-pressed="true"><i data-icon="columns-3"></i>Kanban</button>
-                <button data-view="notes" aria-pressed="false"><i data-icon="notebook-text"></i>Extensions</button>
-                <button data-view="theme" aria-pressed="false"><i data-icon="palette"></i>Appearance</button>
-                <span>Explore</span>
-                <button data-view="initiative" aria-pressed="false"><i data-icon="activity"></i>Initiative</button>
-                <button data-view="watches" aria-pressed="false"><i data-icon="radar"></i>Watches</button>
-                <button data-view="tools" aria-pressed="false"><i data-icon="terminal"></i>Run tools</button>
-              </div>
-              <div class="desk-main">
-                <section id="request">
-                  <h3 tabindex="-1" id="request-title">Create a Kanban board</h3>
-                  <p id="sent" hidden></p>
-                  <div class="agent-line">
-                    <img src="assets/imp.svg" width="24" height="22" alt="" />
-                    <div><strong>Chaathans</strong><p id="answer" aria-live="polite"></p></div>
-                  </div>
-                  <form id="ask">
-                    <div id="suggestions" role="group" aria-label="Example requests"></div>
-                    <div class="composer">
-                      <textarea id="prompt" aria-label="Message Chaathans" rows="2" maxlength="250" required></textarea>
-                      <div>
-                        <span>Sample chat</span>
-                        <button id="cancel-edit" type="button" hidden>Cancel edit</button>
-                        <button class="mini positive" type="submit">Send <i data-icon="arrow-up"></i></button>
-                      </div>
-                    </div>
-                    <p id="prompt-help" role="status"></p>
-                  </form>
-                  <div class="request-actions" hidden>
-                    <button id="keep" class="mini positive"></button>
-                    <button id="revise" class="mini">Edit request</button>
-                    <button id="discard" class="mini">Cancel preview</button>
-                  </div>
-                </section>
-                <section data-pane="board" hidden>
-                  <h3 id="board-name">Kanban</h3>
-                  <p>Open a card to see what the agent did or reply to a review.</p>
-                  <div class="lanes">
-                    <div>
-                      <h4>Needs you <span id="pending-count">1</span></h4>
-                      <button class="ticket" id="pending-ticket">
-                        <small><i data-icon="git-pull-request"></i>trail-docs</small
-                        ><span>Review reply to Maya</span><em>PR #42</em>
-                      </button>
-                      <p id="empty" hidden>All caught up.</p>
-                    </div>
-                    <div>
-                      <h4>In progress <span id="active-count">1</span></h4>
-                      <p class="empty-lane" hidden>No tasks running.</p>
-                      <button class="ticket" data-tool="output">
-                        <small><i data-icon="terminal"></i>tide-api</small>Check the new API client<em
-                          >Running tests</em
-                        >
-                      </button>
-                    </div>
-                    <div id="results">
-                      <h4>Chats &amp; results <span id="result-count">2</span></h4>
-                      <p class="empty-lane" hidden>No results yet.</p>
-                      <button class="ticket" data-open="initiative">
-                        <small><i data-icon="activity"></i>maintainer-lab</small>Check every required field<em
-                          >Tests passed · 3/4 → 4/4</em
-                        >
-                      </button>
-                      <button class="ticket" data-open="notes">
-                        <small><i data-icon="notebook-text"></i>field-notes</small>Prepare a team report<em
-                          >Review schedule</em
-                        >
-                      </button>
-                    </div>
-                  </div>
-                </section>
-                <section data-pane="initiative" hidden>
-                  <h3>Workspace initiative</h3>
-                  <p>Choose how much work can happen while you’re away. This setting applies to all projects. See what changes for a repo you maintain.</p>
-                  <div class="segmented" role="group" aria-label="Workspace initiative">
-                    <button data-level="off" aria-pressed="false">Off</button>
-                    <button data-level="medium" aria-pressed="false">Medium</button>
-                    <button data-level="high" aria-pressed="true">High</button>
-                  </div>
-                  <div class="idle-example" aria-live="polite">
-                    <div data-example="off" hidden>
-                      <h4>Background work paused</h4>
-                      <p>Your agent waits for you. You can still start a chat or run a check yourself.</p>
-                    </div>
-                    <div data-example="medium" hidden>
-                      <h4>A suggestion from two recent chats</h4>
-                      <p>
-                        “You asked me to check for missing fields twice this week. Should I run that check whenever the list of required fields changes?”
-                      </p>
-                      <p>Scheduled checks run automatically. You can allow experiments in individual repos.</p>
-                    </div>
-                    <p data-example="high">
-                      In repos you maintain, your agent can try a fix in a separate copy and show you the test results. You can turn this off for any repo.
-                    </p>
-                  </div>
-                  <details id="trial" open>
-                    <summary>See a test run in maintainer-lab</summary>
-                    <p>The code only checked the first required field. The agent changed it to check every field.</p>
-                    <div class="patch">
-                      <div>required_fields.py</div>
-                      <code class="remove">− return not required or required[0] in record</code>
-                      <code class="add">+ return all(key in record for key in required)</code>
-                    </div>
-                    <p>
-                      Three tests passed before the change. All four passed after it. You choose whether to apply the fix.
-                    </p>
-                  </details>
-                </section>
-                <section data-pane="watches" hidden>
-                  <h3>Watches</h3>
-                  <p>A watch tells your agent when to check something. Pause a watch or try the field check on a sample response.</p>
-                  <p id="paused" hidden>Initiative is off. Automatic checks are paused across projects.</p>
-                  <div class="watch-list">
-                    <div>
-                      <i data-icon="git-pull-request"></i>
-                      <div><b>Reviews on my pull requests</b><small>trail-docs</small></div>
-                      <button class="mini toggle-watch" data-watch="PR reviews">Pause</button>
-                    </div>
-                    <div>
-                      <i data-icon="clock-3"></i>
-                      <div>
-                        <b>Weekly team report</b><small id="schedule-time">Mondays at 9 AM · UTC</small>
-                      </div>
-                      <button class="mini toggle-watch" data-watch="Weekly team report">Pause</button>
-                    </div>
-                    <div>
-                      <i data-icon="file-check-corner"></i>
-                      <div><b>Check required fields</b><small>tide-api / example.json</small></div>
-                      <button class="mini" id="schema" aria-expanded="false" aria-controls="schema-test">
-                        Try a check
-                      </button>
-                    </div>
-                  </div>
-                  <form id="schema-test" hidden>
-                    <label for="example"
-                      >Edit the JSON response. Try removing <code>status</code> or <code>id</code>.</label
-                    >
-                    <textarea id="example" maxlength="1200" rows="2" spellcheck="false">
-{ "id": 42, "status": "published" }</textarea
-                    >
-                    <button class="mini positive">Run check</button>
-                  </form>
-                  <p id="watch-result" role="status"></p>
-                </section>
-                <section data-pane="tools" hidden>
-                  <h3>What did the agent run?</h3>
-                  <p>
-                    The agent is testing a change in tide-api. Look at the command, compare the code or read what happened.
-                  </p>
-                  <div class="segmented" role="group" aria-label="Run inspector">
-                    <button data-tool="output" aria-pressed="true"><i data-icon="terminal"></i>Terminal</button>
-                    <button data-tool="diff" aria-pressed="false">
-                      <i data-icon="git-compare-arrows"></i>Diff
-                    </button>
-                    <button data-tool="activity" aria-pressed="false"><i data-icon="clock-3"></i>Activity</button>
-                  </div>
-                  <pre data-detail="output">$ pytest -q tests/test_client.py
-<span>test_parse_response       PASSED
-test_missing_name         PASSED</span>
-test_empty_result         …</pre>
-                  <div data-detail="diff" class="patch" hidden>
-                    <div>client.py</div>
-                    <code class="remove">− name = item["name"]</code
-                    ><code class="add">+ name = item.get("name")</code>
-                  </div>
-                  <div data-detail="activity" hidden>
-                    <p>
-                      The API can now return a record without a name. The agent changed one line to handle that case. Two tests passed. The last test is still running.
-                    </p>
-                  </div>
-                </section>
-                <section data-pane="notes" hidden>
-                  <h3 id="notebook-name">Team reports</h3>
-                  <div class="note-page">
-                    <h4><i data-icon="notebook-text"></i>Weekly report</h4>
-                    <label for="page-note">What should the team know?</label>
-                    <textarea id="page-note" rows="2" maxlength="600" placeholder="Add a note for the team…"></textarea>
-                  </div>
-                  <form id="schedule">
-                    <p>Choose when your agent should add open reviews and failed checks to this page. Approve the schedule separately.</p>
-                    <div class="form-fields">
-                      <label
-                        >Run every<select id="weekday">
-                          <option>Monday</option>
-                          <option>Tuesday</option>
-                          <option>Wednesday</option>
-                          <option>Thursday</option>
-                          <option>Friday</option>
-                        </select></label
-                      >
-                      <label
-                        >At (UTC)<select id="hour">
-                          <option>9 AM</option>
-                          <option>11 AM</option>
-                          <option>3 PM</option>
-                          <option>5 PM</option>
-                        </select></label
-                      >
-                    </div>
-                    <button type="submit" class="mini">Review schedule</button>
-                  </form>
-                  <div id="schedule-review" hidden>
-                    <p></p>
-                    <button class="mini positive" id="confirm-schedule">Approve schedule</button>
-                    <button class="mini" id="edit-schedule">Edit</button>
-                  </div>
-                </section>
-                <section data-pane="theme" hidden>
-                  <h3>Workspace colors</h3>
-                  <p>Try another color before you decide.</p>
-                  <div class="swatches" role="group" aria-label="Workspace colors">
-                    <button data-color="midnight" aria-pressed="true"><b></b>Midnight</button>
-                    <button data-color="lagoon" aria-pressed="false"><b></b>Lagoon</button>
-                    <button data-color="paper" aria-pressed="false"><b></b>Paper</button>
-                  </div>
-                  <span id="theme-message" role="status"></span>
-                </section>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+<section class="why8" id="reasons"><div class="sec">
+  <h2>Eight reasons to try it</h2>
+  <div class="grid" id="grid">
+          <article class="lbl"><h3>It watches GitHub for you</h3><p>It looks for new reviews, issues and pull requests every five minutes.</p></article>
+          <article class="lbl"><h3>It leaves your files alone</h3><p>Work it starts by itself happens in a copy. Your files change when you say yes.</p></article>
+          <article class="lbl"><h3>It times its own ideas</h3><p>You see your benchmark before and after the change, even if it got slower. Needs macOS or Linux.</p></article>
+          <article class="lbl"><h3>Agents can check each other</h3><p>Let Claude Code review what Codex wrote, or the other way round.</p></article>
+          <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Pull requests can run in a fresh Linux machine, away from your files. You turn this on in Settings.</p></article>
+          <article class="lbl"><h3>It asks at every Git step</h3><p>Stage, commit and push each need their own yes.</p></article>
+          <article class="lbl"><h3>It uses your subscriptions</h3><p>Sign in to Codex, Claude Code, GitHub Copilot or Google Antigravity. Chaathans only runs them, through ACP.</p></article>
+          <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list, or set a schedule. Keep the app open and the computer awake.</p></article>
+  </div>
+</div></section>
 
-      <section class="tale" aria-labelledby="name-title">
-        <img
-          loading="lazy"
-          src="assets/folklore.webp"
-          alt="A brass lamp lights the steps of a tiled house in Kerala."
-          width="1774"
-          height="887"
-        />
-        <div class="wrap">
-          <h2 id="name-title">Why Chaathans?</h2>
-          <p>
-            In a village in Kerala, a family hears pebbles hitting the roof. Someone whispers a name. It’s the name we borrowed for this app.
-          </p>
-          <a class="button glass" href="name/index.html"><i data-icon="play" class="filled"></i>Watch the story</a>
-        </div>
-      </section>
-
-      <section id="questions" class="wrap chapter questions" aria-labelledby="faq-title">
-        <h2 id="faq-title">Before you start</h2>
-        <div>
-          <details open>
-            <summary>What can an agent do on its own?</summary>
-            <p>
-              You set the pace for each repo. Choose <strong>Contributor</strong> to follow reviews on your own pull requests. Choose <strong>Maintainer</strong> to have your agent check new issues and other people’s pull requests too.
-            </p>
-            <p>
-              You can also let your agent try fixes in a separate copy of that repo. You decide which changes to apply and which replies to post. Turn off <strong>Workspace initiative</strong> to pause automatic work across all repos.
-            </p>
-          </details>
-          <details>
-            <summary>Does my computer need to stay on?</summary>
-            <p>
-              Yes. For overnight work, leave Chaathans running on a computer that stays awake. On a Mac, you can close the window. Quitting the app stops the checks. If your computer sleeps through a scheduled task, Chaathans runs it once when it wakes up.
-            </p>
-          </details>
-          <details>
-            <summary>Can I use my existing coding agent?</summary>
-            <p>
-              Yes. Sign in to your usual coding tool, then select it in Settings → Agents. You can also connect tools that support the Agent Client Protocol (ACP). Your provider’s prices and usage limits apply to background work too.
-            </p>
-          </details>
-          <details>
-            <summary>Can I change how Chaathans works?</summary>
-            <p>
-              Ask in chat. For example, ask for a sidebar notebook with a button that opens your project’s changes. Try the preview and check what the extension can read before you approve it. To change the app’s own code, open a source chat in Settings → Appearance and build your edited copy.
-            </p>
-          </details>
-          <details>
-            <summary>What stays on my machine?</summary>
-            <p>
-              Chaathans stores your chats and project settings on your computer. Your agent may send messages, code and command output to its provider. If you connect a search service, it receives your search queries.
-            </p>
-          </details>
-          <details>
-            <summary>Can I use my phone?</summary>
-            <p>
-              Yes. In Settings → Devices, choose the projects you want to see and pair your phone’s browser. At first you can only read updates. You can also allow replies and approvals, then revoke that access at any time.
-            </p>
-          </details>
-        </div>
-      </section>
-      <section class="wrap start chapter" id="start" aria-labelledby="start-title">
-        <div>
-          <h2 id="start-title">Install Chaathans</h2>
-          <p>
-            Choose your installer under Assets on GitHub Releases. The Windows and Linux packages are in alpha. Open the app, connect your coding agent and pick a project.
-          </p>
-          <a class="button solid download" href="https://github.com/adarshdigievo/chaathans/releases/latest"
-            ><i data-icon="download"></i>Download Chaathans</a
-          >
-          <a class="source-link" href="https://github.com/adarshdigievo/chaathans"
-            ><i data-icon="github"></i>View source on GitHub <i data-icon="arrow-up-right"></i
-          ></a>
-        </div>
-        <div class="commands">
-          <div>
-            <span>Run from source</span
-            ><button id="copy" aria-label="Copy setup commands"><i data-icon="copy"></i><span>Copy</span></button>
-          </div>
-          <p>With Git, Python 3.11+, uv and Node.js 22+ installed, run these commands in a terminal.</p>
-          <pre><code id="install">git clone https://github.com/adarshdigievo/chaathans
-cd chaathans
-uv sync --locked
-npm ci --prefix agents --ignore-scripts
-npm ci --prefix ui
-npm ci --prefix desktop
-npm run build --prefix ui
-npm start --prefix desktop</code></pre>
-          <span id="copied" role="status"></span>
-        </div>
-      </section>
-    </main>
-    <footer class="wrap">
-      <a href="#top" class="brand"><img src="assets/imp.svg" width="30" height="28" alt="" />Chaathans</a>
-      <a href="name/index.html">The story</a><a href="#questions">FAQ</a>
-      <a href="https://github.com/adarshdigievo/chaathans"><i data-icon="github"></i>GitHub</a>
-      <a href="https://github.com/adarshdigievo/chaathans/releases/latest">Download</a>
-      <a href="#top">Back to top <i data-icon="arrow-up"></i></a>
-    </footer>
+<section class="get" id="get"><div class="sec">
+  <h2>Download</h2>
+  <div class="os"><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>macOS</b>Apple Silicon or Intel</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Windows</b>64-bit, alpha</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Linux</b>.deb or AppImage, alpha</a></div>
+  <div class="cli"><p>Or run it in your browser. You’ll need Python 3.11, Node.js 22 and uv.</p><pre tabindex="0">uv tool install chaathans
+chaathans agents install
+chaathans serve</pre></div>
+  <footer><span>Chaathans</span><a href="https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md">All features</a><a href="https://github.com/adarshdigievo/chaathans">GitHub</a><a href="name/index.html">The story behind the name</a></footer>
+</div></section>
+</main>
   </body>
 </html>

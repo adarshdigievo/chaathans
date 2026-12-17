@@ -1,113 +1,123 @@
-body {
-  min-height: 100svh;
-  background: radial-gradient(ellipse at 50% 25%, #1d2453, transparent 70%), var(--bg);
-}
-.wrap {
-  max-width: max(760px, (100svh - 228px) * 16 / 9);
-}
-.masthead {
-  position: static;
+/* The film sits where the puppets stand on the home page: in front of the lit cloth. */
+.lit {
+  padding: 118px var(--pad) clamp(36px, 5vh, 60px);
+  background:
+    repeating-linear-gradient(
+      0deg,
+      #7a2c0a1c 0 1px,
+      transparent 1px 5px),
+    repeating-linear-gradient(
+      90deg,
+      #7a2c0a1c 0 1px,
+      transparent 1px 5px),
+    radial-gradient(
+      75% 95% at 50% 55%,
+      #fff0bd,
+      #ffd176 30%,
+      #f39a35 60%,
+      #b9481a 84%,
+      #5a180f);
 }
 .film {
   position: relative;
-  border-radius: var(--radius);
+  margin-inline: auto;
+  max-width: max(300px, min(1400px, (100svh - 300px)*16/9));
+  padding: 18px;
+  background:
+    radial-gradient(
+      circle,
+      #ffd27a 2.4px,
+      transparent 3px) 0 0/18px 18px round,
+    #1d0a07;
+  border-radius: 6px;
+  box-shadow: 0 18px 50px #3d0f0699;
 }
 video {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 16 / 9;
-  background: black;
-  border-radius: inherit;
+  aspect-ratio: 16/9;
+  background: #000;
 }
 .film button {
   position: absolute;
-  inset: 0;
+  inset: 18px;
   display: grid;
   place-items: center;
-  border-radius: inherit;
+  border: 0;
+  background: none;
 }
 .film button i {
-  font-size: clamp(20px, 2.4vw, 32px);
-  width: 2.65em;
-  height: 2.65em;
-  padding: 0.78em 0.7em 0.78em 0.84em;
-  background: #0a0b22b8;
-  border: 1px solid #ffffff94;
+  width: 88px;
+  height: 88px;
+  padding: 24px 22px 24px 28px;
   border-radius: 50%;
-  backdrop-filter: blur(12px);
+  background: var(--cloth);
+  color: var(--lit);
+  box-shadow: 0 0 0 3px var(--lit);
+  transition: .15s;
+}
+.film button i svg {
+  fill: currentColor;
 }
 .film button:is(:hover, :focus-visible) i {
-  background: white;
-  color: var(--bg);
+  background: var(--lit);
+  color: var(--cloth);
 }
-.story-info {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-  margin-top: 20px;
+.story {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px clamp(28px, 5vw, 84px);
+  align-items: start;
+  max-width: 1400px;
+  margin-inline: auto;
+  padding: clamp(36px, 5vw, 72px) var(--pad);
 }
 h1 {
-  font-size: clamp(24px, 2.4vw, 36px);
-}
-.story-info a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  gap: 8px;
-  font-weight: 540;
-  color: var(--lavender);
-}
-details {
-  padding-bottom: 32px;
-  color: var(--soft);
+  font-size: clamp(44px, 5.4vw, 88px);
+  line-height: .96;
 }
 summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   width: fit-content;
   min-height: 44px;
-  font-size: 15px;
-}
-summary::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-right: 2px solid;
-  border-bottom: 2px solid;
-  transform: rotate(-45deg);
-}
-details[open] summary::before {
-  transform: rotate(45deg);
+  font-weight: 600;
+  font-size: 20px;
+  cursor: pointer;
+  color: var(--lit);
 }
 details p {
   margin-top: 1em;
-  max-width: 65ch;
+  max-width: 60ch;
 }
-details a,
-.story-info a:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
+footer {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 22px var(--pad) 40px;
+  border-top: 0;
 }
-summary:hover,
-details a {
-  color: var(--text);
+footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
 }
-@media (max-width: 740px) and (orientation: portrait) {
+@media (max-width: 860px) {
+  .lit {
+    padding: 92px 0 28px;
+  }
   .film {
-    width: 100vw;
-    margin-inline: calc(-1 * var(--gutter));
+    padding: 12px 0;
     border-radius: 0;
   }
-}
-@media (orientation: landscape) and (max-height: 540px) {
-  .masthead {
-    height: 56px;
+  .film button {
+    inset: 12px 0;
   }
-  .wrap {
-    max-width: max(300px, (100svh - 64px) * 16 / 9);
+  .film button i {
+    width: 68px;
+    height: 68px;
+    padding: 18px 16px 18px 21px;
+  }
+  .story {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -1,523 +1,94 @@
+// Matchbox-style labels for the reasons, and the sample Needs you list.
 (() => {
-  "use strict";
-  const one = (selector) => document.querySelector(selector);
-  const all = (selector) => [...document.querySelectorAll(selector)];
-  const listen = (selector, handler) => all(selector).forEach((el) => el.addEventListener("click", handler));
-  const pressed = (el, value) => el.setAttribute("aria-pressed", String(value));
-
-  const toggle = one(".mobile-menu");
-  const links = one("#main-links");
-  function menu(visible) {
-    links.classList.toggle("open", visible);
-    toggle.setAttribute("aria-expanded", String(visible));
-  }
-  toggle.addEventListener("click", () => {
-    menu(!links.classList.contains("open"));
-    if (links.classList.contains("open")) links.querySelector("a").focus();
-  });
-  document.addEventListener("click", (e) => {
-    if (!toggle.contains(e.target)) menu(false);
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && links.classList.contains("open")) {
-      menu(false);
-      toggle.focus();
-    }
-  });
-  document.addEventListener("focusin", (e) => {
-    if (!e.target.closest(".masthead")) menu(false);
-  });
-  matchMedia("(max-width:740px)").addEventListener("change", () => menu(false));
-
-  const morning = () => document.documentElement.dataset.sky === "dawn";
-  const draft = one("#draft");
-  const ticket = one("#pending-ticket");
-  const pending = ticket.parentElement;
-  let replyState = "";
-  function refreshScene() {
-    const day = morning();
-    const time = one("#event time");
-    time.textContent = day ? "7:30 AM" : "2:14 AM";
-    time.dateTime = day ? "07:30" : "02:14";
-    one(".event-message").textContent = day
-      ? replyState || "PR #42 needs your review"
-      : "Testing a fix for PR #42";
-    one("#preview span").textContent = day ? "Morning review" : "See it in action";
-    one("#preview i").dataset.icon = day ? "inbox" : "play";
-    one("#preview i").classList.toggle("filled", !day);
-    renderIcons(one("#preview"));
-    one('meta[name="theme-color"]').content = day ? "#b9d9ff" : "#0c1039";
-  }
-  listen("[data-time]", (e) => {
-    const time = e.currentTarget.dataset.time;
-    document.documentElement.dataset.sky = time;
-    all("[data-time]").forEach((el) => pressed(el, el.dataset.time === time));
-    refreshScene();
-  });
-
-  const moments = all(".moments article");
-  const play = one("#play");
-  const next = one("#next");
-  const last = moments.length - 1;
-  let step = 0;
-  let progress;
-  function playback(playing) {
-    // One clock drives both the visible progress and the next step.
-    if (playing && !progress) {
-      progress = one("#elapsed").animate({ transform: ["scaleX(0)", "scaleX(1)"] }, 7500);
-      progress.onfinish = () => showStep(step + 1, true);
-    } else if (playing) {
-      progress.play();
-    } else {
-      progress?.pause();
-    }
-    play.setAttribute(
-      "aria-label",
-      playing ? "Pause walkthrough" : step === last ? "Replay walkthrough" : "Play walkthrough",
-    );
-    play.firstElementChild.dataset.icon = playing ? "pause" : step === last ? "rotate-ccw" : "play";
-    play.firstElementChild.classList.toggle("filled", step !== last);
-    renderIcons(play);
-  }
-  function showStep(index, playing = false) {
-    if (progress) {
-      progress.onfinish = null;
-      progress.cancel();
-      progress = null;
-    }
-    step = index;
-    moments.forEach((moment, i) => (moment.hidden = i !== index));
-    all(".timeline [data-step]").forEach((el) => pressed(el, Number(el.dataset.step) === index));
-    one("#position").textContent = index + 1 + " of " + moments.length;
-    one("#phase").textContent = ["Watching", "Investigating", "Patch ready", replyState || "Needs you"][
-      index
-    ];
-    one("#back").disabled = index === 0;
-    next.querySelector("span").textContent = index === last ? "Try Kanban" : "Next";
-    playback(playing && index < last);
-  }
-  function goTo(target) {
-    const section = one(target);
-    section.tabIndex = -1;
-    section.focus({ preventScroll: true });
-    section.scrollIntoView({ block: "start" });
-  }
-  function jumpToReview(index) {
-    showStep(index);
-    goTo("#how");
-  }
-  listen("#preview", () => showStep(morning() ? last : 0, !morning()));
-  listen("#event", () => showStep(morning() ? last : 2));
-  listen("[data-step]", (e) => {
-    const fromReply = e.currentTarget.classList.contains("inline-link");
-    showStep(Number(e.currentTarget.dataset.step));
-    if (fromReply) next.focus();
-  });
-  listen("#back", () => showStep(step - 1));
-  next.addEventListener("click", () => {
-    if (step < last) showStep(step + 1);
-    else {
-      view("board");
-      goTo("#workspace");
-    }
-  });
-  play.addEventListener("click", () => {
-    if (step === last) showStep(0, true);
-    else playback(progress?.playState !== "running");
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden && progress) playback(false);
-  });
-  new IntersectionObserver((entries) => {
-    if (!entries[0].isIntersecting && progress) playback(false);
-  }).observe(one(".shift"));
-
-  function syncBoard() {
-    const answered = Boolean(replyState);
-    one("#reply").hidden = answered;
-    one("#receipt").hidden = !answered;
-    ticket.querySelector("em").textContent = replyState || "PR #42";
-    ticket.querySelector("span").textContent = answered ? "Reply to Maya" : "Review reply to Maya";
-    if (answered) one("#results").append(ticket);
-    else pending.insertBefore(ticket, one("#empty"));
-    updateLanes();
-    if (step === last) one("#phase").textContent = replyState || "Needs you";
-    refreshScene();
-  }
-  function decide(approve) {
-    replyState = approve ? "Reply approved" : "Reply declined";
-    one("#receipt strong").textContent = replyState + " in this example.";
-    one("#receipt p").textContent = approve
-      ? "“" + draft.value.trim() + "”"
-      : "The draft stays unsent. The patch is still available for review.";
-    syncBoard();
-    one("#retry").focus({ preventScroll: true });
-  }
-  draft.addEventListener("input", () => draft.setCustomValidity(""));
-  one("#reply").addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (!draft.value.trim()) {
-      draft.setCustomValidity("Write a reply before approving it.");
-      draft.reportValidity();
-      return;
-    }
-    decide(true);
-  });
-  listen("#decline", () => decide(false));
-  listen("#retry", () => {
-    replyState = "";
-    syncBoard();
-    draft.focus({ preventScroll: true });
-  });
-  ticket.addEventListener("click", () => jumpToReview(last));
-
-  const bench = one(".workbench");
-  // Only these guided examples run in the browser. No messages leave the page.
-  const examples = {
-    board: {
-      title: "Create a Kanban board",
-      question: "Which tasks should I put on the board? I can show all your repos or just trail-docs.",
-      starters: {
-        "All repos": "Add a Kanban board for all my repos. Put tasks that need my approval first.",
-        "Just trail-docs": "Make a Kanban board for trail-docs only.",
-      },
-      approve: "Add board",
-    },
-    notes: {
-      title: "Create a notebook extension",
-      question: "What should I call your notebook? Choose a name below or type your own in the message.",
-      starters: {
-        "Team reports": "Add a notebook extension to my sidebar called Team reports.",
-        "Release notes": "Create a notebook for weekly reports called Release notes.",
-      },
-      approve: "Add extension",
-    },
-    theme: {
-      title: "Change the workspace colors",
-      question: "Which colors would you like to try? I’ll show you how they look in this workspace.",
-      starters: {
-        Light: "Give my workspace a light background and purple buttons.",
-        Teal: "Make the workspace dark teal with mint highlights.",
-        "Dark blue": "Switch to a dark blue theme with lavender buttons.",
-      },
-      approve: "Keep theme",
-    },
+  const R = "#b5201a", Y = "#ffb938", G = "#0d5c50", B = "#233a63", P = "#ee9a78", K = "#1d0a07", W = "#fff3d6";
+  const burst = (cx, cy, r, n, c, o = 0) => Array.from({ length: n }, (_, i) => {
+    const a = i / n * 2 * Math.PI + o, h = Math.PI / n / 2, q = (t) => `${(cx + r * Math.cos(t)).toFixed(1)} ${(cy + r * Math.sin(t)).toFixed(1)}`;
+    return `<path d="M${cx} ${cy}L${q(a - h)}L${q(a + h)}Z" fill="${c}"/>`;
+  }).join("");
+  const imp = (x, y, s, c, eye = W, pu = R, flip = "", lid = 1) => `<g transform="translate(${x} ${y}) scale(${s}) ${flip}"><use href="#l-head" fill="${c}"/><g transform="translate(0 ${22.3 * (1 - lid)}) scale(1 ${lid})"><use href="#l-eye" fill="${eye}"/></g><circle cx="21.4" cy="22.2" r="2.9" fill="${pu}"/></g>`;
+  const star = (x, y, r, c) => `<path fill="${c}" d="M${Array.from({ length: 10 }, (_, i) => {
+    const a = i * Math.PI / 5 - Math.PI / 2, q = i % 2 ? r * 0.42 : r;
+    return (x + q * Math.cos(a)).toFixed(1) + " " + (y + q * Math.sin(a)).toFixed(1);
+  }).join("L")}Z"/>`;
+  const key = (x, y, c, bits) => `<g transform="translate(${x} ${y})"><path fill="${K}" transform="translate(4 4)" d="M0-42a30 30 0 0 1 9 58v98H-9V16a30 30 0 0 1 9-58z"/><path fill="${c}" fill-rule="evenodd" d="M0-42a30 30 0 0 1 9 58v98H-9V16a30 30 0 0 1 9-58zm0 17a13 13 0 1 0 0 26 13 13 0 0 0 0-26z"/>${bits.map((b) => `<path fill="${c}" d="M9 ${b}h17v11H9z"/>`).join("")}</g>`;
+  const mark = {
+    codex: "assets/codex.svg",
+    claude: "assets/claudecode.svg",
+    copilot: "assets/copilot-black.svg",
+    antigravity: "assets/antigravity.svg"
   };
-  const prompt = one("#prompt");
-  const pageNote = one("#page-note");
-  const ask = one("#ask");
-  const requests = {};
-  let current;
-  function updateLanes() {
-    const project = requests.board?.proposal?.project;
-    all(".lanes > div").forEach((lane) => {
-      const cards = [...lane.querySelectorAll(".ticket")];
-      for (const card of cards)
-        card.hidden = !!project && card.querySelector("small").textContent !== project;
-      const count = cards.filter((card) => !card.hidden).length;
-      lane.querySelector("h4 span").textContent = count;
-      lane.querySelector("p").hidden = count > 0;
+  // Each label: title, colours for the frame, field and banner, then the picture in a 300 by 270 field.
+  const L = [
+    ["Night Watch", B, Y, R, () => burst(150, 150, 260, 20, "#ffd27a") + `<circle cx="150" cy="140" r="98" fill="${W}"/>` + imp(62, 48, 4.4, B) + `<g><path d="M232 92v26" stroke="${K}" stroke-width="5"/><path d="M214 118h36l8 70h-52z" fill="${R}"/><path d="M222 130h20l5 46h-30z" fill="${Y}"/><path d="M206 188h52v10h-52z" fill="${K}"/><path d="M218 92h28" stroke="${K}" stroke-width="5"/></g>`],
+    ["Safe Copy", R, P, G, () => `<path d="M150 0h150v270H150z" fill="${Y}"/>` + imp(8, 62, 3.5, R, W, K) + imp(292, 62, 3.5, G, W, K, "scale(-1 1)") + `<path d="M150 14v242" stroke="${K}" stroke-width="5" stroke-dasharray="11 9"/><path d="M28 222h94M178 222h94" stroke="${K}" stroke-width="8" stroke-linecap="round"/><path d="M28 240h60M178 240h60" stroke="${K}" stroke-width="8" stroke-linecap="round"/>`],
+    ["Fair Test", G, W, B, () => `<path d="M0 206h300v64H0z" fill="${P}"/><path d="M144 46h12v180h-12z" fill="${K}"/><path d="M96 226h108v14H96z" fill="${K}"/><g transform="rotate(9 150 66)"><path d="M40 60h220v11H40z" fill="${K}"/></g><circle cx="150" cy="60" r="15" fill="${Y}" stroke="${K}" stroke-width="5"/><path d="M46 52 18 136h62zM254 84l-30 80h62z" fill="none" stroke="${K}" stroke-width="3.500"/><path d="M8 136h82a41 34 0 0 1-82 0z" fill="${R}"/><path d="M212 164h86a43 34 0 0 1-86 0z" fill="${G}"/>` + star(255, 138, 24, Y) + `<circle cx="49" cy="120" r="15" fill="${B}"/>`],
+    ["Second Opinion", Y, B, R, () => burst(150, 300, 400, 18, "#2e4b7d") + imp(-6, 66, 3.7, P) + imp(158, 66, 3.7, Y) + imp(62, 92, 4.4, R, W, K)],
+    ["Ship in a Bottle", R, G, Y, () => `<path d="M0 214h300v56H0z" fill="${Y}"/><path d="M26 82h168c26 0 34 22 54 22h36v52h-36c-20 0-28 22-54 22H26c-14 0-20-12-20-24v-48c0-14 6-24 20-24z" fill="#a9ddd2" stroke="${K}" stroke-width="5"/><path d="M276 98h22v64h-22z" fill="#b97a3c" stroke="${K}" stroke-width="4"/><path d="M12 150c20-9 32 9 52 0s32 9 52 0 32 9 52 0 24 5 34 1l-8 16c-6 6-12 8-20 8H28c-10 0-16-10-16-25z" fill="${B}"/><path d="M58 138h92l-14 18H72z" fill="${R}"/><path d="M100 94v44" stroke="${K}" stroke-width="4"/><path d="M104 92c22 10 26 26 24 40h-24zM96 98c-18 8-22 22-20 34h20z" fill="${W}"/><path d="M66 178l-12 38h152l-12-38" fill="none" stroke="${K}" stroke-width="6"/>` + star(48, 42, 17, Y) + star(252, 48, 13, P)],
+    ["Three Keys", B, R, G, () => burst(150, 135, 260, 12, "#cc3a2c", 0.2) + key(64, 92, Y, [78, 96]) + key(150, 74, W, [88]) + key(236, 92, P, [70, 90]) + `<path d="M0 226h300v44H0z" fill="${K}"/><g font-family="Mukta" font-weight="700" font-size="22" fill="${W}" text-anchor="middle"><text x="64" y="256">Stage</text><text x="150" y="256">Commit</text><text x="236" y="256">Push</text></g>`],
+    ["Your Own Agents", G, P, B, () => `<circle cx="150" cy="290" r="200" fill="${W}"/>` + [[-32, "codex", Y], [-11, "claude", W], [11, "copilot", Y], [32, "antigravity", W]].map(([a, m, c]) => `<g transform="rotate(${a} 150 290)"><path d="M141 120h18v170h-18z" fill="#e5b46c" stroke="${K}" stroke-width="3"/><circle cx="150" cy="92" r="35" fill="${c}" stroke="${K}" stroke-width="5"/>${`<image href="${mark[m]}" x="129" y="71" width="42" height="42" transform="rotate(${-a} 150 92)"/>`}</g>`).join("")],
+    ["Tonight", Y, K, R, () => `<path d="M196 34a92 92 0 1 0 62 152A104 104 0 0 1 196 34z" fill="${Y}" transform="translate(-28 0)"/>` + imp(124, 88, 3.9, G, W, R, "", 0.45) + star(46, 46, 15, W) + star(262, 48, 20, P) + star(34, 212, 12, P) + star(112, 26, 9, Y) + `<path d="M0 238h300v32H0z" fill="${B}"/>`]
+  ];
+  document.querySelectorAll("#grid .lbl").forEach((el, i) => {
+    const [t, fr, fi, bn, pic] = L[i];
+    const tc = bn === Y ? K : W;
+    el.insertAdjacentHTML("afterbegin", `<svg viewBox="0 0 360 440" aria-hidden="true" style="--c2:${fr === Y ? R : Y}">
+   <rect width="360" height="440" fill="${W}"/><rect x="9" y="9" width="342" height="422" fill="${fr}"/>
+   <clipPath id="c${i}"><rect x="30" y="30" width="300" height="270"/></clipPath><g clip-path="url(#c${i})"><g transform="translate(30 30)"><rect width="300" height="270" fill="${fi}"/>${pic()}</g></g>
+   <rect class="off" x="30" y="30" width="300" height="270" fill="none" stroke="${K}" stroke-width="5"/>
+   <path d="M18 312h324l-16 46 16 46H18l16-46z" fill="${K}" class="off" transform="translate(4 4)"/><path d="M18 312h324l-16 46 16 46H18l16-46z" fill="${bn}"/>
+   <text x="180" y="${t.length > 12 ? 368 : t.length > 8 ? 371 : 375}" text-anchor="middle" font-family="Rozha One" font-size="${t.length > 12 ? 33 : t.length > 8 ? 41 : 52}" fill="${tc}">${t}</text>
+   ${[[22, 22], [338, 22], [22, 418], [338, 418]].map(([x, y]) => `<use href="#l-ros" x="${x}" y="${y}" fill="${W}"/>`).join("")}
+   </svg>`);
+  });
+})();
+
+(() => {
+  // The sample Needs you list
+  const words = ["Nothing", "One thing", "Two things", "Three things", "Four things", "Five things"].map((w, i) => w + "<br>" + (i < 2 ? "needs" : "need") + " you.");
+  let shown = 5;
+  const items = [...document.querySelectorAll(".item")], num = document.getElementById("num"), count = document.getElementById("count"), hint = document.getElementById("hint"), reset = document.getElementById("reset");
+  function open(it) {
+    items.forEach((i) => {
+      const o = i === it;
+      i.classList.toggle("open", o);
+      i.querySelector(".row").setAttribute("aria-expanded", o);
     });
   }
-  function palette(color, message = "") {
-    bench.dataset.palette = color;
-    all("[data-color]").forEach((el) => pressed(el, el.dataset.color === color));
-    one("#theme-message").textContent = message;
+  function tally() {
+    const n = items.filter((i) => !i.classList.contains("done")).length;
+    document.getElementById("needs").dataset.left = n;
+    count.textContent = n;
+    if (shown !== n) {
+      shown = n;
+      num.innerHTML = words[n];
+      num.classList.remove("swap");
+      void num.offsetWidth;
+      num.classList.add("swap");
+    }
+    hint.textContent = n === 5 ? "Sample list" : n ? "" : "All done";
+    reset.hidden = n === 5;
   }
-  function describe(name, message) {
-    if (name === "board" && /\b(kanban|board)\b/i.test(message)) {
-      const project = message
-        .toLowerCase()
-        .match(/\b(trail-docs|tide-api|maintainer-lab|field-notes)\b/)?.[0];
-      return {
-        project,
-        reply:
-          "Here’s a board for " +
-          (project || "all your repos") +
-          ". The first column shows decisions waiting for you.",
-      };
-    }
-    if (name === "notes" && /\b(notebook|extension|report)\b/i.test(message)) {
-      const label =
-        message
-          .match(/\b(?:called|named)\s+(.+)/i)?.[1]
-          .replace(/^[“"]|[.”"]+$/g, "")
-          .trim() || "Team reports";
-      if (label.length > 40) return;
-      return {
-        label,
-        text: requests.notes.saved?.text || "",
-        reply:
-          "Try the weekly report page in “" + label + "”. Add the extension to set up a recurring report.",
-      };
-    }
-    if (name === "theme") {
-      const color = /\b(teal|lagoon|mint)\b/i.test(message)
-        ? "lagoon"
-        : /\b(light|paper|white)\b/i.test(message)
-          ? "paper"
-          : /\b(dark|blue|midnight)\b/i.test(message)
-            ? "midnight"
-            : null;
-      if (color)
-        return {
-          color,
-          reply: "I’ve changed the colors for this preview. Keep the theme or try another one below.",
-        };
-    }
-  }
-  function showChat(name) {
-    const example = examples[name];
-    const chat = (requests[name] ??= { draft: Object.values(example.starters)[0] });
-    const { proposal, saved } = chat;
-    const applied = proposal && proposal === saved;
-    one("#request-title").textContent = example.title;
-    one("#prompt-help").textContent = "";
-    one("#sent").hidden = !proposal;
-    one("#sent").textContent = proposal?.message || "";
-    one("#answer").textContent = applied ? proposal.confirmation : proposal?.reply || example.question;
-    ask.hidden = !!proposal;
-    one(".request-actions").hidden = !proposal;
-    if (!proposal) {
-      one("#cancel-edit").hidden = !saved;
-      prompt.value = chat.draft;
-      one("#suggestions").replaceChildren(
-        ...Object.entries(example.starters).map(([label, text]) => {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.textContent = label;
-          button.onclick = () => {
-            prompt.value = chat.draft = text;
-            one("#prompt-help").textContent = "";
-            prompt.focus();
-          };
-          return button;
-        }),
-      );
-      return;
-    }
-    one("#keep").hidden = applied;
-    one("#keep").textContent = example.approve;
-    one("#revise").textContent = applied ? "Change in chat" : "Edit request";
-    one("#discard").hidden = applied;
-    if (name === "board") {
-      one("#board-name").textContent = proposal.project ? "Kanban · " + proposal.project : "Kanban";
-      updateLanes();
-    } else if (name === "notes") {
-      one("#notebook-name").textContent = proposal.label;
-      pageNote.value = proposal.text;
-      schedule.hidden = !applied || chat.reviewing;
-      review.hidden = !applied || !chat.reviewing;
-    } else {
-      palette(proposal.color);
-    }
-  }
-  function view(name, focus = false) {
-    current = name;
-    palette(requests.theme?.saved?.color || "midnight");
-    one("#request").hidden = !examples[name];
-    if (examples[name]) showChat(name);
-    const composing = examples[name] && !requests[name].proposal;
-    const themeSaved = name === "theme" && requests.theme.proposal === requests.theme.saved;
-    all("[data-pane]").forEach((el) => (el.hidden = composing || themeSaved || el.dataset.pane !== name));
-    all("[data-view]").forEach((el) => pressed(el, el.dataset.view === name));
-    if (focus) {
-      const heading = one(".desk-main section:not([hidden]) h3");
-      heading.tabIndex = -1;
-      heading.focus();
-    }
-  }
-  prompt.addEventListener("input", () => {
-    requests[current].draft = prompt.value;
-    one("#prompt-help").textContent = "";
-  });
-  prompt.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      ask.requestSubmit();
-    }
-  });
-  ask.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const message = prompt.value.trim();
-    const proposal = describe(current, message);
-    if (!proposal) {
-      one("#prompt-help").textContent =
-        current === "notes"
-          ? "Ask for a notebook with a name up to 40 characters long."
-          : "This demo understands the options above. Choose one to fill in the message.";
-      prompt.focus();
-      return;
-    }
-    requests[current].proposal = { ...proposal, message };
-    view(current, true);
-  });
-  pageNote.addEventListener("input", () => {
-    requests.notes.proposal.text = pageNote.value;
-  });
-  listen("#keep", () => {
-    const chat = requests[current];
-    const choice = chat.proposal;
-    choice.confirmation =
-      current === "board"
-        ? "I added the board to your sidebar."
-        : current === "notes"
-          ? "I added “" + choice.label + "” to this project. You can now schedule a weekly report."
-          : "I saved the " +
-            one('[data-color="' + choice.color + '"]').textContent +
-            " theme. Open another tab to try it.";
-    chat.saved = choice;
-    chat.reviewing = false;
-    view(current, true);
-  });
-  listen("#revise", () => {
-    requests[current].proposal = null;
-    view(current);
-    prompt.focus();
-  });
-  listen("#discard, #cancel-edit", () => {
-    const chat = requests[current];
-    chat.proposal = chat.saved;
-    chat.draft = chat.saved?.message || Object.values(examples[current].starters)[0];
-    view(current, true);
-  });
-  listen("[data-view]", (e) => view(e.currentTarget.dataset.view));
-  listen("[data-open]", (e) => {
-    const name = e.currentTarget.dataset.open;
-    if (name === "initiative") one("#trial").open = true;
-    view(name, true);
-  });
-  function initiative(level) {
-    all("[data-level]").forEach((el) => pressed(el, el.dataset.level === level));
-    all("[data-example]").forEach((el) => (el.hidden = el.dataset.example !== level));
-    one("#paused").hidden = level !== "off";
-    one("#trial").open = level === "high";
-  }
-  listen("[data-level]", (e) => initiative(e.currentTarget.dataset.level));
-  function tool(name) {
-    all("[data-detail]").forEach((el) => (el.hidden = el.dataset.detail !== name));
-    all(".segmented [data-tool]").forEach((el) => pressed(el, el.dataset.tool === name));
-  }
-  listen("[data-tool]", (e) => {
-    tool(e.currentTarget.dataset.tool);
-    if (e.currentTarget === one(".ticket[data-tool]")) view("tools", true);
-  });
-  listen("[data-color]", (e) => {
-    requests.theme.proposal.color = e.currentTarget.dataset.color;
-    palette(requests.theme.proposal.color, "Previewing " + e.currentTarget.textContent);
-  });
-
-  const result = one("#watch-result");
-  const schedule = one("#schedule");
-  const review = one("#schedule-review");
-  function setWatch(el, running) {
-    el.textContent = running ? "Pause" : "Resume";
-    el.setAttribute("aria-label", el.textContent + " " + el.dataset.watch);
-    el.dataset.running = String(running);
-  }
-  all(".toggle-watch").forEach((el) => {
-    setWatch(el, true);
-    el.addEventListener("click", () => {
-      const running = el.dataset.running !== "true";
-      setWatch(el, running);
-      result.textContent = el.dataset.watch + (running ? " resumed." : " paused.");
+  items.forEach((it) => {
+    it.querySelector(".row").onclick = () => {
+      if (!it.classList.contains("done")) open(it.classList.contains("open") ? null : it);
+    };
+    it.querySelectorAll(".act").forEach((b) => b.onclick = () => {
+      it.classList.add("done");
+      it.querySelector(".out").textContent = it.dataset[b.dataset.d];
+      const next = items.find((i) => !i.classList.contains("done"));
+      open(next || null);
+      tally();
+      (next ? next.querySelector(".row") : reset).focus({ preventScroll: true });
     });
   });
-  const sample = one("#schema-test");
-  function toggleSample(open) {
-    result.textContent = "";
-    sample.hidden = !open;
-    one("#schema").setAttribute("aria-expanded", String(open));
-    one("#schema").textContent = open ? "Close" : "Try a check";
-    if (open) one("#example").focus();
-  }
-  listen("#schema", () => toggleSample(sample.hidden));
-  sample.addEventListener("input", () => {
-    result.textContent = "";
-  });
-  sample.addEventListener("submit", (e) => {
-    e.preventDefault();
-    let data;
-    try {
-      data = JSON.parse(one("#example").value);
-    } catch {
-      result.textContent = "Invalid JSON. Check your quotes and commas.";
-      return;
-    }
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      result.textContent = "Check failed. Expected a JSON object.";
-      return;
-    }
-    const missing = ["id", "status"].filter((field) => !Object.hasOwn(data, field));
-    result.textContent = missing.length
-      ? "Check failed. Missing " + missing.join(" and ") + "."
-      : "Check passed. The response includes both required fields, id and status.";
-  });
-  const cadence = () => one("#weekday").value + "s at " + one("#hour").value + " · UTC";
-  function reviewing(active) {
-    requests.notes.reviewing = active;
-    schedule.hidden = active;
-    review.hidden = !active;
-  }
-  schedule.addEventListener("submit", (e) => {
-    e.preventDefault();
-    one("#schedule-review p").textContent =
-      "Update the weekly report? " +
-      cadence() +
-      ". Save open reviews and failed checks to " +
-      requests.notes.saved.label +
-      " / Weekly report.";
-    reviewing(true);
-    one("#confirm-schedule").focus();
-  });
-  listen("#edit-schedule", () => {
-    reviewing(false);
-    one("#weekday").focus();
-  });
-  listen("#confirm-schedule", () => {
-    one("#schedule-time").textContent = cadence();
-    reviewing(false);
-    view("watches", true);
-    result.textContent =
-      "Weekly report updated. Results go to " + requests.notes.saved.label + " / Weekly report.";
-  });
-
-  listen("#reset", () => {
-    for (const name of Object.keys(requests)) delete requests[name];
-    initiative("high");
-    tool("output");
-    sample.reset();
-    toggleSample(false);
-    schedule.reset();
-    one("#schedule-time").textContent = cadence();
-    all(".toggle-watch").forEach((el) => setWatch(el, true));
-    one("#reply").reset();
-    draft.setCustomValidity("");
-    replyState = "";
-    showStep(0);
-    syncBoard();
-    view("board");
-  });
-  view("board");
-
-  let copiedTimer;
-  listen("#copy", async () => {
-    const code = one("#install");
-    const feedback = one("#copied");
-    clearTimeout(copiedTimer);
-    try {
-      await navigator.clipboard.writeText(code.textContent);
-      feedback.textContent = "Commands copied.";
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      feedback.textContent = "Commands selected. Use your device’s Copy action.";
-    }
-    copiedTimer = setTimeout(() => {
-      feedback.textContent = "";
-    }, 4500);
-  });
+  reset.onclick = () => {
+    items.forEach((i) => {
+      i.classList.remove("done");
+      i.querySelector(".out").textContent = "";
+    });
+    open(items[0]);
+    tally();
+    items[0].querySelector(".row").focus({ preventScroll: true });
+  };
+  open(items[0]);
 })();
