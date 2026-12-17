@@ -84,6 +84,17 @@ test("scene controls, decision and replay work with a keyboard", async ({ page }
   await expect(page.locator("#ok")).toBeFocused();
 });
 
+test("scrolling a focused caption away keeps keyboard navigation in the play", async ({ page }) => {
+  await page.goto(base);
+  await page.locator(".cap.on a").first().focus();
+  await page.evaluate(() => window.scrollTo(0, innerHeight * 1.3));
+  const cues = page.getByRole("group", { name: "Scenes" }).getByRole("button");
+  await expect(cues.nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(cues.nth(1)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cues.nth(2)).toBeFocused();
+});
+
 test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
   await page.goto(base);
   const far = page.locator("#far");
@@ -107,12 +118,17 @@ test("short windows keep every caption reachable across rotation", async ({ page
     await expect(page.locator("#cues")).toBeHidden();
     for (const caption of await page.locator(".cap").all()) {
       const paragraph = caption.locator("p").first();
-      await paragraph.scrollIntoViewIfNeeded();
+      await paragraph.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
       await expect(paragraph).toBeInViewport({ ratio: 1 });
       await expect(caption).toHaveCSS("opacity", "1");
     }
     await page.locator("#ok").scrollIntoViewIfNeeded();
     await expect(page.locator("#ok")).toBeInViewport({ ratio: 1 });
+    await page.locator("#ok").press("Enter");
+    await page.getByRole("button", { name: "Play it again" }).press("Enter");
+    const download = page.locator(".cap a").first();
+    await expect(download).toBeFocused();
+    await expect(download).toBeInViewport({ ratio: 1 });
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Start", exact: true }).click();

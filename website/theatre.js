@@ -156,6 +156,10 @@
     const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
     const next = Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length)));
     if (next === act && cues[act].hasAttribute("aria-current")) return;
+    // Scrolling can replace a caption while one of its links or buttons has focus.
+    if (caps.some((caption, i) => i !== next && caption.contains(document.activeElement))) {
+      cues[next].focus({ preventScroll: true });
+    }
     act = next;
     caps.forEach((caption, i) => {
       caption.inert = i !== act;
@@ -215,8 +219,7 @@
         cues[0].focus({ preventScroll: true });
         goTo(0);
       } else {
-        play.scrollIntoView();
-        caps[0].querySelector("a").focus({ preventScroll: true });
+        caps[0].querySelector("a").focus();
       }
       redraw();
       return;
