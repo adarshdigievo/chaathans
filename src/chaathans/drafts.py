@@ -336,7 +336,11 @@ def recover_pr_receipt(store, proposal):
     return True
 
 
-WATCH_REMOVED = "The original watch was removed. No new files can be applied."
+class WatchRemoved(Problem):
+    """Refuse a new write without discarding an interrupted approval."""
+
+    def __init__(self):
+        super().__init__(409, "The original watch was removed. No new files can be applied.")
 
 
 def preserve_recovery_fork(store, watch):
@@ -365,7 +369,7 @@ def issue_checkout_writable(store, run, project, pending):
             raise
         receipts = [p for p in pending if p.get("applying")]
         if not receipts:
-            raise Problem(409, WATCH_REMOVED) from exc
+            raise WatchRemoved() from exc
         repository = orchestration.source_record(store, run)["repository"]
         if all(checkout_matches(project, p.get("recovery_fork", {}), repository) for p in receipts):
             return False
@@ -403,7 +407,7 @@ def decide_draft(store, identifier, *, approve):
             if not approve:
                 return store.update("approval", identifier, status="rejected", applying=False, decided_at=now())
             if not writable:
-                raise Problem(409, WATCH_REMOVED)
+                raise WatchRemoved()
             if not evaluation_is_current(store, project, proposal):
                 stale_reason = STALE_ISSUE_EVAL if proposal.get("github_work") == "issue_fix" else STALE_EVAL
                 raise Problem(409, stale_reason)
@@ -457,13 +461,13 @@ def decide_draft(store, identifier, *, approve):
                     os.replace(staged, target)
             finally:
                 Path(staged).unlink(missing_ok=True)
+    except WatchRemoved:
+        raise
     except github_drafts.CheckoutRequired:
         if not proposal.get("applying"):
             store.update("approval", identifier, applying=False)
         raise
     except (Problem, FileExistsError, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
-        if not writable:
-            raise Problem(409, WATCH_REMOVED) from exc
         store.update("approval", identifier, status="stale", applying=False,
                      description=stale_reason or STALE_FILE)
         raise Problem(409, stale_reason or "The destination changed. Ask the agent for a fresh draft.") from exc
@@ -523,7 +527,7 @@ def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
                 raise Problem(409, "A previous Apply already wrote this file. Review the remaining changes.")
             pending.remove(proposal)
     if approve and pending and not writable:
-        raise Problem(409, WATCH_REMOVED)
+        raise WatchRemoved()
     if approve and pending and not evaluation_is_current(store, project, pending[0]):
         reason = STALE_ISSUE_EVAL if issue_fix else STALE_EVAL
         with store.transaction():

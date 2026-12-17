@@ -165,6 +165,23 @@ def test_issue_receipt_after_watch_deletion(tmp_path, batch, written, fork):
         assert store.get("approval", files[1])["status"] == "pending"
 
 
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_owner_edit_after_watch_deletion_retires_interrupted_file(tmp_path, action):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.update("approval", files[0], applying=True)
+        http.delete("/api/watches/" + run["watch_id"]).raise_for_status()
+        (root / "widget.py").write_bytes(b"owner edit\n")
+        result = http.post(f"/api/approvals/{files[0]}/{action}")
+        assert result.status_code == 409
+        receipt = store.get("approval", files[0])
+        assert receipt["status"] == "stale" and not receipt["applying"]
+        assert store.get("approval", files[1])["status"] == "pending"
+        assert (root / "widget.py").read_bytes() == b"owner edit\n"
+
+
 @pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_removed_watch_does_not_permit_new_writes(tmp_path, batch, interrupted):
