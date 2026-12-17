@@ -21,7 +21,7 @@ type InspectorContext = {
   workspaceTarget: HTMLDivElement | null;
   headerTarget: HTMLDivElement | null;
   show: (source: Source) => void;
-  close: () => void;
+  close: (expected?: Source | null) => void;
   release: (id: string) => void;
 };
 const Inspector = createContext<InspectorContext | null>(null);
@@ -100,9 +100,9 @@ function WorkbenchFrame({ children, navigationVisible, sidebarWidth, inspectorWi
     setDetail(old => old?.id === id ? null : old);
     setWorkspace(old => old?.id === id ? null : old);
   }, []);
-  const close = useCallback(() => {
+  const close = useCallback((expected?: Source | null) => {
     const current = sourceRef.current;
-    if (!current) return;
+    if (!current || (expected !== undefined && current !== expected)) return;
     restoreFocus.current = current.opener;
     if (current.workspace || !workspace) dialog.current?.close();
     release(current.id);
@@ -145,7 +145,7 @@ function WorkbenchFrame({ children, navigationVisible, sidebarWidth, inspectorWi
     <div className="inspector-header">
       <div className="inspector-heading"><span className="eyebrow">{source.scope || "Inspector"}</span><h2 ref={header} tabIndex={-1} title={source.title}>{source.title}</h2></div>
       <div className="inspector-tools" ref={setHeaderTarget} />
-      <IconButton label="Close inspector" icon={X} onClick={close} />
+      <IconButton label="Close inspector" icon={X} onClick={() => close()} />
     </div>
     <div className="inspector-target" hidden={!source.workspace} inert={!source.workspace} ref={setWorkspaceTarget} />
     <div className="inspector-target" hidden={!!source.workspace} ref={setTarget} />
@@ -185,9 +185,9 @@ export function useInspectorSource(title: string, workspace = false) {
     active,
     visible: !!context?.source,
     release: () => context?.release(owner),
-    close: () => { if (active) context.close(); },
+    close: () => { if (active) context.close(context.source); },
     open: (opener: HTMLElement, heading = title, scope?: string, preserveFocus = false) => context?.show({ id: owner, title: heading, opener, workspace, scope, preserveFocus }),
-    toggle: (opener: HTMLElement) => active ? context.close() : context?.show({ id: owner, title, opener }),
+    toggle: (opener: HTMLElement) => active ? context.close(context.source) : context?.show({ id: owner, title, opener }),
     header: (children: ReactNode) => (active || workspace) && context?.headerTarget ? createPortal(children, context.headerTarget) : null,
     panel: (children: ReactNode) => {
       if (workspace && context?.workspace?.id === owner && context.workspaceTarget)

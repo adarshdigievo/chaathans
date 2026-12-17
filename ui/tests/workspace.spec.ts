@@ -4076,6 +4076,31 @@ test.describe("automated issue file review", () => {
     });
   });
 
+  test("a late issue decision leaves a newly opened reply inspector in place", async ({page, workspace}) => {
+    const {chat} = await issue(page, workspace.url);
+    await page.goto(chat);
+    const pending = page.getByRole("group", {name:"Pending approvals"});
+    await pending.getByRole("button", {name:"See changes"}).click();
+    const panel = page.getByRole("complementary", {name:"Inspector"});
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/issue-files", async route => {
+      await paused;
+      await route.continue();
+    });
+    const started = page.waitForRequest("**/issue-files");
+    await panel.getByRole("button", {name:"Decline 3 files"}).click();
+    await started;
+    try {
+      await pending.getByRole("button", {name:"Review details"}).click();
+      await expect(panel.getByText("I reproduced the problem with empty input.", {exact:true})).toBeVisible();
+    } finally {
+      resume();
+    }
+    await expect(pending.getByRole("button", {name:"See changes"})).toHaveCount(0);
+    await expect(panel.getByText("I reproduced the problem with empty input.", {exact:true})).toBeVisible();
+  });
+
   test("a changed destination stops the review without applying earlier files", async ({page,workspace}) => {
     const {chat} = await issue(page, workspace.url);
     await page.goto(chat);

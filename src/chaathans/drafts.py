@@ -330,6 +330,12 @@ def recover_pr_receipt(store, proposal):
     return True
 
 
+def require_issue_checkout(store, run, project):
+    if not matches_github_project(store, run, project):
+        # No reliable read is possible yet, including for interrupted writes.
+        raise Problem(409, "Restore the original GitHub checkout and try again. No new files were applied.")
+
+
 def decide_draft(store, identifier, *, approve):
     proposal = store.get("approval", identifier)
     if proposal["status"] == ("approved" if approve else "rejected"):
@@ -338,12 +344,16 @@ def decide_draft(store, identifier, *, approve):
         raise Problem(409, "This draft is no longer pending. Review the latest result.")
     project = store.get("project", proposal["project_id"])
     stale_reason = None
+    recovering_issue = (proposal.get("github_work") == "issue_fix" and proposal.get("applying")
+                        and not proposal.get("feedback_target"))
+    if recovering_issue:
+        require_issue_checkout(store, store.get("run", proposal["run_id"]), project)
     if not approve and proposal.get("feedback_target") and not proposal.get("applying"):
         return store.update("approval", identifier, status="rejected", decided_at=now())
     try:
         if proposal.get("feedback_target"):
             project = {**project, "path": str(github_drafts.require_checkout(store, proposal))}
-        elif approve and proposal.get("github_work"):
+        elif approve and proposal.get("github_work") and not recovering_issue:
             run = store.get("run", proposal["run_id"])
             if not matches_github_project(store, run, project):
                 stale_reason = STALE_CHECKOUT
@@ -446,11 +456,8 @@ def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
         raise Problem(409, "A file decision changed. Review the current list before continuing.")
     pending = [p for p in requested if p["status"] == "pending"]
 
-    if issue_fix and approve and pending and not matches_github_project(store, run, project):
-        with store.transaction():
-            for proposal in pending:
-                store.update("approval", proposal["id"], status="stale", applying=False, description=STALE_CHECKOUT)
-        raise Problem(409, STALE_CHECKOUT + " No new files were applied.")
+    if issue_fix and pending and (approve or any(p.get("applying") for p in pending)):
+        require_issue_checkout(store, run, project)
 
     # Check all targets before writing; a later sibling may have changed. A saved
     # Apply intent can also need its receipt repaired after a previous interruption.

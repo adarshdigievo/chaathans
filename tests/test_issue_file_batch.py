@@ -103,8 +103,32 @@ def test_issue_files_validate_the_whole_selection_before_writing(tmp_path, guard
         assert (root / "widget.py").read_text() == "original\n"
         assert not (root / "tests").exists()
         assert (root / "old.py").read_text() == ("owner edit\n" if guard == "file" else "obsolete\n")
-        if guard in {"file", "checkout", "inputs"}:
+        if guard == "checkout":
+            assert all(store.get("approval", item)["status"] == "pending" for item in files)
+            git(root, "remote", "set-url", "origin", "https://github.com/example/widget.git")
+            assert http.post(f"/api/runs/{run['id']}/issue-files",
+                             json={"decision": "approve", "approval_ids": files}).is_success
+        if guard in {"file", "inputs"}:
             assert store.get("approval", files[2])["status"] == "stale"
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_checkout_mismatch_keeps_interrupted_issue_receipt(tmp_path, decision):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.update("approval", files[0], applying=True)
+        (root / "widget.py").write_bytes(b"fixed\n")
+        url = f"/api/runs/{run['id']}/issue-files"
+        git(root, "remote", "set-url", "origin", "https://github.com/other/widget.git")
+        result = http.post(url, json={"decision": decision, "approval_ids": files})
+        assert result.status_code == 409
+        assert store.get("approval", files[0])["applying"]
+        assert all(store.get("approval", item)["status"] == "pending" for item in files)
+        git(root, "remote", "set-url", "origin", "https://github.com/example/widget.git")
+        assert http.post(url, json={"decision": "approve", "approval_ids": files}).is_success
+        assert all(store.get("approval", item)["status"] == "approved" for item in files)
 
 
 @pytest.mark.parametrize("interrupted,mode_only", [(False, False), (True, False), (True, True)])
@@ -314,12 +338,14 @@ def test_retiring_group_members_keeps_the_other_issue_files_in_the_saved_digest(
         host = http.app.state.host
         store = host.store
         http.portal.call(finish_github_proposals, store, run)
-        store.set_setting("morning_digest", host.digest("2099-01-01"))
+        return_digest.start(host, "2099-01-01")
+        saved = store.setting("morning_digest", None)
+        assert [i["id"] for g in saved["projects"] for i in g["items"]] == [*files, reply]
 
         def retire(identifier):
             store.update("approval", identifier, status="stale")
             return_digest.retire_items(store, {identifier})
-            receipt = store.setting("morning_digest", None)
+            receipt = return_digest.read(host)
             items = [item for group in receipt["projects"] for item in group["items"]]
             assert receipt["count"] == len(items)
             assert items[-1]["id"] == reply

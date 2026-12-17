@@ -690,7 +690,7 @@ class Host:
         revision = hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return {**receipt, "revision": revision}
 
-    def digest(self, since, *, runs=None, approvals=None, watches=None):
+    def digest(self, since, *, runs=None, approvals=None, watches=None, group_files=True):
         projects = {p["id"]: p["name"] for p in self.store.items("project")}
         grouped = {}
 
@@ -751,9 +751,8 @@ class Host:
         for approval in approvals:
             if approval["status"] != "pending":
                 continue
-            if files := issue_files.get(approval["id"]):
-                if files[0] == approval["id"]:
-                    put(approval, "approval", title=f"{len(files)} file changes", approval_ids=files)
+            if approval["id"] in issue_files:
+                put(approval, "approval", title=approval["title"], issue_review=approval["run_id"])
                 continue
             owning_run = by_id.get(approval.get("run_id"))
             if owning_run and approval["id"] in optional_files:
@@ -768,12 +767,13 @@ class Host:
             elif watch["last_status"] == "unchanged" and (watch.get("last_catchup") or {}).get("checked_at", "") >= since:
                 gap = watch["last_catchup"]
                 put(watch, "catchup", title=watch["name"], summary=f"Due {gap['due_at']}. {gap['detail']}")
-        return {
+        receipt = {
             "since": since,
             "until": now(),
             "projects": list(grouped.values()),
             "count": sum(len(group["items"]) for group in grouped.values()),
         }
+        return return_digest.group_issue_files(receipt) if group_files else receipt
 
     def start(self):
         # A lost reply after a write must never turn into a duplicate post or push.
