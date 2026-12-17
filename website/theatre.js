@@ -1,7 +1,9 @@
 // The shadow play at the top of the home page. Puppets, tree and scales are drawn as SVG,
 // and each scroll scene gives every piece a position to move towards.
 (() => {
-  const L = "#ffd27a", D = "#1d0a07", calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const L = "#ffd27a", D = "#1d0a07";
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  let calm = motion.matches;
   const dots = (d, w = 4, g = 9) => `<path d="${d}" fill="none" stroke="${L}" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="0 ${g}"/>`;
   const gem = (x, y, r) => `<path d="M${x} ${y - r}L${x + r * 0.62} ${y}L${x} ${y + r}L${x - r * 0.62} ${y}Z" fill="${L}"/>`;
   const ring = (x, y, r, w = 4, g = 9) => dots(`M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`, w, g);
@@ -94,7 +96,7 @@
     const e = calm ? 1 : 0.075;
     for (const n in base) {
       const T = { ...base[n], ...S[act][n] || {} };
-      if (done && act === 5) {
+      if (done && act === S.length - 1) {
         if (n === "scroll") T.o = 0, T.y = 420;
         if (done === 1 && slim) {
           if (n === "tree") T.x = 775, T.s = 1.04;
@@ -103,7 +105,8 @@
       }
       for (const k in T) now[n][k] += (T[k] - now[n][k]) * e;
     }
-    now.fresh += ((done === 1 ? 1 : 0) - now.fresh) * e;
+    const showBranch = done === 1 && act === S.length - 1;
+    now.fresh += ((showBranch ? 1 : 0) - now.fresh) * e;
     pose("imp", now.imp, t, 0);
     pose("king", now.king, t, 1);
     pose("birdman", now.birdman, t, 2);
@@ -125,48 +128,77 @@
     $("pb").setAttribute("transform", `translate(${q[1]} ${-300 - q[0]})`);
     $("far").setAttribute("transform", `translate(${mx * 4} 0)`);
     $("glow").setAttribute("gradientTransform", `translate(${((now.imp.x + 720) / 2 - 660) * 0.8 - mx * 60} ${-my * 26})`);
-    if (inView) requestAnimationFrame(frame);
-    else running = 0;
+    running = false;
+    if (!calm) redraw();
   }
-  let inView = 1, running = 1;
-  new IntersectionObserver(([e]) => {
-    inView = e.isIntersecting;
+  let inView = true, running = false;
+  function redraw() {
     if (inView && !running) {
-      running = 1;
+      running = true;
       requestAnimationFrame(frame);
     }
-  }).observe($("play"));
+  }
+  new IntersectionObserver(([entry]) => {
+    inView = entry.isIntersecting;
+    redraw();
+  }).observe(stage);
   const caps = [...document.querySelectorAll(".cap")], play = $("play");
   const names = ["Start", "A review comes in", "Working on a copy", "Trying an idea", "A second check", "You decide"];
-  const goTo = (i) => scrollTo({ top: play.offsetTop + (play.offsetHeight - innerHeight) * ((i + 0.5) / 6 - (i ? 0 : 0.083)), behavior: calm ? "auto" : "smooth" });
+  const goTo = (i) => {
+    const progress = i ? (i + 0.5) / caps.length : 0;
+    scrollTo({ top: play.offsetTop + (play.offsetHeight - innerHeight) * progress, behavior: calm ? "instant" : "smooth" });
+  };
   $("cues").innerHTML = names.map((n) => `<button aria-label="${n}" title="${n}"></button>`).join("");
   const cues = [...$("cues").children];
   cues.forEach((b, i) => b.onclick = () => goTo(i));
   function setAct() {
-    const k = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
-    const a = Math.max(0, Math.min(5, Math.floor(k * 6)));
-    if (a !== act || !cues[a].hasAttribute("aria-current")) {
-      act = a;
-      caps.forEach((c, i) => c.classList.toggle("on", i === a));
-      cues.forEach((c, i) => i === a ? c.setAttribute("aria-current", "true") : c.removeAttribute("aria-current"));
+    if (!play.classList.contains("staged")) return;
+    const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
+    const next = Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length)));
+    if (next === act && cues[act].hasAttribute("aria-current")) return;
+    act = next;
+    caps.forEach((caption, i) => {
+      caption.inert = i !== act;
+      caption.classList.toggle("on", i === act);
+    });
+    cues.forEach((cue, i) => i === act ? cue.setAttribute("aria-current", "true") : cue.removeAttribute("aria-current"));
+    redraw();
+  }
+  // When the stage would crowd out the text, read all captions in normal page flow.
+  const tall = matchMedia("(min-height: 600px)");
+  function layout() {
+    play.classList.toggle("staged", tall.matches);
+    if (!tall.matches) {
+      act = 0;
+      caps.forEach(caption => { caption.inert = false; });
+      cues.forEach(cue => cue.removeAttribute("aria-current"));
     }
+    setAct();
+    redraw();
   }
   const fit = () => {
     const b = stage.getBoundingClientRect();
+    if (!b.width || !b.height) return;
     const q = b.width / b.height;
     slim = q < 1.2;
     stage.setAttribute("viewBox", slim ? `410 ${560 - 620 / q} 620 ${620 / q}` : "0 0 1440 560");
     stage.setAttribute("preserveAspectRatio", "xMidYMax " + (q > 2.6 ? "meet" : "slice"));
+    redraw();
   };
+  play.classList.add("ready");
+  layout();
   fit();
-  addEventListener("resize", fit);
+  new ResizeObserver(fit).observe(stage);
+  tall.addEventListener("change", layout);
+  addEventListener("resize", setAct);
   addEventListener("scroll", setAct, { passive: true });
-  setAct();
-  caps.forEach((c, i) => c.addEventListener("focusin", () => {
-    if (i !== act) goTo(i);
-  }));
+  motion.addEventListener("change", () => {
+    calm = motion.matches;
+    if (calm) mx = my = 0;
+    redraw();
+  });
   addEventListener("pointermove", (e) => {
-    if (e.pointerType === "mouse") {
+    if (!motion.matches && e.pointerType === "mouse") {
       mx = e.clientX / innerWidth * 2 - 1;
       my = e.clientY / innerHeight * 2 - 1;
     }
@@ -179,14 +211,23 @@
       line.textContent = first;
       $("ok").lastElementChild.textContent = "Apply the fix";
       $("no").hidden = $("ok").firstElementChild.hidden = false;
+      if (tall.matches) {
+        cues[0].focus({ preventScroll: true });
+        goTo(0);
+      } else {
+        play.scrollIntoView();
+        caps[0].querySelector("a").focus({ preventScroll: true });
+      }
+      redraw();
       return;
     }
     done = d;
     line.textContent = d === 1 ? "Applied. It will ask you again before it commits, and again before it pushes." : "Declined. Nothing in your project changed.";
     $("ok").lastElementChild.textContent = "Play it again";
     $("no").hidden = $("ok").firstElementChild.hidden = true;
+    $("ok").focus({ preventScroll: true });
+    redraw();
   }
   $("ok").onclick = () => decide(1);
   $("no").onclick = () => decide(2);
-  requestAnimationFrame(frame);
 })();

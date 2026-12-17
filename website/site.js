@@ -51,6 +51,7 @@
     items.forEach((i) => {
       const o = i === it;
       i.classList.toggle("open", o);
+      i.querySelector(".panel").inert = !o;
       i.querySelector(".row").setAttribute("aria-expanded", o);
     });
   }
@@ -68,27 +69,35 @@
     hint.textContent = n === 5 ? "Sample list" : n ? "" : "All done";
     reset.hidden = n === 5;
   }
-  items.forEach((it) => {
+  items.forEach((it, i) => {
+    const panel = it.querySelector(".panel");
+    panel.id = "sample-" + i;
+    it.querySelector(".row").setAttribute("aria-controls", panel.id);
     it.querySelector(".row").onclick = () => {
       if (!it.classList.contains("done")) open(it.classList.contains("open") ? null : it);
     };
     it.querySelectorAll(".act").forEach((b) => b.onclick = () => {
+      if (it.classList.contains("done")) return;
       it.classList.add("done");
+      it.querySelector(".row").disabled = true;
       it.querySelector(".out").textContent = it.dataset[b.dataset.d];
       const next = items.find((i) => !i.classList.contains("done"));
       open(next || null);
       tally();
-      (next ? next.querySelector(".row") : reset).focus({ preventScroll: true });
+      (next ? next.querySelector(".row") : reset).focus();
     });
   });
   reset.onclick = () => {
     items.forEach((i) => {
       i.classList.remove("done");
+      i.querySelector(".row").disabled = false;
       i.querySelector(".out").textContent = "";
     });
     open(items[0]);
     tally();
-    items[0].querySelector(".row").focus({ preventScroll: true });
+    items[0].querySelector(".row").focus();
   };
   open(items[0]);
+  for (const item of items) item.querySelector(".row").disabled = false;
+  document.getElementById("needs").classList.add("interactive");
 })();

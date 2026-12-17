@@ -11,14 +11,7 @@
     <meta property="og:image" content="https://adarshdigievo.github.io/chaathans/assets/social.jpg">
     <meta name="twitter:card" content="summary_large_image">
     <link rel="icon" href="assets/watchful-imp.svg">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rozha+One&family=Mukta:wght@400;500;600;700&display=swap">
     <link rel="stylesheet" href="site.css">
-    <noscript><style>
-      .play,.house,.band{height:auto;min-height:0} .house,.cap{position:relative;transform:none} .band{padding-top:66px}
-      .screen,.cues,.cap button,.acts,#hint{display:none} .cap{opacity:1} .panel{grid-template-rows:1fr;visibility:visible}
-    </style></noscript>
     <script defer src="icons.js"></script>
     <script defer src="theatre.js"></script>
     <script defer src="site.js"></script>
@@ -76,26 +69,26 @@
 <section class="needs" id="needs" data-left="5"><div class="sec">
   <div class="t"><h2 aria-live="polite"><span id="num">Five things<br>need you.</span></h2>
     <p>When an agent finishes something, it goes on this list. Open it, read it, then say yes or no. These five are samples, so try them.</p>
-    <p>Chaathans can’t merge or approve pull requests, and it can’t force push. When you chat with an agent yourself, it can edit your files directly.</p></div>
+    <p>The built-in GitHub actions can’t merge or approve pull requests or force push. In a chat, an agent with full access can edit files and run Git commands directly.</p></div>
   <div class="queue" role="group" aria-label="Sample Needs you list">
     <div class="qhead">Needs you <span class="count" id="count">5</span><small id="hint">Sample list</small><button class="reset" id="reset" hidden><i data-icon="rotate-ccw"></i> Start over</button></div>
-    <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row"><i data-icon="file-diff"></i><span class="what">Keep the last row of a CSV</span><span class="out"></span></button>
+    <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="file-diff"></i><span class="what">Keep the last row of a CSV</span><span class="out"></span></button>
       <div class="panel"><div><div class="in"><p class="why">A reviewer said your importer loses the last row of some files. The agent found out why, fixed it and added a test.</p>
         <div class="code" tabindex="0" aria-label="The change"><div class="f">importer/reader.py</div><div class="d">-    if char == "\n":</div><div class="a">+    if char == "\n" or at_end:</div><div>         rows.append(flush(buffer))</div></div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the fix</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Pushed." data-no="Declined. The commit stays on your computer."><button class="row"><i data-icon="upload"></i><span class="what">Push your README fix to GitHub</span><span class="out"></span></button>
+    <div class="item" data-yes="Pushed." data-no="Declined. The commit stays on your computer."><button class="row" disabled><i data-icon="upload"></i><span class="what">Push your README fix to GitHub</span><span class="out"></span></button>
       <div class="panel"><div><div class="in"><p class="why">You already said yes to the commit. The push is a separate question.</p>
         <div class="code" tabindex="0" aria-label="The commit to push"><div class="f">readme-fix → origin/readme-fix</div><div>1 commit   Correct the install steps</div></div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Push to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row"><i data-icon="message-square"></i><span class="what">Comment on a pull request</span><span class="out"></span></button>
+    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="message-square"></i><span class="what">Comment on a pull request</span><span class="out"></span></button>
       <div class="panel"><div><div class="in"><p class="why">Someone sent a pull request to your project. The agent read the code, ran the tests and wrote this comment for you.</p>
         <div class="say">The export uses much less memory now. One problem: the file stays open if the user disconnects. Closing it in a <code>finally</code> block would fix that.</div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row"><i data-icon="timer"></i><span class="what">Make CSV import faster</span><span class="out"></span></button>
+    <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="timer"></i><span class="what">Make CSV import faster</span><span class="out"></span></button>
       <div class="panel"><div><div class="in"><p class="why">You were away, so the agent tried an idea on a copy. Chaathans timed the old code and the new code.</p>
         <table class="res"><tr><th></th><th>Old</th><th>New</th></tr><tr><td>Import time</td><td>4.1 s</td><td>2.6 s</td></tr><tr><td>Tests</td><td>Passed</td><td>Passed</td></tr></table>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the change</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Draft opened. Not sent." data-no="Dismissed."><button class="row"><i data-icon="notebook-text"></i><span class="what">Finish something from yesterday</span><span class="out"></span></button>
+    <div class="item" data-yes="Draft opened. Not sent." data-no="Dismissed."><button class="row" disabled><i data-icon="notebook-text"></i><span class="what">Finish something from yesterday</span><span class="out"></span></button>
       <div class="panel"><div><div class="in"><p class="why">You told the agent the retry code needed a test, then moved on to something else. It wrote a message to pick that up again.</p>
         <div class="say">Add a test for the retry code in <code>client.py</code>. Cover a timeout on the second try.</div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Open the draft</button><button class="act no" data-d="no"><i data-icon="x"></i>Dismiss</button></div></div></div></div></div>
@@ -110,7 +103,7 @@
           <article class="lbl"><h3>It times its own ideas</h3><p>You see your benchmark before and after the change, even if it got slower. Needs macOS or Linux.</p></article>
           <article class="lbl"><h3>Agents can check each other</h3><p>Let Claude Code review what Codex wrote, or the other way round.</p></article>
           <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Pull requests can run in a fresh Linux machine, away from your files. You turn this on in Settings.</p></article>
-          <article class="lbl"><h3>It asks at every Git step</h3><p>Stage, commit and push each need their own yes.</p></article>
+          <article class="lbl"><h3>You control the Git steps</h3><p>In the built-in Git controls, you approve staging, committing and pushing separately.</p></article>
           <article class="lbl"><h3>It uses your subscriptions</h3><p>Sign in to Codex, Claude Code, GitHub Copilot or Google Antigravity. Chaathans only runs them, through ACP.</p></article>
           <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list, or set a schedule. Keep the app open and the computer awake.</p></article>
   </div>
@@ -119,7 +112,7 @@
 <section class="get" id="get"><div class="sec">
   <h2>Download</h2>
   <div class="os"><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>macOS</b>Apple Silicon or Intel</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Windows</b>64-bit, alpha</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Linux</b>.deb or AppImage, alpha</a></div>
-  <div class="cli"><p>Or run it in your browser. You’ll need Python 3.11, Node.js 22 and uv.</p><pre tabindex="0">uv tool install chaathans
+  <div class="cli"><p>Or run it in your browser. You’ll need Python 3.11+, Node.js 22+, npm and uv. Open the private sign-in link from your terminal on the same computer.</p><pre tabindex="0">uv tool install chaathans
 chaathans agents install
 chaathans serve</pre></div>
   <footer><span>Chaathans</span><a href="https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md">All features</a><a href="https://github.com/adarshdigievo/chaathans">GitHub</a><a href="name/index.html">The story behind the name</a></footer>
