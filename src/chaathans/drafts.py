@@ -209,14 +209,7 @@ def matches_github_project(store, run, project):
     from .pr_checks import checkout_matches
 
     sensor = orchestration.source_record(store, run)
-    try:
-        watch = {} if run.get("github_feedback_approval_id") else store.get("watch", run["watch_id"])
-    except Problem as exc:
-        if exc.status != 404 or run.get("github_work") != "issue_fix":
-            raise
-        # A deleted watch can no longer authorize a fork. The retained source
-        # still allows the exact repository to be verified for recovery.
-        watch = {}
+    watch = {} if run.get("github_feedback_approval_id") else store.get("watch", run["watch_id"])
     return checkout_matches(project, watch, sensor["repository"])
 
 
@@ -288,7 +281,7 @@ def evaluation_is_current(store, project, proposal):
                 executables.discard(path)
             else:
                 expected[path] = sibling["result_sha256"]
-                if sibling.get("executable"):
+                if sibling.get("executable") and os.name != "nt":
                     executables.add(path)
                 elif "executable" in sibling:
                     executables.discard(path)
@@ -312,7 +305,10 @@ def checkout_state(project, proposal, store):
         # A feedback checkout may only become available at approval time.
         content = checkout_text(proposal["path"], current, content)
     changed = base != proposal["base_sha256"]
-    check_mode = current is not None and content is not None and "executable" in proposal
+    # A content-changing Windows write can only be verified by bytes. A
+    # POSIX executable flag may have been saved on another platform.
+    check_mode = (current is not None and content is not None and "executable" in proposal
+                  and not (os.name == "nt" and changed))
     bits = execute_bits(target) if check_mode else None
     # A permission-only replacement leaves the original hash on disk. Recover
     # only when both the reviewed contents and the requested mode reached disk.
@@ -340,10 +336,43 @@ def recover_pr_receipt(store, proposal):
     return True
 
 
-def require_issue_checkout(store, run, project):
-    if not matches_github_project(store, run, project):
-        # No reliable read is possible yet, including for interrupted writes.
+WATCH_REMOVED = "The original watch was removed. No new files can be applied."
+
+
+def preserve_recovery_fork(store, watch):
+    """Keep the fork mapping only on interrupted writes when deleting a watch."""
+    if not watch.get("resolve_fork_parent") or not watch.get("checkout_repository"):
+        return
+    fork = {key: watch.get(key) for key in ("resolve_fork_parent", "repository", "checkout_repository")}
+    rows = store.db.execute("""
+        SELECT a.id FROM objects a JOIN objects r ON r.kind='run' AND r.id=json_extract(a.data,'$.run_id')
+        WHERE a.kind='approval' AND json_extract(a.data,'$.kind')='file_edit'
+          AND json_extract(a.data,'$.github_work')='issue_fix' AND json_extract(a.data,'$.status')='pending'
+          AND json_extract(a.data,'$.applying') AND json_extract(r.data,'$.watch_id')=?
+    """, (watch["id"],)).fetchall()
+    for (identifier,) in rows:
+        store.update("approval", identifier, touch=False, recovery_fork=fork)
+
+
+def issue_checkout_writable(store, run, project, pending):
+    """Verify the checkout. A deleted watch allows only reconciling existing writes."""
+    from .pr_checks import checkout_matches
+
+    try:
+        matched = matches_github_project(store, run, project)
+    except Problem as exc:
+        if exc.status != 404:
+            raise
+        receipts = [p for p in pending if p.get("applying")]
+        if not receipts:
+            raise Problem(409, WATCH_REMOVED) from exc
+        repository = orchestration.source_record(store, run)["repository"]
+        if all(checkout_matches(project, p.get("recovery_fork", {}), repository) for p in receipts):
+            return False
+        matched = False
+    if not matched:
         raise Problem(409, "Restore the original GitHub checkout and try again. No new files were applied.")
+    return True
 
 
 def decide_draft(store, identifier, *, approve):
@@ -356,8 +385,9 @@ def decide_draft(store, identifier, *, approve):
     stale_reason = None
     recovering_issue = (proposal.get("github_work") == "issue_fix" and proposal.get("applying")
                         and not proposal.get("feedback_target"))
-    if recovering_issue:
-        require_issue_checkout(store, store.get("run", proposal["run_id"]), project)
+    writable = not recovering_issue or issue_checkout_writable(
+        store, store.get("run", proposal["run_id"]), project, [proposal]
+    )
     if not approve and proposal.get("feedback_target") and not proposal.get("applying"):
         return store.update("approval", identifier, status="rejected", decided_at=now())
     try:
@@ -372,6 +402,8 @@ def decide_draft(store, identifier, *, approve):
         if not completed:
             if not approve:
                 return store.update("approval", identifier, status="rejected", applying=False, decided_at=now())
+            if not writable:
+                raise Problem(409, WATCH_REMOVED)
             if not evaluation_is_current(store, project, proposal):
                 stale_reason = STALE_ISSUE_EVAL if proposal.get("github_work") == "issue_fix" else STALE_EVAL
                 raise Problem(409, stale_reason)
@@ -430,6 +462,8 @@ def decide_draft(store, identifier, *, approve):
             store.update("approval", identifier, applying=False)
         raise
     except (Problem, FileExistsError, FileNotFoundError, NotADirectoryError, IsADirectoryError, RuntimeError) as exc:
+        if not writable:
+            raise Problem(409, WATCH_REMOVED) from exc
         store.update("approval", identifier, status="stale", applying=False,
                      description=stale_reason or STALE_FILE)
         raise Problem(409, stale_reason or "The destination changed. Ask the agent for a fresh draft.") from exc
@@ -466,13 +500,14 @@ def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
         raise Problem(409, "A file decision changed. Review the current list before continuing.")
     pending = [p for p in requested if p["status"] == "pending"]
 
+    writable = True
     if issue_fix and pending and (approve or any(p.get("applying") for p in pending)):
-        require_issue_checkout(store, run, project)
+        writable = issue_checkout_writable(store, run, project, pending)
 
     # Check all targets before writing; a later sibling may have changed. A saved
     # Apply intent can also need its receipt repaired after a previous interruption.
     for proposal in list(pending):
-        if not approve and not proposal.get("applying"):
+        if (not approve or not writable) and not proposal.get("applying"):
             continue
         try:
             _, _, _, completed = checkout_state(project, proposal, store)
@@ -487,6 +522,8 @@ def decide_project_files(store, run_id, identifiers, *, approve, issue_fix):
             if not approve:
                 raise Problem(409, "A previous Apply already wrote this file. Review the remaining changes.")
             pending.remove(proposal)
+    if approve and pending and not writable:
+        raise Problem(409, WATCH_REMOVED)
     if approve and pending and not evaluation_is_current(store, project, pending[0]):
         reason = STALE_ISSUE_EVAL if issue_fix else STALE_EVAL
         with store.transaction():

@@ -133,7 +133,8 @@ def test_checkout_mismatch_keeps_interrupted_issue_receipt(tmp_path, decision):
 
 @pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("written", [False, True])
-def test_issue_receipt_after_watch_deletion(tmp_path, batch, written):
+@pytest.mark.parametrize("fork", [False, True])
+def test_issue_receipt_after_watch_deletion(tmp_path, batch, written, fork):
     with client(tmp_path / "data") as http:
         run, files, _, root = issue_files(http, tmp_path)
         store = http.app.state.host.store
@@ -141,6 +142,11 @@ def test_issue_receipt_after_watch_deletion(tmp_path, batch, written):
         store.update("approval", files[0], applying=True)
         if written:
             (root / "widget.py").write_bytes(b"fixed\n")
+        original = "example/widget"
+        if fork:
+            original = "contributor/widget"
+            store.update("watch", run["watch_id"], resolve_fork_parent=True, checkout_repository=original)
+            git(root, "remote", "set-url", "origin", "https://github.com/" + original)
         http.delete("/api/watches/" + run["watch_id"]).raise_for_status()
 
         def decline():
@@ -152,11 +158,51 @@ def test_issue_receipt_after_watch_deletion(tmp_path, batch, written):
         git(root, "remote", "set-url", "origin", "https://github.com/other/widget.git")
         assert decline().status_code == 409
         assert store.get("approval", files[0])["applying"]
-        git(root, "remote", "set-url", "origin", "https://github.com/example/widget.git")
+        git(root, "remote", "set-url", "origin", "https://github.com/" + original)
         assert decline().status_code == (409 if written else 200)
         receipt = store.get("approval", files[0])
         assert not receipt["applying"] and receipt["status"] == ("approved" if written else "rejected")
         assert store.get("approval", files[1])["status"] == "pending"
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_removed_watch_does_not_permit_new_writes(tmp_path, batch, interrupted):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        if interrupted:
+            store.update("approval", files[0], applying=True)
+        http.delete("/api/watches/" + run["watch_id"]).raise_for_status()
+        if batch:
+            result = http.post(f"/api/runs/{run['id']}/issue-files",
+                               json={"decision": "approve", "approval_ids": files[:1]})
+        else:
+            result = http.post(f"/api/approvals/{files[0]}/approve")
+        assert result.status_code == 409
+        assert (root / "widget.py").read_bytes() == b"original\n"
+        if interrupted:
+            assert store.get("approval", files[0])["applying"]
+            assert http.post(f"/api/approvals/{files[0]}/reject").is_success
+
+
+@pytest.mark.skipif(drafts.os.name != "nt", reason="Windows does not store POSIX execute bits")
+@pytest.mark.parametrize("action", ["approve", "reject", "sibling"])
+def test_windows_recovery_of_executable_contents(tmp_path, action):
+    with client(tmp_path / "data") as http:
+        run, files, _, root = issue_files(http, tmp_path)
+        store = http.app.state.host.store
+        http.portal.call(finish_github_proposals, store, run)
+        store.update("approval", files[0], applying=True, executable=True)
+        (root / "widget.py").write_bytes(b"fixed\n")
+        url = f"/api/runs/{run['id']}/issue-files"
+        if action == "sibling":
+            assert http.post(url, json={"decision": "approve", "approval_ids": files[1:]}).is_success
+            action = "approve"
+        result = http.post(f"/api/approvals/{files[0]}/{action}")
+        assert result.status_code == (409 if action == "reject" else 200)
+        assert store.get("approval", files[0])["status"] == "approved"
 
 
 @pytest.mark.parametrize("batch", [False, True])

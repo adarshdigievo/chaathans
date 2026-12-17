@@ -23,7 +23,7 @@ from . import experiment_patterns, experiment_results
 from . import elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
-from .drafts import decide_draft, decide_project_files
+from .drafts import decide_draft, decide_project_files, preserve_recovery_fork
 from .host import BUSY, Host
 from .native_date_repair import repair_native_dates
 from .models import (
@@ -1132,6 +1132,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 schedules.retire_results(db(), watch)
             if watch.get("follows_project_role") and not watch.get("role_retired"):
                 db().update("project", watch["project_id"], github_role_watch=False)
+            preserve_recovery_fork(db(), watch)
             db().remove("watch", identifier)
             db().db.execute("DELETE FROM snapshots WHERE watch_id=?", (identifier,))
             if watch.get("kind") == "github_notifications":
