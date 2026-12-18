@@ -93,7 +93,7 @@
     g.querySelector(".pu").style.transform = `translateX(${(id === "imp" ? 1 : 3) * (p.look * 0.7 + mx * 1.5)}px)`;
   }
   function frame(t) {
-    const e = calm ? 1 : 0.075;
+    const e = calm || t >= animateUntil ? 1 : 0.075;
     for (const n in base) {
       const T = { ...base[n], ...S[act][n] || {} };
       if (done && act === S.length - 1) {
@@ -128,11 +128,13 @@
     $("pb").setAttribute("transform", `translate(${q[1]} ${-300 - q[0]})`);
     $("far").setAttribute("transform", `translate(${mx * 4} 0)`);
     $("glow").setAttribute("gradientTransform", `translate(${((now.imp.x + 720) / 2 - 660) * 0.8 - mx * 60} ${-my * 26})`);
-    running = false;
-    if (!calm) redraw();
+    if (!calm && inView && t < animateUntil) requestAnimationFrame(frame);
+    else running = false;
   }
-  let inView = true, running = false;
+  let inView = true, running = false, animateUntil = 0;
   function redraw() {
+    // Let the scene settle instead of animating indefinitely while someone reads.
+    animateUntil = performance.now() + 3000;
     if (inView && !running) {
       running = true;
       requestAnimationFrame(frame);
@@ -144,9 +146,14 @@
   }).observe(stage);
   const caps = [...document.querySelectorAll(".cap")], play = $("play");
   const names = ["Start", "A review comes in", "Working on a copy", "Trying an idea", "A second check", "You decide"];
-  const goTo = (i) => {
-    const progress = i ? (i + 0.5) / caps.length : 0;
-    scrollTo({ top: play.offsetTop + (play.offsetHeight - innerHeight) * progress, behavior: calm ? "instant" : "smooth" });
+  const goTo = (i, swipe = false) => {
+    let progress = i ? (i + 0.5) / caps.length : 0;
+    // Leave the last touch scene flush with the next section.
+    if (swipe && i === caps.length - 1) progress = 1;
+    scrollTo({
+      top: play.offsetTop + (play.offsetHeight - innerHeight) * progress,
+      behavior: swipe || calm ? "instant" : "smooth",
+    });
   };
   $("cues").innerHTML = names.map((n) => `<button aria-label="${n}" title="${n}"></button>`).join("");
   const cues = [...$("cues").children];
@@ -155,12 +162,10 @@
   // at the visible section instead of returning to controls above it.
   function focusReadingPosition() {
     const sections = ["get", "reasons", "needs"].map($);
-    if (!play.classList.contains("staged")) sections.push(...caps.slice().reverse());
     const current = sections.find(section => section.getBoundingClientRect().top < innerHeight / 2);
-    if (!current) return false;
+    if (!current) return;
     current.tabIndex = -1;
     current.focus({ preventScroll: true });
-    return true;
   }
   play.addEventListener("keydown", event => {
     if (event.key === "Tab" && play.getBoundingClientRect().bottom <= 0) focusReadingPosition();
@@ -182,9 +187,45 @@
     cues.forEach((cue, i) => i === act ? cue.setAttribute("aria-current", "true") : cue.removeAttribute("aria-current"));
     redraw();
   }
-  // When the stage would crowd out the text, read all captions in normal page flow.
   const tall = matchMedia("(min-height: 600px)");
+  // Native fling distances vary from a fraction of a scene to several scenes.
+  // Only take over one-finger vertical swipes while the play is pinned.
+  let gesture = null;
+  play.addEventListener("touchstart", event => {
+    gesture = null;
+    if (!tall.matches || event.touches.length !== 1 || window.visualViewport?.scale > 1) return;
+    const bounds = play.getBoundingClientRect();
+    if (bounds.top > 1 || bounds.bottom < innerHeight - 1) return;
+    const { clientX, clientY } = event.touches[0];
+    gesture = { x: clientX, y: clientY, scene: act, moved: false };
+  }, { passive: true });
+  play.addEventListener("touchmove", event => {
+    if (!gesture) return;
+    if (!event.cancelable || event.touches.length !== 1 || window.visualViewport?.scale > 1) {
+      gesture = null;
+      return;
+    }
+    if (gesture.moved) {
+      event.preventDefault();
+      return;
+    }
+    const { clientX, clientY } = event.touches[0];
+    const dy = gesture.y - clientY;
+    const next = gesture.scene + Math.sign(dy);
+    // Allow normal scrolling out of either end, and leave sideways gestures alone.
+    if (Math.abs(dy) <= Math.abs(clientX - gesture.x) || next < 0 || next >= caps.length) {
+      gesture = null;
+      return;
+    }
+    event.preventDefault();
+    if (Math.abs(dy) < 32) return;
+    gesture.moved = true;
+    goTo(next, true);
+  }, { passive: false });
+
+  // When the stage would crowd out the text, read all captions in normal page flow.
   function layout() {
+    gesture = null;
     const focusedCue = cues.indexOf(document.activeElement);
     play.classList.toggle("staged", tall.matches);
     if (!tall.matches) {
@@ -216,33 +257,16 @@
   tall.addEventListener("change", layout);
   addEventListener("resize", setAct);
   addEventListener("scroll", setAct, { passive: true });
-  const toggleMotion = $("motion");
-  let paused = false;
-  function applyMotion() {
-    calm = motion.matches || paused;
-    if (motion.matches && document.activeElement === toggleMotion) {
-      const offscreen = toggleMotion.getBoundingClientRect().bottom <= 0;
-      if (!offscreen || !focusReadingPosition()) {
-        const next = play.classList.contains("staged") ? cues[act] : caps[0].querySelector("a");
-        next.focus({ preventScroll: offscreen });
-      }
-    }
-    toggleMotion.hidden = motion.matches;
-    toggleMotion.textContent = paused ? "Resume motion" : "Pause motion";
-    play.classList.toggle("paused", paused);
+  motion.addEventListener("change", () => {
+    calm = motion.matches;
     if (calm) mx = my = 0;
     redraw();
-  }
-  toggleMotion.onclick = () => {
-    paused = !paused;
-    applyMotion();
-  };
-  motion.addEventListener("change", applyMotion);
-  applyMotion();
+  });
   addEventListener("pointermove", (e) => {
     if (!calm && e.pointerType === "mouse") {
       mx = e.clientX / innerWidth * 2 - 1;
       my = e.clientY / innerHeight * 2 - 1;
+      redraw();
     }
   }, { passive: true });
   const line = $("line"), first = line.textContent;
