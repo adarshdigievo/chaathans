@@ -27,7 +27,7 @@
     s += medal(0, -286, 33) + leaf(-30, -250, -62, 0.8) + leaf(30, -250, 62, 0.8);
     for (const y of [-78, -138, -194, -232]) s += `<circle cy="${y}" r="5.500" fill="${L}"/>`;
     s += `<path d="M-62 0h124l-12 16h-100zM-74 16h148v16h-148z" fill="${D}"/>` + dots("M-64 24H66", 5, 10);
-    if (fresh) s += `<g id="fresh" transform="translate(0 -108) scale(0)"><path d="M0 0C60 12 168 24 172-52" fill="none" stroke="#0d5c50" stroke-width="12" stroke-linecap="round"/>${medal(172, -70, 33, "#0d5c50")}</g>`;
+    if (fresh) s += `<g id="fresh" transform="translate(0 -108) scale(0)"><path d="M0 0C60 12 168 24 172-52" fill="none" stroke="#a3161a" stroke-width="12" stroke-linecap="round"/>${medal(172, -70, 33, "#a3161a")}</g>`;
     return s;
   }
   const arm = () => `<path d="M-11-6Q0-17 11-6L9 58Q0 68-9 58z" fill="${D}"/>` + dots("M0 6V52", 4, 9);
@@ -54,7 +54,7 @@
    <g filter="url(#soft)"><g id="far">${pillar(70)}${pillar(1370)}</g>
    <g id="tree">${tree(1)}</g><g id="copy">${tree()}</g>
    <g id="scale"><path d="M-9 0L-5-330H5L9 0zM-80 0H80V18H-80z" fill="${D}"/>${dots("M-70 9H72", 5, 11)}${medal(0, -336, 25)}<g id="beam"><path d="M-176-5Q0-22 176-5V6Q0-4-176 6z" fill="${D}"/>${dots("M-160 0Q0-13 162 0", 4, 10)}</g>
-    ${["pa", "pb"].map((p, i) => `<g id="${p}"><path d="M0 0L-62 150M0 0L62 150" stroke="${D}" stroke-width="3"/><path d="M-74 150H74Q52 190 0 190T-74 150z" fill="${D}"/>${dots("M-52 164Q0 184 54 164", 4.5, 10)}<g transform="translate(0 138) scale(.38)">${tree()}</g>${i ? medal(44, 104, 15, "#0d5c50") : ""}${text(0, 222, i ? "New code" : "Old code")}</g>`).join("")}</g>
+    ${["pa", "pb"].map((p, i) => `<g id="${p}"><path d="M0 0L-62 150M0 0L62 150" stroke="${D}" stroke-width="3"/><path d="M-74 150H74Q52 190 0 190T-74 150z" fill="${D}"/>${dots("M-52 164Q0 184 54 164", 4.5, 10)}<g transform="translate(0 138) scale(.38)">${tree()}</g>${i ? medal(44, 104, 15, "#a3161a") : ""}${text(0, 222, i ? "New code" : "Old code")}</g>`).join("")}</g>
    ${puppet("king", "king")}${puppet("birdman", "bird")}${puppet("imp", "imp")}
    <g id="scroll"><path d="M-62-84H62V84H-62z" fill="${D}"/><path d="M-76-98H76V-80H-76zM-76 80H76V98H-76z" fill="${D}"/><circle cx="-80" cy="-89" r="11" fill="${D}"/><circle cx="80" cy="-89" r="11" fill="${D}"/><circle cx="-80" cy="89" r="11" fill="${D}"/><circle cx="80" cy="89" r="11" fill="${D}"/>${dots("M-30-56H50", 6, 11)}${dots("M-30-30H34", 6, 11)}${dots("M-30-4H46", 6, 11)}${dots("M-30 22H16", 6, 11)}${dots("M-30 48H40", 6, 11)}<path d="M-51-30h11M-51-4h11M-45.500-9.500v11" stroke="${L}" stroke-width="3.500"/></g>
    <g id="bird"><path d="M-58 0L-118-26-104-4-124 14-98 10-104 30z" fill="${D}"/><path d="M-62 2C-40-32 18-38 46-18L80-10 50 2C28 30-30 28-62 2z" fill="${D}"/><g id="wing"><path d="M-26-12C-40-70 0-104 46-116 34-84 40-40 18-12z" fill="${D}"/>${dots("M-14-26C-16-62 8-86 32-98", 4.5, 10)}${dots("M2-24C2-50 16-66 28-78", 4, 9)}</g><circle cx="42" cy="-12" r="4.500" fill="${L}"/>${dots("M-44 4Q-8 22 26 8", 4.5, 10)}<path d="M76-8L92 8" stroke="${D}" stroke-width="3"/><g transform="translate(98 34) rotate(7)"><path d="M-28-28H28V30H-6L-18 44V30H-28z" fill="${D}"/>${dots("M-16-14H18", 5, 10)}${dots("M-16 0H18", 5, 10)}${dots("M-16 14H8", 5, 10)}</g></g></g>

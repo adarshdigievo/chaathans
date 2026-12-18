@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { existsSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "../../website");
@@ -24,6 +25,8 @@ test.beforeEach(async ({ page }) => {
 
 async function checkHeader(page: Page) {
   const bar = page.getByRole("banner");
+  const menu = bar.getByRole("button", { name: "Menu" });
+  if (await menu.isVisible() && await menu.getAttribute("aria-expanded") === "false") await menu.click();
   const github = bar.getByRole("link", { name: "GitHub" });
   await expect(github).toHaveAttribute("href", repo);
   for (const name of ["GitHub", "Download"]) {
@@ -187,10 +190,60 @@ test("the smallest header, labels and name page work at the project path", async
   await expect(page.locator("#grid article svg")).toHaveCount(8);
   await page.getByRole("link", { name: "The name", exact: true }).click();
   await checkHeader(page);
+  const menu = page.getByRole("banner").getByRole("button", { name: "Menu" });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
   await page.getByRole("button", { name: "Play the story" }).click();
   await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  await menu.click();
   await page.getByRole("banner").getByRole("link", { name: "Download" }).click();
   await expect(page.locator("#get")).toBeInViewport();
+});
+
+test("the phone menu opens, closes with Escape and stays out of the way on wide screens", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base);
+  const bar = page.getByRole("banner");
+  const menu = bar.getByRole("button", { name: "Menu" });
+  const name = bar.getByRole("link", { name: "The name" });
+  await expect(name).toBeHidden();
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  for (const link of ["The name", "GitHub", "Download"]) {
+    await expect(bar.getByRole("link", { name: link })).toBeInViewport({ ratio: 1 });
+  }
+  await page.keyboard.press("Escape");
+  await expect(name).toBeHidden();
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await bar.getByRole("link", { name: "Download" }).click();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#get")).toBeInViewport();
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(menu).toBeHidden();
+  await expect(name).toBeInViewport();
+  await expect(bar.getByRole("link")).toHaveCount(4);
+});
+
+test("search engines and link previews get a title, description, image and canonical address", async ({ page }) => {
+  for (const [path, title] of [["", "Chaathans | Proactive coding agent"], ["name/", "How Chaathans got its name | Chaathans"]]) {
+    await page.goto(base + path + (path ? "index.html" : ""));
+    await expect(page).toHaveTitle(title);
+    const site = "https://adarshdigievo.github.io/chaathans/";
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", site + path);
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", site + path);
+    const description = await page.locator('meta[name="description"]').getAttribute("content");
+    expect(description!.length).toBeGreaterThan(70);
+    expect(description!.length).toBeLessThan(190);
+    await expect(page.locator('meta[property="og:description"]')).toHaveAttribute("content", description!);
+    const image = await page.locator('meta[property="og:image"]').getAttribute("content");
+    expect(image!.startsWith(site + "assets/")).toBe(true);
+    expect(existsSync(resolve(root, image!.slice(site.length)))).toBe(true);
+    const data = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent() ?? "");
+    expect(data["@type"]).toBe(path ? "VideoObject" : "SoftwareApplication");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  }
 });
 
 test("the story has native playback and a transcript when scripts fail", async ({ page }) => {

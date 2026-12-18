@@ -5,14 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#7d1418">
     <title>Chaathans | Proactive coding agent</title>
-    <meta name="description" content="Chaathans watches your GitHub projects and puts your coding agent on reviews, issues and pull requests. You check the result and decide.">
+    <meta name="description" content="Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.">
+    <link rel="canonical" href="https://adarshdigievo.github.io/chaathans/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Chaathans">
     <meta property="og:title" content="Chaathans | Proactive coding agent">
-    <meta property="og:description" content="Chaathans watches your GitHub projects and puts your coding agent on reviews, issues and pull requests. You check the result and decide.">
+    <meta property="og:description" content="Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.">
+    <meta property="og:url" content="https://adarshdigievo.github.io/chaathans/">
     <meta property="og:image" content="https://adarshdigievo.github.io/chaathans/assets/social.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="A shadow puppet imp tending a tree, above the words Proactive coding agent.">
     <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Chaathans | Proactive coding agent">
+    <meta name="twitter:description" content="Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.">
+    <meta name="twitter:image" content="https://adarshdigievo.github.io/chaathans/assets/social.jpg">
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Chaathans", "description": "Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.", "url": "https://adarshdigievo.github.io/chaathans/", "image": "https://adarshdigievo.github.io/chaathans/assets/social.jpg", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "downloadUrl": "https://github.com/adarshdigievo/chaathans/releases/latest", "license": "https://github.com/adarshdigievo/chaathans/blob/main/LICENSE", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/adarshdigievo/chaathans", "https://pypi.org/project/chaathans/"]}</script>
     <link rel="icon" href="assets/watchful-imp.svg">
     <link rel="stylesheet" href="site.css">
     <script defer src="icons.js"></script>
+    <script defer src="menu.js"></script>
     <script defer src="theatre.js"></script>
     <script defer src="site.js"></script>
   </head>
@@ -20,13 +32,12 @@
     <a class="skip" href="#needs">Skip the play</a>
     <header class="bar">
       <a class="b" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill-rule="evenodd" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.800C33.2 33.2 27.5 36 20 36S6.800 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.800Zm5.3 17.8c2.9-4.1 6.2-5.7 10.2-5.7 3.9 0 7.4 1.9 9.7 5.5-2.6 3.9-6.2 5.8-10.1 5.8-3.7 0-7.1-1.800-9.8-5.6Z"/><circle cx="21.4" cy="22.2" r="2.9"/></svg>Chaathans</a>
-      <nav aria-label="Main">
-        <a href="#needs">Needs you</a>
-        <a href="#reasons">Reasons</a>
+      <button class="menu-btn" type="button" hidden aria-expanded="false" aria-controls="menu" aria-label="Menu"><i data-icon="menu"></i><i data-icon="x"></i></button>
+      <nav id="menu" aria-label="Main">
         <a class="name" href="name/index.html">The name</a>
+        <a class="ic" href="https://github.com/adarshdigievo/chaathans" aria-label="GitHub"><i data-icon="github"></i><span>GitHub</span></a>
+        <a class="ic dl" href="#get" aria-label="Download"><i data-icon="download"></i><span>Download</span></a>
       </nav>
-      <a class="ic" href="https://github.com/adarshdigievo/chaathans" aria-label="GitHub"><i data-icon="github"></i><span>GitHub</span></a>
-      <a class="ic dl" href="#get" aria-label="Download"><i data-icon="download"></i><span>Download</span></a>
     </header>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
@@ -73,26 +84,27 @@
   <div class="queue" role="group" aria-label="Sample Needs you list">
     <div id="sample-status" role="status"></div>
     <div class="qhead">Needs you <span class="count" id="count">5</span><small id="hint">Sample list</small><button class="reset" id="reset" hidden><i data-icon="rotate-ccw"></i> Start over</button></div>
-    <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="file-diff"></i><span class="what">Keep the last row of a CSV</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">A reviewer said your importer loses the last row of some files. The agent found out why, fixed it and added a test.</p>
-        <div class="code" tabindex="0" aria-label="The change"><div class="f">importer/reader.py</div><div class="d">-    if char == "\n":</div><div class="a">+    if char == "\n" or at_end:</div><div>         rows.append(flush(buffer))</div></div>
+    <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="file-diff"></i><span class="what">Fix double charges on retry</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">A reviewer on your pull request said a customer can be charged twice when a payment webhook is retried. The agent sent the same event twice in a copy, saw two charges, and wrote this fix.</p>
+        <div class="code" tabindex="0" aria-label="The change"><div class="f">billing/webhooks.py</div><div> def handle(event):</div><div class="a">+    if already_handled(event.id):</div><div class="a">+        return</div><div>     charge = find_charge(event)</div></div>
+        <p class="ev">214 tests passed, including a new one that retries the same event. A second agent reviewed the fix and found no problems.</p>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the fix</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Pushed." data-no="Declined. The commit stays on your computer."><button class="row" disabled><i data-icon="upload"></i><span class="what">Push your README fix to GitHub</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">You already said yes to the commit. The push is a separate question.</p>
-        <div class="code" tabindex="0" aria-label="The commit to push"><div class="f">readme-fix → origin/readme-fix</div><div>1 commit   Correct the install steps</div></div>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Push to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="message-square"></i><span class="what">Comment on a pull request</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">Someone sent a pull request to your project. The agent read the code, ran the tests and wrote this comment for you.</p>
-        <div class="say">The export uses much less memory now. One problem: the file stays open if the user disconnects. Closing it in a <code>finally</code> block would fix that.</div>
+    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="message-square"></i><span class="what">Reply to an out-of-date review comment</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">Copilot asked you to close the export file when a download is cancelled. You already did that in your last commit, so the agent wrote a reply instead of a second fix.</p>
+        <div class="say">This is fixed in <code>3f2a91c</code>. The file is now closed in a <code>finally</code> block, at <code>export.py</code> line 61, and <code>test_cancelled_download</code> covers it.</div>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post the reply</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
+    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="git-pull-request"></i><span class="what">Review a pull request that adds single sign-on</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">Someone sent this pull request to a project you maintain. The agent read the code and ran the tests in a fresh Linux machine. 2 of 131 tests failed.</p>
+        <div class="say"><code>auth/callback.py</code>, line 48: the <code>state</code> value from the login link is never checked, so an old link can be used to sign in again. Both failing tests in <code>test_callback.py</code> are about this. Comparing it with the value saved in the session fixes them.</div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="timer"></i><span class="what">Make CSV import faster</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">You were away, so the agent tried an idea on a copy. Chaathans timed the old code and the new code.</p>
-        <table class="res"><tr><th></th><th>Old</th><th>New</th></tr><tr><td>Import time</td><td>4.1 s</td><td>2.6 s</td></tr><tr><td>Tests</td><td>Passed</td><td>Passed</td></tr></table>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the change</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Draft opened. Not sent." data-no="Dismissed."><button class="row" disabled><i data-icon="notebook-text"></i><span class="what">Finish something from yesterday</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">You told the agent the retry code needed a test, then moved on to something else. It wrote a message to pick that up again.</p>
-        <div class="say">Add a test for the retry code in <code>client.py</code>. Cover a timeout on the second try.</div>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Open the draft</button><button class="act no" data-d="no"><i data-icon="x"></i>Dismiss</button></div></div></div></div></div>
+    <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="timer"></i><span class="what">Speed up search with a cache</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">You were away, so the agent tried an idea on a copy. Chaathans ran your benchmark on the old code and the new code. Search is faster, but it uses more memory.</p>
+        <table class="res"><tr><th></th><th>Old</th><th>New</th></tr><tr><td>Typical search</td><td>120 ms</td><td>74 ms</td></tr><tr><td>Slowest searches</td><td>480 ms</td><td>455 ms</td></tr><tr><td>Memory</td><td>210 MB</td><td>262 MB</td></tr><tr><td>Tests</td><td>Passed</td><td>Passed</td></tr></table>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply 2 files</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
+    <div class="item" data-yes="Posted." data-no="Dismissed. Nothing was posted."><button class="row" disabled><i data-icon="circle-dot"></i><span class="what">Answer an issue: large exports time out</span><span class="out"></span></button>
+      <div class="panel"><div><div class="in"><p class="why">A user reported that exporting 10,000 orders times out. The agent reproduced it with sample data, found the cause and wrote this answer.</p>
+        <div class="say">Thanks for the report. I can reproduce it. The export runs one database query for every order, so 10,000 orders means 10,000 queries. Loading the orders 500 at a time cut the export from 94 seconds to 6 in my test. I’ll open a pull request with that change.</div>
+        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Dismiss</button></div></div></div></div></div>
   </div>
 </div></section>
 
