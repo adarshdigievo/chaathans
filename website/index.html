@@ -67,10 +67,11 @@
 </div></div>
 
 <section class="needs" id="needs" data-left="5"><div class="sec">
-  <div class="t"><h2 aria-live="polite"><span id="num">Five things<br>need you.</span></h2>
+  <div class="t"><h2><span id="num">Five things<br>need you.</span></h2>
     <p>When an agent finishes something, it goes on this list. Open it, read it, then say yes or no. These five are samples, so try them.</p>
     <p>The built-in GitHub actions can’t merge or approve pull requests or force push. In a chat, an agent with full access can edit files and run Git commands directly.</p></div>
   <div class="queue" role="group" aria-label="Sample Needs you list">
+    <div id="sample-status" role="status"></div>
     <div class="qhead">Needs you <span class="count" id="count">5</span><small id="hint">Sample list</small><button class="reset" id="reset" hidden><i data-icon="rotate-ccw"></i> Start over</button></div>
     <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="file-diff"></i><span class="what">Keep the last row of a CSV</span><span class="out"></span></button>
       <div class="panel"><div><div class="in"><p class="why">A reviewer said your importer loses the last row of some files. The agent found out why, fixed it and added a test.</p>
@@ -102,10 +103,10 @@
           <article class="lbl"><h3>It leaves your files alone</h3><p>Work it starts by itself happens in a copy. Your files change when you say yes.</p></article>
           <article class="lbl"><h3>It times its own ideas</h3><p>You see your benchmark before and after the change, even if it got slower. Needs macOS or Linux.</p></article>
           <article class="lbl"><h3>Agents can check each other</h3><p>Let Claude Code review what Codex wrote, or the other way round.</p></article>
-          <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Pull requests can run in a fresh Linux machine, away from your files. You turn this on in Settings.</p></article>
+          <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Run pull request tests in an isolated Linux VM or container, away from your files. You turn this on in Settings.</p></article>
           <article class="lbl"><h3>You control the Git steps</h3><p>In the built-in Git controls, you approve staging, committing and pushing separately.</p></article>
           <article class="lbl"><h3>It uses your subscriptions</h3><p>Sign in to Codex, Claude Code, GitHub Copilot or Google Antigravity. Chaathans only runs them, through ACP.</p></article>
-          <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list, or set a schedule. Keep the app open and the computer awake.</p></article>
+          <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list, or set a schedule. Keep Chaathans running and the computer awake.</p></article>
   </div>
 </div></section>
 

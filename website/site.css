@@ -426,6 +426,13 @@ h1 {
   border-radius: 6px;
   overflow: hidden;
 }
+#sample-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
 .qhead {
   display: flex;
   align-items: center;
@@ -901,7 +908,9 @@ footer span {
   html {
     scroll-behavior: auto;
   }
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
   }

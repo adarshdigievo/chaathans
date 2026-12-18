@@ -55,7 +55,7 @@
       i.querySelector(".row").setAttribute("aria-expanded", o);
     });
   }
-  function tally() {
+  function tally(result) {
     const n = items.filter((i) => !i.classList.contains("done")).length;
     document.getElementById("needs").dataset.left = n;
     count.textContent = n;
@@ -68,6 +68,7 @@
     }
     hint.textContent = n === 5 ? "Sample list" : n ? "" : "All done";
     reset.hidden = n === 5;
+    document.getElementById("sample-status").textContent = result + " " + n + " remaining.";
   }
   items.forEach((it, i) => {
     const panel = it.querySelector(".panel");
@@ -83,7 +84,7 @@
       it.querySelector(".out").textContent = it.dataset[b.dataset.d];
       const next = items.find((i) => !i.classList.contains("done"));
       open(next || null);
-      tally();
+      tally(it.querySelector(".what").textContent + ". " + it.dataset[b.dataset.d]);
       (next ? next.querySelector(".row") : reset).focus();
     });
   });
@@ -94,7 +95,7 @@
       i.querySelector(".out").textContent = "";
     });
     open(items[0]);
-    tally();
+    tally("Sample list reset.");
     items[0].querySelector(".row").focus();
   };
   open(items[0]);

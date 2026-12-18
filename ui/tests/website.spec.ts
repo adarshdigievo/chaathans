@@ -97,6 +97,11 @@ test("scrolling a focused caption away keeps keyboard navigation in the play", a
 
 test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
   await page.goto(base);
+  const cue = page.getByRole("button", { name: "A review comes in" });
+  await cue.hover();
+  expect(await cue.evaluate(button => getComputedStyle(button, "::after").transitionDuration)).toBe("0s");
+  await cue.click();
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
   const far = page.locator("#far");
   const nextFrame = () => page.evaluate(() => new Promise<void>(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
@@ -151,6 +156,7 @@ test("sample decisions stay local, update the count and reset all five rows", as
     await expect(row.locator(".row")).toHaveAttribute("aria-expanded", "true");
     await row.locator(`[data-d="${choice}"]`).click();
     await expect(row.locator(".out")).toContainText(result);
+    await expect(page.getByRole("status")).toContainText(result);
     await expect(page.locator("#count")).toHaveText(String(--remaining));
   }
   await expect(page.locator("#num")).toContainText(/Nothing\s*needs you/);
@@ -158,6 +164,7 @@ test("sample decisions stay local, update the count and reset all five rows", as
   await expect(page.locator("#reset")).toBeInViewport();
   await page.locator("#reset").click();
   await expect(page.locator("#count")).toHaveText("5");
+  await expect(page.getByRole("status")).toContainText("Sample list reset. 5 remaining.");
   await expect(rows.first().locator(".row")).toBeFocused();
   await expect(page.locator(".done")).toHaveCount(0);
 });
