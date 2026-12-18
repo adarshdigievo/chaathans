@@ -21,7 +21,7 @@ import { UsageIndicator } from "./UsageIndicator";
 import { RecentResponses } from "./RecentResponses";
 import { AvailabilityButton, AvailabilityDialog } from "./Availability";
 import { TonightDialog, TonightHistory } from "./Tonight";
-import { AgentUpdateBanner } from "./AgentUpdates";
+import { AgentUpdateBanner, AgentUpdateHost } from "./AgentUpdates";
 import { OpenProjectTabs } from "./OpenProjectTabs";
 import { HeaderActions, WorkspaceHeader } from "./WorkspaceHeader";
 import { SidebarPins, SidebarPinMenu, ItemContextRow, type PinMenuTarget } from "./SidebarPins";
@@ -247,6 +247,9 @@ export function App() {
     if (r.view === "chat" && r.decision && r.id === routeRef.current.id && routeRef.current.view === "chat") {
       // Closing the mobile navigation restores focus before the next frame.
       requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("chaathans:focus-decision", { detail: { chatId: r.id, decision: r.decision } })));
+    }
+    if (r.view === "settings" && r.id === "agent-updates" && routeRef.current.view === r.view && routeRef.current.id === r.id) {
+      requestAnimationFrame(() => window.dispatchEvent(new Event("chaathans:focus-agent-updates")));
     }
     setDialog("");
     setMobile(false);
@@ -1186,6 +1189,7 @@ export function App() {
         <ProjectNavigation project={project} view={route.view} go={go} />
         <AgentUpdateBanner notice={data.agent_update_notice} sleeping={prefs?.availability==="sleeping"} providers={data.providers}
           onOpen={()=>go({view:"settings",id:"agent-updates"})}/>
+        <AgentUpdateHost>
         <VisualReminderNotice reminders={data.visual_reminders} openChat={id=>go({view:"chat",id})} changed={sync}/>
         {notice && (
           <div className="connection-error" role="status">
@@ -1397,6 +1401,7 @@ export function App() {
             )}
           </div>
         )}
+        </AgentUpdateHost>
         </div>
       </main>
       <AppshotLauncher destination={{

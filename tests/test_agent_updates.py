@@ -2,7 +2,7 @@ import subprocess
 import threading
 from datetime import datetime, timedelta, timezone
 
-from chaathans import agent_updates
+from chaathans import agent_runtime, agent_updates
 from test_core_api import Runtime, client, eventually
 
 
@@ -48,6 +48,39 @@ class UpdateRuntime(Runtime):
             return None
         return {"provider":provider, "installed_version":"1.0.0","latest_version":"1.0.1","status":"update_available",
                 "channel":"latest","url":"https://example.invalid"}
+
+
+def test_opening_updates_rechecks_local_versions_without_contacting_registry(tmp_path, monkeypatch):
+    runtime = Runtime()
+    runtime.inspect_installed_release = agent_runtime.inspect_installed_release
+    monkeypatch.setenv("CHAATHANS_AGENT_UPDATE_CHECKS", "0")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cached = {"checked_at":"2026-11-22T00:00:00+00:00", "agents":[
+        {"provider":provider, "installed_version":"1.0.0", "latest_version":"1.1.0",
+         "status":"update_available", "channel":"latest"} for provider in agent_updates.RELEASES
+    ]}
+    versions = {"claude":"1.2.0", "copilot":"1.0.1"}
+    def version(argv, **options):
+        assert argv[1:] == ["--version"]
+        assert options["env"]["DISABLE_AUTOUPDATER"] == "1" and options["env"]["COPILOT_AUTO_UPDATE"] == "false"
+        return subprocess.CompletedProcess(argv, 0, stdout=versions[argv[0]].encode())
+    def unexpected_registry_check(package):
+        raise AssertionError(f"Unexpected registry check for {package}")
+    with client(tmp_path / "profile", runtime) as http:
+        store = http.app.state.host.store
+        store.set_setting("agent-release-report", cached)
+        monkeypatch.setattr(agent_runtime, "executable", lambda name: name if name in versions else None)
+        monkeypatch.setattr(subprocess, "run", version)
+        monkeypatch.setattr(agent_updates, "published_versions", unexpected_registry_check)
+        monkeypatch.setattr(agent_updates.provider_commands, "command_info", lambda action: {"id":action})
+        claude, copilot = http.get("/api/agents/updates").json()["agents"]
+        assert (claude["installed_version"], claude["status"]) == ("1.2.0", "current")
+        assert "update_action" not in claude
+        assert copilot["installed_version"] == "1.0.1" and copilot["update_action"]["id"] == "copilot.update"
+        versions["copilot"] = "1.0.1-2"
+        changed = http.get("/api/agents/updates").json()["agents"][-1]
+        assert changed["status"] == "unknown" and "update_action" not in changed
+        assert store.setting("agent-release-report", {}) == cached
 
 
 def test_daily_report_is_async_batched_and_notice_is_claimed_once_across_restart(tmp_path, monkeypatch):

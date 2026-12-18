@@ -18,12 +18,12 @@ export function ProjectShell({ project }: { project?: Project }) {
 
 type TerminalProps = (
   | { project: Project; action?: never; onFinish?: never; devScript?: never; request?: never }
-  | { project?: never; action: CommandAction; onFinish: (exitCode?: number | null) => void; devScript?: never; request?: never }
+  | { project?: never; action: CommandAction; onFinish: (exitCode?: number | null, stopped?: boolean) => void; devScript?: never; request?: never }
   | { project?: never; action?: never; onFinish?: never; devScript: ProjectDevScript & {projectId:string}; request?: never }
   | { project?: never; action?: never; onFinish?: never; devScript?: never; request: AgentTerminalRequest }
-) & {onPhase?: (phase:TerminalPhase)=>void};
+) & {autoFocus?: boolean; onPhase?: (phase:TerminalPhase)=>void};
 
-export function InteractiveTerminal({ project, action, devScript, request, onFinish, onPhase }: TerminalProps) {
+export function InteractiveTerminal({ project, action, devScript, request, onFinish, onPhase, autoFocus = true }: TerminalProps) {
   const bridge = window.chaathansDesktop;
   const command = request?.label || devScript?.command || action?.command;
   const launch = request ? bridge?.startAgentTerminal : devScript ? bridge?.startProjectDevShell : bridge?.startActionTerminal;
@@ -128,7 +128,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
         }
         return false;
       });
-      if (!devScript && !request) term.focus();
+      if (autoFocus && !devScript && !request) term.focus();
       while (alive) {
         const frame = await readShell(opened.id);
         if (!alive) return;
@@ -140,7 +140,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
           if (command) {
             setOutcome(stopped.current ? "Command stopped." : frame.exitCode === 0 ? "Command completed."
               : frame.exitCode != null ? "Command exited with code " + frame.exitCode + "." : "Terminal closed.");
-            onFinish?.(stopped.current ? null : frame.exitCode);
+            onFinish?.(stopped.current ? null : frame.exitCode, stopped.current);
           }
           break;
         }
@@ -154,7 +154,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
       setPhase("error");
       if (command) {
         setError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Could not start the command.");
-        onFinish?.();
+        onFinish?.(undefined, stopped.current);
       } else setError("Could not connect to the project shell. Check that the project folder still exists.");
     });
     return () => {
@@ -163,7 +163,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
       if (id) void release(id).catch(() => {});
       cleanup?.();
     };
-  }, [attempt, available, bridge, project?.id, action, devScript, request, command, onFinish]);
+  }, [attempt, available, bridge, project?.id, action, devScript, request, command, onFinish, autoFocus]);
 
   async function close() {
     if (!session.current || !bridge?.closeShell) return;

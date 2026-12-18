@@ -99,6 +99,7 @@ function projectShells(executable, prefix, env) {
   }
   async function start(kind, arguments_, cols, rows, onExit, reportFailure = false) {
     size(cols, rows);
+    const action = arguments_[0] === '_desktop-action';
     if (closing.has(kind)) {
       const started = generation;
       await closing.get(kind);
@@ -107,12 +108,12 @@ function projectShells(executable, prefix, env) {
     if (paused) throw new Error('Chaathans is preparing to restart for an update.');
     const previous = sessions.get(kind);
     if (previous && !previous.ended)
-      throw new Error(kind === 'action' ? 'Another command terminal is already open.' : 'A project shell is already open.');
+      throw new Error(action ? 'Another command terminal is already open.' : 'A project shell is already open.');
     if (previous) close(previous.id);
     const launchEnv = { ...workerEnv };
     // GUI launches can use custom provider profiles. Only pass their directory
     // settings to action workers; owner credentials never cross the stdin bridge.
-    if (kind === 'action') for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME', 'GH_CONFIG_DIR']) {
+    if (action) for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME', 'GH_CONFIG_DIR']) {
       if (env[key] && path.isAbsolute(env[key])) launchEnv[key] = env[key];
     }
     const child = spawn(executable, [...args, ...arguments_, String(cols), String(rows)], {
@@ -129,7 +130,7 @@ function projectShells(executable, prefix, env) {
           const error = new Error('The executable was not found in this project or on PATH.');
           error.code = 'CHAATHANS_EXECUTABLE_NOT_FOUND';
           reject(error);
-        } else reject(new Error(kind === 'action'
+        } else reject(new Error(action
           ? 'Could not start this command. Check the installation and refresh its instructions.'
           : 'Could not start the shell in this project folder.'));
       };
@@ -173,7 +174,10 @@ function projectShells(executable, prefix, env) {
     if (typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,40}\.[a-z][a-z0-9_-]{0,40}$/.test(id)
         || typeof expectedCommand !== 'string' || !expectedCommand || expectedCommand.length > 2048
         || /[\x00-\x1F\x7F]/.test(expectedCommand)) throw new Error('Choose a current recommended command.');
-    return start('action', ['_desktop-action', id, expectedCommand], cols, rows);
+    // Updates outlive Settings. Reserve one slot per CLI so a download cannot
+    // block another agent's update or the interactive sign-in terminal.
+    const kind = id.endsWith('.update') ? 'action:' + id : 'action';
+    return start(kind, ['_desktop-action', id, expectedCommand], cols, rows);
   }
   function openAgent(request, cols, rows, onExit) {
     // The main process obtained this request from its authenticated host queue.

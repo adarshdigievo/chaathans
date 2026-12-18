@@ -63,7 +63,7 @@ def published_versions(package):
     return tags
 
 
-def inspect_release(provider, find_executable, environment):
+def inspect_release(provider, find_executable, environment, *, cached=None):
     cli = find_executable(provider)
     if not cli:
         return None
@@ -89,7 +89,14 @@ def inspect_release(provider, find_executable, environment):
         elif provider == "copilot" and cask:
             channel = "prerelease" if cask.endswith("@prerelease") else "latest"
         report.update(installed_version=version, channel=channel)
-        tags = published_versions(package)
+        # A CLI may have self-updated since the daily check. Opening Settings
+        # only reads the local version and must not mix release channels.
+        if cached is not None:
+            if cached.get("channel") != channel:
+                return report
+            tags = {channel: cached.get("latest_version")}
+        else:
+            tags = published_versions(package)
         released = tags.get(channel)
         latest = version_key(released)
         if latest is None:
@@ -120,14 +127,21 @@ class AgentUpdates:
         disabled = self.host.store.setting("preferences", {}).get("disabled_providers", [])
         return {**report, "agents":[r for r in report["agents"] if r["provider"] not in disabled]}
 
-    def with_commands(self):
+    async def with_commands(self, *, fresh=False):
         report = self.report()
-        # Resolve the currently installed CLI, including for reports saved by older hosts.
-        return {**report, "agents": [
-            {**row, "update_action": provider_commands.command_info(row["provider"] + ".update")}
-            if row.get("status") == "update_available" and row.get("provider") in RELEASES else row
-            for row in report["agents"]
-        ]}
+        local = getattr(self.host.runtime, "inspect_installed_release", None)
+
+        def resolve(row):
+            if row.get("status") != "update_available" or row.get("provider") not in RELEASES:
+                return row
+            if local and not fresh:
+                row = local(row)
+                if not row or row["status"] != "update_available":
+                    return row
+            return {**row, "update_action": provider_commands.command_info(row["provider"] + ".update")}
+
+        rows = await asyncio.gather(*(asyncio.to_thread(resolve, row) for row in report["agents"]))
+        return {**report, "agents":[row for row in rows if row is not None]}
 
     def check(self, *, force=False):
         if self.task and not self.task.done():

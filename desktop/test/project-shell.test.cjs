@@ -186,6 +186,56 @@ test('the reviewed sign-in command runs interactively alongside a project shell 
   }
 });
 
+test('CLI updates run independently of sign-in and reject a duplicate or changed command', {
+  skip: process.platform === 'win32', timeout: 20000,
+}, async () => {
+  const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'Chaathans update PTY ')));
+  const bin = path.join(home, '.local/bin');
+  const versions = path.join(home, '.local/share/claude/versions');
+  const shells = projectShells(python, ['-m', 'chaathans.cli'], {
+    ...process.env, HOME: home, PATH: bin + ':/usr/bin:/bin', CLAUDE_CONFIG_DIR: home,
+  });
+  try {
+    await fs.mkdir(bin, {recursive:true});
+    await fs.mkdir(versions, {recursive:true});
+    const program = [
+      '#!/bin/sh',
+      'case "$1" in',
+      '  --help) echo "  update   Install updates"; exit 0 ;;',
+      '  auth) [ "$2" = login ] && exit 0; exit 1 ;;',
+      '  update) [ "$CLAUDE_CONFIG_DIR" = "$HOME" ] || exit 2 ;;',
+      '  *) exit 3 ;;',
+      'esac',
+      'echo "ready"; read -r answer; [ "$answer" = finish ]',
+    ].join('\n');
+    await fs.writeFile(path.join(versions, '1.0.0'), program, {mode:0o700});
+    await fs.symlink(path.join(versions, '1.0.0'), path.join(bin, 'claude'));
+    await fs.writeFile(path.join(bin, 'copilot'), program, {mode:0o700});
+    await assert.rejects(shells.openAction('claude.update', 80, 24, 'claude auth login'), /Could not start/);
+    const claude = await shells.openAction('claude.update', 80, 24, 'claude update');
+    await assert.rejects(shells.openAction('claude.update', 80, 24, 'claude update'), /already open/);
+    const copilot = await shells.openAction('copilot.update', 80, 24, 'copilot update');
+    for (const {id} of [claude, copilot]) {
+      const frame = await shells.read(id);
+      assert.equal(frame.ended, false);
+      assert.match(Buffer.from(frame.data, 'base64').toString(), /ready/);
+    }
+    async function exitCode(id) {
+      let frame;
+      do { frame = await shells.read(id); } while (!frame.ended);
+      return frame.exitCode;
+    }
+    const login = await shells.openAction('claude.signin', 80, 24, 'claude auth login');
+    assert.equal(await exitCode(login.id), 0);
+    await shells.close(claude.id);
+    await shells.write(copilot.id, {type:'input', data:'finish\r'});
+    assert.equal(await exitCode(copilot.id), 0);
+  } finally {
+    await shells.close();
+    await fs.rm(home, {recursive:true, force:true});
+  }
+});
+
 test('agent sidebar PTYs run a fixed action or exact approved arguments and return the program exit', {timeout:20000}, async () => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'Chaathans sidebar ')));
   const shells = projectShells(python, ['-m', 'chaathans.cli'], process.env);
