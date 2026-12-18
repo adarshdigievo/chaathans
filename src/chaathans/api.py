@@ -419,14 +419,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.get("/api/agents/updates")
     async def agent_updates():
-        return await asyncio.to_thread(host().agent_updates.with_commands)
+        return await host().agent_updates.with_commands()
 
     @app.post("/api/agents/updates/check")
     async def check_agent_updates():
         updates = host().agent_updates
-        if task := updates.check(force=True):
-            await asyncio.shield(task)
-        return await asyncio.to_thread(updates.with_commands)
+        return await updates.refresh()
 
     @app.post("/api/agents/updates/notice/seen")
     async def claim_agent_update_notice(request: Request, value: NoticeClaim):

@@ -38,8 +38,9 @@ export function CommandTerminalHost({children}: {children: ReactNode}) {
   </OpenTerminal.Provider>;
 }
 
-export function CommandStep({action, title = "Chaathans terminal", onSuccess, children}: {
+export function CommandStep({action, title = "Chaathans terminal", onSuccess, launch, children}: {
   action?: CommandAction | null; title?: string; onSuccess?: () => void; children?: ReactNode;
+  launch?: {label:string; disabled:boolean; run:(action:CommandAction)=>void};
 }) {
   const open = useContext(OpenTerminal);
   const bridge = window.chaathansDesktop;
@@ -52,8 +53,9 @@ export function CommandStep({action, title = "Chaathans terminal", onSuccess, ch
       <CopyMessageButton content={action.command} label="Copy command"/>
     </div>}
     {(runnable || children) && <div className="command-step-actions">
-      {runnable && action.command && <button type="button" className="secondary command-launch" onClick={() => open({action, title, onSuccess})}>
-        <Play aria-hidden="true"/>Run in terminal
+      {runnable && action.command && <button type="button" className="secondary command-launch" disabled={launch?.disabled}
+        onClick={() => launch ? launch.run(action) : open({action, title, onSuccess})}>
+        <Play aria-hidden="true"/>{launch?.label ?? "Run in terminal"}
       </button>}
       {children}
     </div>}

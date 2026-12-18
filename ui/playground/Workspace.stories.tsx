@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceSurfaces } from "../src/WorkspaceSurfaces";
 import { EvidenceDraftContext } from "../src/EvidenceDraft";
 import { App } from "../src/App";
+import { AgentUpdateHost } from "../src/AgentUpdates";
 import { Composer as ChatComposer, RunDetails, Transcript as ChatTranscript } from "../src/Chat";
 import { Settings } from "../src/Settings";
 import { ProjectDialog } from "../src/Workspace";
@@ -206,7 +207,9 @@ function SettingsCanvas({ tab }: { tab: string }) {
   if (destination) return <AppCanvas route={destination} />;
   if (!mounted) return null;
   return <div className="page-scroll" style={{ maxHeight: "min(780px, 100dvh)", width: "100%" }}>
-    <Settings initial={tab} data={data} actions={{ go, sync, toast: sync }} onThemeChat={() => go({ view: "new" })} onSourceChat={()=>setSourceChat(true)} />
+    <AgentUpdateHost>
+      <Settings initial={tab} data={data} actions={{ go, sync, toast: sync }} onThemeChat={() => go({ view: "new" })} onSourceChat={()=>setSourceChat(true)} />
+    </AgentUpdateHost>
     {sourceChat && <ProjectDialog sourceChat close={()=>setSourceChat(false)} done={(p, _projects, chat)=>go(chat ? {view:"chat",id:chat.id} : {view:"project",project:p.id})}/>}
   </div>;
 }

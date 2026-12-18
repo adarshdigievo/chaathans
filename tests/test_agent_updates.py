@@ -2,7 +2,7 @@ import subprocess
 import threading
 from datetime import datetime, timedelta, timezone
 
-from chaathans import agent_updates
+from chaathans import agent_runtime, agent_updates
 from test_core_api import Runtime, client, eventually
 
 
@@ -50,6 +50,39 @@ class UpdateRuntime(Runtime):
                 "channel":"latest","url":"https://example.invalid"}
 
 
+def test_opening_updates_rechecks_local_versions_without_contacting_registry(tmp_path, monkeypatch):
+    runtime = Runtime()
+    runtime.inspect_installed_release = agent_runtime.inspect_installed_release
+    monkeypatch.setenv("CHAATHANS_AGENT_UPDATE_CHECKS", "0")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cached = {"checked_at":"2026-11-22T00:00:00+00:00", "agents":[
+        {"provider":provider, "installed_version":"1.0.0", "latest_version":"1.1.0",
+         "status":"update_available", "channel":"latest"} for provider in agent_updates.RELEASES
+    ]}
+    versions = {"claude":"1.2.0", "copilot":"1.0.1"}
+    def version(argv, **options):
+        assert argv[1:] == ["--version"]
+        assert options["env"]["DISABLE_AUTOUPDATER"] == "1" and options["env"]["COPILOT_AUTO_UPDATE"] == "false"
+        return subprocess.CompletedProcess(argv, 0, stdout=versions[argv[0]].encode())
+    def unexpected_registry_check(package):
+        raise AssertionError(f"Unexpected registry check for {package}")
+    with client(tmp_path / "profile", runtime) as http:
+        store = http.app.state.host.store
+        store.set_setting("agent-release-report", cached)
+        monkeypatch.setattr(agent_runtime, "executable", lambda name: name if name in versions else None)
+        monkeypatch.setattr(subprocess, "run", version)
+        monkeypatch.setattr(agent_updates, "published_versions", unexpected_registry_check)
+        monkeypatch.setattr(agent_updates.provider_commands, "command_info", lambda action: {"id":action})
+        claude, copilot = http.get("/api/agents/updates").json()["agents"]
+        assert (claude["installed_version"], claude["status"]) == ("1.2.0", "current")
+        assert "update_action" not in claude
+        assert copilot["installed_version"] == "1.0.1" and copilot["update_action"]["id"] == "copilot.update"
+        versions["copilot"] = "1.0.1-2"
+        changed = http.get("/api/agents/updates").json()["agents"][-1]
+        assert changed["status"] == "unknown" and "update_action" not in changed
+        assert store.setting("agent-release-report", {}) == cached
+
+
 def test_daily_report_is_async_batched_and_notice_is_claimed_once_across_restart(tmp_path, monkeypatch):
     monkeypatch.delenv("CHAATHANS_AGENT_UPDATE_CHECKS", raising=False)
     monkeypatch.setenv("CHAATHANS_DESKTOP_PROOF","test-proof")
@@ -91,6 +124,49 @@ def test_daily_report_is_async_batched_and_notice_is_claimed_once_across_restart
         assert activity() == [native]
         http.patch("/api/preferences",json={"desktop_notifications":False}).raise_for_status()
         assert not http.get("/api/state").json()["agent_update_notice"]
+
+
+def test_refresh_after_install_rechecks_versions_when_it_joins_a_daily_probe(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHAATHANS_AGENT_UPDATE_CHECKS", raising=False)
+    runtime = UpdateRuntime()
+    sampled = threading.Event()
+    release = threading.Event()
+    probe = runtime.inspect_agent_release
+
+    def daily_probe(provider):
+        row = probe(provider)
+        if provider == "codex":
+            if release.is_set():
+                return {**row, "installed_version": row["latest_version"], "status": "current"}
+            sampled.set()
+            assert release.wait(15)
+        return row
+
+    runtime.inspect_agent_release = daily_probe
+    monkeypatch.setattr(agent_updates.provider_commands, "command_info", lambda action: {"id": action})
+    with client(tmp_path, runtime) as http:
+        http.get("/api/state").raise_for_status()
+        assert sampled.wait(10)
+        updates = http.app.state.host.agent_updates
+        check = updates.check
+
+        def join(*, force=False):
+            task = check(force=force)
+            if force:
+                assert task is updates.task and not task.done()
+                release.set()
+            return task
+
+        monkeypatch.setattr(updates, "check", join)
+        try:
+            result = http.post("/api/agents/updates/check", json={}).json()
+        finally:
+            release.set()
+        codex = next(row for row in result["agents"] if row["provider"] == "codex")
+        assert runtime.probes.count("codex") == 2
+        assert codex in updates.report()["agents"]
+        assert (codex["installed_version"], codex["status"]) == ("1.0.1", "current")
+        assert "update_action" not in codex
 
 
 def test_manual_refresh_joins_daily_check_and_headless_can_claim_with_os_alerts_enabled(tmp_path, monkeypatch):

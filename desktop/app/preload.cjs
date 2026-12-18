@@ -25,6 +25,10 @@ ipcRenderer.on('appshot:shortcut', () => {
   else capturePending = true;
 });
 
+ipcRenderer.on('notifications:focus-agent-updates', () => {
+  window.dispatchEvent(new Event('chaathans:focus-agent-updates'));
+});
+
 contextBridge.exposeInMainWorld('chaathansDesktop', Object.freeze({
   platform: process.platform,
   ...(process.platform === 'win32' ? { showApplicationMenu: () => ipcRenderer.invoke('workspace:application-menu') } : {}),

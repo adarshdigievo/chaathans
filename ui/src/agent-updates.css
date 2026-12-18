@@ -1,10 +1,36 @@
-.agent-update-banner {display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px 14px;border-bottom:1px solid var(--border);font-size:var(--text-small)}
-.agent-update-banner > svg {width:16px;height:16px;color:var(--accent)}
-.agent-update-banner > span {flex:1 1 12em}
-.agent-update-banner > button:not(.icon) {color:var(--accent)}
+.agent-update-banner, .agent-update-bar, .agent-update-link {
+  display:flex; align-items:center; gap:8px; min-width:0; font-size:var(--text-small);
+}
+.agent-update-banner, .agent-update-progress {
+  flex:none; padding:4px 8px 4px 14px; border-bottom:1px solid var(--border);
+}
+.agent-update-jobs {flex:none; max-height:45dvh; overflow:auto}
+.agent-update-jobs ~ .fresh {overflow-y:auto; justify-content:safe center; padding-bottom:8px}
+.agent-update-jobs ~ .fresh > * {flex:none}
+.agent-update-jobs:has([aria-expanded=true]) ~ .fresh .new-center {margin-bottom:3px}
+.agent-update-banner {padding-inline-start:8px}
+.agent-update-link {flex:1; padding-inline:6px; text-align:start}
+.agent-update-link > svg, .agent-update-bar > svg {width:16px; height:16px; flex:none; color:var(--accent)}
+.agent-update-link > [role=status], .agent-update-bar > [role=status] {flex:1; overflow-wrap:anywhere}
+.agent-update-link > span:last-child, .agent-update-bar > button:not(.icon) {color:var(--accent); font-size:inherit}
+.agent-update-bar > button svg {width:16px; height:16px}
+.agent-update-bar > button[aria-expanded=true] svg {transform:rotate(180deg)}
+.agent-update-progress[data-status=completed] .agent-update-bar > svg {color:var(--ok)}
+.agent-update-progress[data-status=failed] .agent-update-bar > svg {color:var(--danger)}
+.agent-update-progress[data-status=stopped] .agent-update-bar > svg {color:var(--muted)}
+.agent-update-output {padding:4px 6px 6px 0}
+.agent-update-output .project-shell-screen {height:clamp(80px,18dvh,190px)}
+.agent-update-output .xterm-viewport {background:var(--surface)}
+.agent-update-output p {margin:0}
+:where(#agent-updates) > summary {scroll-margin-top:12px; border-radius:var(--control-radius)}
+#agent-updates > summary:focus :is(strong,.disclosure-mark) {color:var(--accent)}
 .agent-version {border-bottom:1px solid var(--border);min-width:0}
 .agent-version > .settings-row {border:0}
-.agent-version > .command-step {margin-block:0 14px}
+.agents-settings .agent-version > .settings-row:last-child {padding-bottom:10px}
+.agent-version > .command-step {display:flex; flex-wrap:wrap; align-items:center; margin-block:0 12px}
+.agent-version .command-step > p {flex-basis:100%}
+.agent-version .command-line {flex:1 1 18rem}
+.agent-version .command-launch {min-height:calc(var(--control-height) + 6px)}
 .agent-version-numbers, .version-guide {display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}
 .settings-row .agent-version-numbers {display:flex;font-variant-numeric:tabular-nums;line-height:1.5}
 .agent-version-numbers strong {font-size:inherit;font-weight:550;color:var(--text)}

@@ -416,6 +416,89 @@ test("workspace reconnect commands run interactively and keep their result when 
   await expect(terminal).toHaveCount(0);
   await expect(main.getByRole("heading",{name:"All caught up"})).toBeVisible();
 });
+test("CLI updates stay in the workspace while switching to chat, and refresh after success", async ({page,workspace},info)=>{
+  let checks=0;
+  const codex={provider:"codex",installed_version:"1.0",latest_version:"2.0",status:"update_available",
+    channel:"latest",url:"https://developers.openai.com/codex/cli/",update_action:{id:"codex.update",command:"codex update",runnable:true}};
+  const copilot={...codex,provider:"copilot",update_action:{id:"copilot.update",command:"brew upgrade --cask copilot-cli",runnable:true}};
+  const report={checked_at:stamp,agents:[codex,copilot]};
+  await page.route("**/api/agents/updates",route=>route.fulfill({json:report}));
+  await page.route("**/api/agents/updates/check",route=>{
+    checks++;
+    report.agents[0]={...codex,installed_version:"2.0",status:"current"};
+    return route.fulfill({json:report});
+  });
+  await page.addInitScript(()=>{
+    const fixture=(window as any).updateFixture={starts:[] as string[],closes:[] as string[],finish:{} as Record<string,(code:number)=>void>};
+    const started = new Set<string>();
+    (window as any).chaathansDesktop={
+      platform:"darwin",
+      startActionTerminal:async(id:string,_cols:number,_rows:number,expected:string)=>{
+        fixture.starts.push(id+" "+expected);
+        return {id};
+      },
+      readShell:async(id:string)=>{
+        if (!started.has(id)) {
+          started.add(id);
+          return {ended:false,data:btoa(id==="codex.update" ? "Downloading Codex 2.0\r\n" : "Downloading Copilot\r\n")};
+        }
+        return new Promise(resolve=>{fixture.finish[id]=(exitCode:number)=>resolve({ended:true,exitCode,data:btoa("Finished")});});
+      },
+      writeShell:async()=>{},
+      closeShell:async(id:string)=>{fixture.closes.push(id);fixture.finish[id]?.(1);},
+    };
+  });
+  await page.setViewportSize({width:1120,height:720});
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  const progress=page.getByRole("region",{name:"Codex update",exact:true});
+  const copilotProgress=page.getByRole("region",{name:"GitHub Copilot update",exact:true});
+  const show=progress.getByRole("button",{name:"Show output"});
+  await expect(page.getByRole("button",{name:"Update Codex"})).toBeInViewport();
+  await page.screenshot({path:info.outputPath("cli-settings.png")});
+  await page.getByRole("button",{name:"Update Codex"}).click();
+  await expect(show).toHaveAttribute("aria-expanded","false");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Updating Codex"})).toBeDisabled();
+  await page.getByRole("button",{name:"Update GitHub Copilot"}).click();
+  await page.getByRole("button",{name:/^New chat/}).first().click();
+  const editor=page.locator(".composer textarea").first();
+  await editor.fill("Keep working during an update");
+  await expect.poll(()=>page.evaluate(()=>Object.keys((window as any).updateFixture.finish).length)).toBe(2);
+  await expect(editor).toBeFocused();
+  await expect(progress).toContainText("Updating Codex");
+  await page.screenshot({path:info.outputPath("cli-chat.png")});
+  await show.click();
+  await expect(progress.getByRole("button",{name:"Stop command"})).toBeInViewport();
+  await expect(editor).toBeInViewport();
+  await expect(progress.locator(".xterm-rows")).toContainText("Downloading Codex 2.0");
+  await page.screenshot({path:info.outputPath("cli-output.png")});
+  await progress.getByRole("button",{name:"Hide output"}).click();
+  await editor.focus();
+  await page.keyboard.type(".");
+  expect(await page.evaluate(()=>{const {starts,closes}=(window as any).updateFixture;return {starts,closes};}))
+    .toEqual({starts:["codex.update codex update","copilot.update brew upgrade --cask copilot-cli"],closes:[]});
+  await page.evaluate(()=>(window as any).updateFixture.finish["codex.update"](0));
+  await expect(progress).toContainText("Codex update completed");
+  await expect.poll(()=>checks).toBe(1);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("Keep working during an update.");
+  await page.goBack();
+  await expect(page.locator(".agent-version").filter({hasText:"Codex"})).toContainText("Up to date");
+  await expect(page.getByRole("button",{name:"Updating GitHub Copilot"})).toBeDisabled();
+  await progress.getByRole("button",{name:"Dismiss update result"}).click();
+  await copilotProgress.getByRole("button",{name:"Show output"}).click();
+  await expect(copilotProgress.locator(".xterm-rows")).toContainText("Downloading Copilot");
+  await page.setViewportSize({width:390,height:620});
+  await page.evaluate(()=>{document.documentElement.dataset.theme="dark";});
+  await expect(copilotProgress.getByRole("button",{name:"Stop command"})).toBeInViewport();
+  expect(await fits(page)).toBe(true);
+  await page.screenshot({path:info.outputPath("cli-narrow-output.png")});
+  await copilotProgress.getByRole("button",{name:"Stop command"}).click();
+  await expect(copilotProgress).toContainText("GitHub Copilot update stopped");
+  await expect(page.getByRole("button",{name:"Update GitHub Copilot"})).toBeEnabled();
+  expect(checks).toBe(1);
+});
+
 test("an unsuccessful CLI update keeps its instructions and never opens the sign-in flow", async ({page,workspace}) => {
   let checks=0;
   const report = {checked_at:stamp,agents:[{provider:"codex",installed_version:"1.0",latest_version:"2.0",status:"update_available",
@@ -433,13 +516,107 @@ test("an unsuccessful CLI update keeps its instructions and never opens the sign
   };});
   await page.goto(workspace.url+"#/settings?id=agent-updates");
   const updates = page.locator("details").filter({has:page.locator("summary").filter({hasText:"CLI updates"})});
-  await updates.getByRole("button",{name:"Run in terminal"}).click();
-  const terminal=page.getByRole("dialog",{name:"Update Codex"});
+  await updates.getByRole("button",{name:"Update Codex"}).click();
+  const terminal=page.getByRole("region",{name:"Codex update"});
+  await expect(terminal).toContainText("Codex update failed");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await terminal.getByRole("button",{name:"Show output"}).click();
   await expect(terminal.getByText("Command exited with code 7.")).toBeVisible();
-  await terminal.getByRole("button",{name:"Done"}).click();
+  await terminal.getByRole("button",{name:"Dismiss update result"}).click();
+  await expect(terminal).toHaveCount(0);
+  await expect(updates.getByRole("button",{name:"Update Codex"})).toBeEnabled();
   await expect(updates.locator(".command-line code")).toHaveText("codex update");
   expect(checks).toBe(0);
 });
+
+test("a concurrent check cannot erase instructions when an updater fails", async ({page,workspace})=>{
+  const agents=["claude","codex"].map(provider=>({provider,status:"update_available",installed_version:"1.0.0",
+    latest_version:"2.0.0",channel:"latest",url:"https://example.invalid",
+    update_action:{id:provider+".update",command:provider+" update",runnable:true}}));
+  let checks=0;
+  await page.route("**/api/agents/updates",route=>route.fulfill({json:{checked_at:stamp,agents}}));
+  await page.route("**/api/agents/updates/check",route=>{
+    const claude = {...agents[0],status:"current",installed_version:"2.0.0"};
+    // The first check runs while Codex is replacing its executable.
+    // The registry is still down on the retry, but we can read the local version.
+    const local = {...agents[1],installed_version:"1.1.0",channel:"beta",
+      status:"unknown",latest_version:null,update_action:undefined};
+    const rows = ++checks===1 ? [claude] : [claude, checks===2 ? local : agents[1]];
+    return route.fulfill({json:{checked_at:stamp,agents:rows}});
+  });
+  await page.addInitScript(()=>{
+    const finish:Record<string,(code:number)=>void> = {};
+    (window as any).finishUpdates=finish;
+    (window as any).chaathansDesktop={
+      platform:"darwin", startActionTerminal:async(id:string)=>({id}),
+      readShell:(id:string)=>new Promise(resolve=>{
+        finish[id]=(exitCode:number)=>resolve({data:"",ended:true,exitCode});
+      }), writeShell:async()=>{}, closeShell:async()=>{},
+    };
+  });
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  await page.getByRole("button",{name:"Update Codex"}).click();
+  await page.getByRole("button",{name:"Update Claude"}).click();
+  await expect.poll(()=>page.evaluate(()=>Object.keys((window as any).finishUpdates).length)).toBe(2);
+  await page.evaluate(()=>(window as any).finishUpdates["claude.update"](0));
+  await expect(page.getByText("Claude update completed")).toBeVisible();
+  const instructions=page.locator(".agent-version").filter({hasText:"Codex"});
+  await expect(instructions.locator("code")).toHaveText("codex update");
+  await expect(instructions.getByRole("button",{name:"Updating Codex"})).toBeDisabled();
+  // Read another section with keyboard focus still on the CLI summary.
+  const summary=page.locator("#agent-updates summary");
+  await summary.focus();
+  await page.locator(".page-scroll").evaluate(el=>el.scrollTop=0);
+  await expect(summary).not.toBeInViewport();
+  await page.evaluate(()=>(window as any).finishUpdates["codex.update"](7));
+  await expect(page.getByText("Codex update failed")).toBeVisible();
+  await expect(summary).not.toBeInViewport();
+  await expect(instructions.locator(".agent-version-numbers")).toContainText("1.1.0");
+  await expect(instructions.getByText("beta")).toBeVisible();
+  await expect(instructions.locator("code")).toHaveText("codex update");
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toHaveCount(0);
+  expect(checks).toBe(2);
+  const result=page.getByRole("region",{name:"Codex update",exact:true});
+  await result.getByRole("button",{name:"Dismiss update result"}).click();
+  await expect(result).toHaveCount(0);
+  await expect(instructions.locator("code")).toHaveText("codex update");
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Check now",exact:true}).click();
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toBeEnabled();
+  expect(checks).toBe(3);
+});
+
+test("a second CLI can finish during verification and a zero exit alone does not confirm the update", async ({page,workspace})=>{
+  const agents=["claude","codex"].map(provider=>({provider,status:"update_available",installed_version:"1.0.0",
+    latest_version:"2.0.0",channel:"latest",url:"https://example.invalid",
+    update_action:{id:provider+".update",command:provider+" update",runnable:true}}));
+  let checks=0, release!:()=>void;
+  const firstCheck=new Promise<void>(done=>{release=done;});
+  await page.route("**/api/agents/updates",route=>route.fulfill({json:{checked_at:stamp,agents}}));
+  await page.route("**/api/agents/updates/check",async route=>{
+    if (++checks===1) await firstCheck;
+    else agents[1]={...agents[1],status:"current",installed_version:"2.0.0"};
+    await route.fulfill({json:{checked_at:stamp,agents}});
+  });
+  await page.addInitScript(()=>{(window as any).chaathansDesktop={
+    platform:"darwin", startActionTerminal:async(id:string)=>({id}),
+    readShell:async()=>({data:"",ended:true,exitCode:0}), writeShell:async()=>{}, closeShell:async()=>{},
+  };});
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  try {
+    await page.getByRole("button",{name:"Update Claude"}).click();
+    await expect.poll(()=>checks).toBe(1);
+    await page.getByRole("button",{name:"Update Codex"}).click();
+    await expect(page.getByText("Checking Codex version…")).toBeVisible();
+    expect(checks).toBe(1);
+  } finally { release(); }
+  await expect(page.getByText("Claude still has an update available")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Update Claude"})).toBeEnabled();
+  await expect(page.getByText("Codex update completed")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Update Codex"})).toHaveCount(0);
+  expect(checks).toBe(2);
+});
+
 test("one sign-in request links the inbox and affected chat and clears after reconnecting the native client", async ({page,workspace})=>{
   let required = false;
   let recovered = false;
@@ -943,7 +1120,8 @@ test("native chat import maps projects, retries individual failures, and reopens
   await expect(dialog.getByRole("button",{name:"Open chat"})).toHaveCount(2);
   await expect(dialog.getByRole("button",{name:"Import selected"})).toBeDisabled();
 });
-test("daily CLI update banner opens the expanded release list and manual checks only run on request",async({page,workspace})=>{
+test("daily CLI update banner opens the expanded release list and manual checks only run on request",async({page,workspace},info)=>{
+  await page.setViewportSize({width:1060,height:640});
   const id="agent-updates-2026-11-22";
   let claimed=false, claims=0, reads=0, checks=0;
   await overlay(page,state=>{state.agent_update_notice=claimed ? null : {id,providers:["codex","copilot"]};});
@@ -953,8 +1131,9 @@ test("daily CLI update banner opens the expanded release list and manual checks 
     return route.fulfill({json:{claimed:fresh}});
   });
   const report={checked_at:stamp,agents:[
-    {provider:"codex",installed_version:"1.2.0",latest_version:"1.3.0",status:"update_available",channel:"latest",url:"https://developers.openai.com/codex/cli/"},
     {provider:"claude",installed_version:null,latest_version:null,status:"unknown",channel:"latest",url:"https://code.claude.com/docs/en/setup"},
+    {provider:"codex",installed_version:"1.2.0",latest_version:"1.3.0",status:"update_available",channel:"latest",url:"https://developers.openai.com/codex/cli/"},
+    {provider:"copilot",installed_version:"1.0",latest_version:"2.0",status:"update_available",channel:"latest",url:"https://docs.github.com/en/copilot/",update_action:{id:"copilot.update",command:"brew upgrade --cask copilot-cli",runnable:true}},
   ]};
   await page.route("**/api/agents/updates",route=>{reads++;return route.fulfill({json:report});});
   await page.route("**/api/agents/updates/check",route=>{checks++;return route.fulfill({json:report});});
@@ -965,6 +1144,11 @@ test("daily CLI update banner opens the expanded release list and manual checks 
   const summary=page.locator("summary").filter({hasText:"CLI updates"});
   await expect(page.getByText("Installed version unavailable",{exact:true})).toBeVisible();
   await expect(page.getByRole("link",{name:"Update guide · 1.3.0"})).toHaveAttribute("href","https://developers.openai.com/codex/cli/");
+  await page.screenshot({path:info.outputPath("updates.png")});
+  await expect(summary).toBeInViewport({ratio:0.9,timeout:1500});
+  await expect(page.getByRole("link",{name:"Update guide · 1.3.0"})).toBeInViewport({ratio:1,timeout:1500});
+  await expect(page.getByText("brew upgrade --cask copilot-cli",{exact:true})).toBeInViewport({ratio:1,timeout:1500});
+  await expect(summary).toBeFocused();
   expect({reads,checks,claims}).toEqual({reads:1,checks:0,claims:1});
   const button=page.getByRole("button",{name:"Check now",exact:true});
   await button.click();
@@ -982,6 +1166,55 @@ test("daily CLI update banner opens the expanded release list and manual checks 
   await expect(page.getByRole("link",{name:"Update guide · 1.3.0"})).toBeVisible();
   await expect(page.getByRole("button",{name:"View updates"})).toHaveCount(0);
   expect(claims).toBe(1); expect(checks).toBe(1);
+});
+
+test("the update notice text opens the right settings even in a narrow window",async({page,workspace},info)=>{
+  await page.setViewportSize({width:390,height:680});
+  await overlay(page,state=>{state.agent_update_notice={id:"daily",providers:["copilot"]};});
+  await page.route("**/api/agents/updates/notice/seen",route=>route.fulfill({json:{claimed:true}}));
+  await page.route("**/api/agents/updates",route=>route.fulfill({json:{checked_at:stamp,agents:[
+    {provider:"codex",installed_version:"2.0",status:"current"},
+    {provider:"copilot",installed_version:"1.0",latest_version:"2.0",status:"update_available",channel:"latest",
+      url:"https://docs.github.com/en/copilot/",update_action:{id:"copilot.update",command:"brew upgrade --cask copilot-cli",runnable:true}},
+  ]}}));
+  await page.goto(workspace.url+"#/settings");
+  await expect(page.getByRole("combobox",{name:"Settings section"})).toHaveValue("Appearance");
+  await expect(page.getByRole("button",{name:"View updates"})).toBeVisible();
+  await page.screenshot({path:info.outputPath("cli-banner.png")});
+  await page.getByText("Updates available for GitHub Copilot").click();
+  await expect(page.getByRole("combobox",{name:"Settings section"})).toHaveValue("Agents");
+  const summary=page.locator("summary").filter({hasText:"CLI updates"});
+  await expect(summary).toBeFocused();
+  await expect(page.getByText("brew upgrade --cask copilot-cli",{exact:true})).toBeInViewport({ratio:1});
+  await expect(summary).toBeInViewport({ratio:1});
+  const nav=page.getByRole("navigation",{name:"Settings sections"});
+  expect((await summary.boundingBox())!.y).toBeGreaterThanOrEqual(await nav.evaluate(el=>el.getBoundingClientRect().bottom));
+  expect(await fits(page)).toBe(true);
+  await page.screenshot({path:info.outputPath("cli-narrow.png")});
+});
+
+test("an alert on the same CLI updates link returns to the list and refreshes the local report",async({page,workspace})=>{
+  await overlay(page,state=>{
+    state.providers_pending=true;
+    state.agent_update_notice={id:"daily",providers:["claude"]};
+  });
+  await page.route("**/api/agents/updates/notice/seen",route=>route.fulfill({json:{claimed:true}}));
+  let reads=0;
+  await page.route("**/api/agents/updates",route=>route.fulfill({json:{checked_at:stamp,agents:[
+    {provider:"claude",installed_version:"1.0",latest_version:"1."+ ++reads,status:"update_available",url:"https://example.invalid"},
+  ]}}));
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  const summary=page.locator("summary").filter({hasText:"CLI updates"});
+  await expect(page.getByRole("link",{name:"Update guide · 1.1"})).toBeInViewport();
+  await expect(summary).toBeFocused();
+  await page.locator(".page-scroll").evaluate(el=>el.scrollTop=0);
+  // A routine workspace refresh must not pull the reader back to the summary.
+  await page.waitForResponse("**/api/state");
+  await page.waitForResponse("**/api/state");
+  await expect(summary).not.toBeInViewport();
+  await page.getByRole("button",{name:"View updates"}).click();
+  await expect(summary).toBeFocused();
+  await expect(page.getByRole("link",{name:"Update guide · 1.2"})).toBeInViewport({ratio:1});
 });
 
 test("sleeping and already claimed CLI notices do not show a banner",async({page,workspace})=>{

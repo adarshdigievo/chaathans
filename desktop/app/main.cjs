@@ -114,8 +114,13 @@ const notifyDesktop = desktopNotices({
   claimAgentUpdate: id => claimAgentUpdate(id),
   navigate: (view, id, run) => {
     void openWindow().then(() => {
+      if (!win || win.isDestroyed()) return;
       const params = view === 'digest' ? { message:id } : run ? {id, run} : {id};
-      if (win && !win.isDestroyed()) return win.loadURL(origin + '/#/' + view + '?' + new URLSearchParams(params));
+      const target = origin + '/#/' + view + '?' + new URLSearchParams(params);
+      // Clicking the same destination again does not emit a hashchange.
+      if (view === 'settings' && id === 'agent-updates' && win.webContents.getURL() === target)
+        return win.webContents.send('notifications:focus-agent-updates');
+      return win.loadURL(target);
     }).catch(fatal);
   },
 });

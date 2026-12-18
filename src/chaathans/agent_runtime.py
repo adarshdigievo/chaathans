@@ -147,11 +147,13 @@ def base_env():
 def inspect_agent_release(provider):
     from .agent_updates import inspect_release
 
-    env = base_env()
-    for key in ("SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "TMP", "TEMP"):
-        if key in os.environ:
-            env[key] = os.environ[key]
-    return inspect_release(provider, executable, env)
+    return inspect_release(provider, executable, base_env())
+
+
+def inspect_installed_release(cached):
+    from .agent_updates import inspect_release
+
+    return inspect_release(cached["provider"], executable, base_env(), cached=cached)
 
 
 def catalog_profile(provider, cli, identity):
