@@ -1,5 +1,5 @@
 import { hasUpdateFeed, revealSetting, SettingsSearch, type SettingHit } from "./SettingsSearch";
-import { BackgroundRunLimits } from "./BackgroundRunLimits";
+import { BackgroundRunLimits, MAX_BACKGROUND_RUNS } from "./BackgroundRunLimits";
 import { ReportedAllowance } from "./UsageIndicator";
 import { DestinationField, projectChoices } from "./DestinationField";
 import { ExperimentCoverage } from "./ProjectExperiments";
@@ -790,7 +790,7 @@ export function Settings({
               <ExperimentCoverage projects={data.projects} watches={data.watches}
                 save={(id,local_experiments)=>act(()=>api("/projects/"+encodeURIComponent(id),"PATCH",{local_experiments}))}
                 openWatches={id=>a.go({view:"watches",project:id})}/>
-              <BackgroundRunLimits concurrency={pref.background_concurrency ?? 3} daily={pref.background_daily_limit ?? 0}
+              <BackgroundRunLimits concurrency={pref.background_concurrency ?? MAX_BACKGROUND_RUNS} daily={pref.background_daily_limit ?? 0}
                 busy={busy} save={save}/>
               <Row title="Use allowance before reset" detail="On High, use an expiring allowance for an extra experiment." hint="Your provider must report a recent balance and reset time. The background run limits still apply."><input type="checkbox" role="switch" aria-label="Use allowance before reset" checked={Boolean(pref.use_expiring_allowance)} onChange={e=>save({use_expiring_allowance:e.target.checked})}/></Row>
               {!!Object.keys(data.allowances || {}).length && <details className="settings-group allowance-reports">

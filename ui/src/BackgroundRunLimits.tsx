@@ -1,5 +1,8 @@
 import { useId, useRef, useState } from "react";
 
+export const MAX_BACKGROUND_RUNS = 100;
+const concurrencyOptions = Array.from({length: MAX_BACKGROUND_RUNS}, (_, i) => i + 1);
+
 export function BackgroundRunLimits({concurrency, daily, busy, save}: {
   concurrency: number; daily: number; busy: boolean;
   save: (values: {background_concurrency?: number; background_daily_limit?: number}, onSaved?: () => void) => Promise<void>;
@@ -26,7 +29,7 @@ export function BackgroundRunLimits({concurrency, daily, busy, save}: {
         <label htmlFor={id + "-concurrency"}>At once</label>
         <select id={id + "-concurrency"} value={concurrency} disabled={busy}
           onChange={e => void save({background_concurrency: Number(e.target.value)})}>
-          {[1, 2, 3].map(n => <option key={n} value={n}>{runs(n)}</option>)}
+          {concurrencyOptions.map(n => <option key={n} value={n}>{runs(n)}</option>)}
         </select>
       </div>
       <div>

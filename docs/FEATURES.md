@@ -161,7 +161,9 @@ At Medium or High initiative, your signed-in agent can suggest a task, watch, re
 
 ### Background concurrency
 
-Up to three background agents can run alongside a chat you start. Your availability controls notifications. To lower the limit, open **Settings → Workspace → Background runs at once**.
+Chaathans can run up to 100 interactive turns across different chats and up to 100 background turns by default. They share 101 slots, so even 100 background turns leave room to start a chat. Messages in the same chat still run in order.
+
+To change the background limit, open **Settings → Workspace → Background run limits → At once** and choose 1–100. Existing workspaces keep their saved limit. Lower it if your computer or provider cannot handle that many simultaneous runs. Your availability controls notifications.
 
 ### Sleep
 

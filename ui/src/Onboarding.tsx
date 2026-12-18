@@ -1,4 +1,4 @@
-import { BackgroundRunLimits } from "./BackgroundRunLimits";
+import { BackgroundRunLimits, MAX_BACKGROUND_RUNS } from "./BackgroundRunLimits";
 import { DestinationField, projectChoices } from "./DestinationField";
 import { ArrowLeft, ArrowRight, Check, ChevronRight, FolderOpen, History, Layers, Telescope } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -183,10 +183,10 @@ export function Onboarding({data, refresh, leave, openChat}: {
       {(pendingInitiative ?? pref.initiative) === "high" &&
         <details className="setup-limits">
           <summary><ChevronRight className="disclosure-mark" aria-hidden="true"/>
-            <span>{pref.background_concurrency ?? 3} at once · {pref.background_daily_limit ? pref.background_daily_limit + " per day" : "No daily limit"}</span>
+            <span>{pref.background_concurrency ?? MAX_BACKGROUND_RUNS} at once · {pref.background_daily_limit ? pref.background_daily_limit + " per day" : "No daily limit"}</span>
             <span className="setup-limit-link">Change limits</span>
           </summary>
-          <BackgroundRunLimits concurrency={pref.background_concurrency ?? 3} daily={pref.background_daily_limit ?? 0}
+          <BackgroundRunLimits concurrency={pref.background_concurrency ?? MAX_BACKGROUND_RUNS} daily={pref.background_daily_limit ?? 0}
             busy={busy} save={(values, saved) => perform(async () => {
               await api("/preferences","PATCH",values);
               await refresh();

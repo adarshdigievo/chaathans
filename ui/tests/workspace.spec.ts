@@ -4816,7 +4816,7 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   const daily = limits.getByRole("combobox", {name:"Per day"});
   const editor = limits.getByRole("spinbutton", {name:"Per day"});
   const saved = async () => (await (await page.request.get(new URL("/api/state",page.url()).href)).json()).preferences;
-  await expect(concurrent.locator("option:checked")).toHaveText("3 runs");
+  await expect(concurrent.locator("option:checked")).toHaveText("100 runs");
   await expect(daily.locator("option:checked")).toHaveText("No limit");
   await limits.screenshot({path:info.outputPath("limits-desktop.png")});
   await concurrent.selectOption("2");
@@ -4830,6 +4830,8 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   await expect(daily).toHaveValue("7");
   await expect(concurrent).toHaveValue("2");
+  await concurrent.selectOption("100");
+  await expect.poll(async () => (await saved()).background_concurrency).toBe(100);
   await page.setViewportSize({width:360,height:780});
   await daily.selectOption("custom");
   for (const invalid of ["-1", "1.5", "1001", "0", ""]) {
