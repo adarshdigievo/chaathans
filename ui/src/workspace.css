@@ -232,13 +232,12 @@ html {
   height: 6px;
   -webkit-app-region: drag;
 }
-/* Only the first row shares space with the Windows caption buttons. Keep
-   container queries and the action overflow menu on the usable width. */
+/* Reserve the Windows caption buttons only in the pane at the right edge. */
 :root.windows-overlay {
-  .workspace-heading {
-    --caption-width: calc(100vw - env(titlebar-area-width, 100vw));
-    margin-right: var(--caption-width);
-  }
+  --caption-width: calc(100vw - env(titlebar-area-width, 100vw));
+  .workspace-heading { margin-right: var(--caption-width); }
+  .with-inspector .workspace-heading { --caption-width: 0px; }
+  .inspector-header > .icon { margin-right: var(--caption-width); }
   .open-projects { margin-right: calc(-1 * var(--caption-width)); }
   .workbar, .side-title { min-height: max(40px, env(titlebar-area-height, 0px)); }
   .workbar::before, .boot::before {
