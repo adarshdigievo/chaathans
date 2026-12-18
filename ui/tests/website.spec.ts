@@ -267,6 +267,33 @@ test.describe("touch navigation in the hero", () => {
     await expect(page.locator(".cap.on")).toBeInViewport();
   });
 
+  test("a slow exit from the last scene scrolls only the dragged distance", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await swipe(page, 80);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(10);
+    expect(await page.evaluate(() => scrollY)).toBeLessThan(150);
+  });
+
+  test("tapping a cue while zoomed keeps the caption in view", async ({ page }) => {
+    await page.goto(base);
+    const session = await page.context().newCDPSession(page);
+    try {
+      await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+      const top = () => page.evaluate(() => visualViewport!.pageTop);
+      await swipe(page, 210);
+      await expect.poll(top).toBeGreaterThan(100);
+      const before = await top();
+      const cue = page.getByRole("button", { name: "A review comes in" });
+      const box = (await cue.boundingBox())!;
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(cue).toHaveAttribute("aria-current", "true");
+      expect(await top()).toBeCloseTo(before, 0);
+    } finally {
+      await session.detach();
+    }
+  });
+
   test("tapping the last cue lets the next swipe leave the hero", async ({ page }) => {
     await page.goto(base);
     await page.getByRole("button", { name: "You decide" }).tap();

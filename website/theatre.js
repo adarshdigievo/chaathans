@@ -151,9 +151,10 @@
   const caps = [...document.querySelectorAll(".cap")], play = $("play");
   const names = ["Start", "A review comes in", "Working on a copy", "Trying an idea", "A second check", "You decide"];
   const touch = matchMedia("(pointer: coarse)");
+  const zoomed = () => window.visualViewport?.scale > 1;
   const goTo = (i) => {
     if (touch.matches) {
-      play.scrollIntoView({ block: "start", behavior: "instant" });
+      if (!zoomed()) play.scrollIntoView({ block: "start", behavior: "instant" });
       showScene(i);
       return;
     }
@@ -201,18 +202,18 @@
   let gesture = null;
   play.addEventListener("touchstart", event => {
     gesture = null;
-    if (!touch.matches || !tall.matches || event.touches.length !== 1 || window.visualViewport?.scale > 1) return;
+    if (!touch.matches || !tall.matches || event.touches.length !== 1 || zoomed()) return;
     const { clientX, clientY } = event.touches[0];
     gesture = { x: clientX, y: clientY, scene: act, captured: false, moved: false };
   }, { passive: true });
   play.addEventListener("touchmove", event => {
     if (!gesture) return;
-    if (!event.cancelable || event.touches.length !== 1 || window.visualViewport?.scale > 1) {
+    if (event.touches.length !== 1 || zoomed()) {
       gesture = null;
       return;
     }
     if (gesture.moved) {
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
       return;
     }
     const { clientX, clientY } = event.touches[0];
@@ -223,11 +224,17 @@
     // know which way the finger is travelling.
     if (Math.hypot(across, dy) < tapSlop) return;
     const vertical = Math.abs(dy) >= swipeThreshold && Math.abs(dy) > across;
-    if (!gesture.captured && vertical && (next < 0 || next >= caps.length)) {
+    // Let even a slow exit scroll naturally from its first movement.
+    // Track a small upward wobble in case the user reverses direction.
+    if (!gesture.captured && gesture.scene === caps.length - 1 && dy > -tapSlop) {
+      if (dy >= swipeThreshold) gesture = null;
+      return;
+    }
+    if (!gesture.captured && vertical && next < 0) {
       gesture = null;
       return;
     }
-    event.preventDefault();
+    if (event.cancelable) event.preventDefault();
     gesture.captured = true;
     if (!vertical) return;
     gesture.moved = true;
