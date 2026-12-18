@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { existsSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "../../website");
@@ -6,188 +7,419 @@ const base = "https://example.github.io/chaathans/";
 const repo = "https://github.com/adarshdigievo/chaathans";
 const latest = repo + "/releases/latest";
 
-async function checkFooter(page: Page) {
-  const footer = page.getByRole("contentinfo");
-  await expect(footer.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", repo);
-  await expect(footer.getByRole("link", { name: "Download" })).toHaveAttribute("href", latest);
-}
-
 test.beforeEach(async ({ page }) => {
-  // Exercise the project subpath, including the nested story, without contacting GitHub.
+  // Exercise the Pages project path without contacting any outside service.
   await page.route("**/*", async (route) => {
-    const url = route.request().url();
-    if (!url.startsWith(base) || route.request().method() !== "GET") {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (!url.href.startsWith(base) || request.method() !== "GET") {
       await route.abort();
       throw Error("Unexpected request from static demo: " + url);
     }
-    const file = resolve(root, url.slice(base.length) || "index.html");
+    const file = resolve(root, url.pathname.slice(new URL(base).pathname.length) || "index.html");
     if (!file.startsWith(root + sep)) throw Error("Outside static site");
     await route.fulfill({ path: file });
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
 });
 
-test("install and repository links work if the site scripts fail to load", async ({ page }) => {
+async function checkHeader(page: Page) {
+  const bar = page.getByRole("banner");
+  const menu = bar.getByRole("button", { name: "Menu" });
+  if (await menu.isVisible() && await menu.getAttribute("aria-expanded") === "false") await menu.click();
+  const github = bar.getByRole("link", { name: "GitHub" });
+  await expect(github).toHaveAttribute("href", repo);
+  for (const name of ["GitHub", "Download"]) {
+    const link = bar.getByRole("link", { name });
+    await expect(link.locator("span:visible, svg:visible").first()).toBeInViewport();
+  }
+  await expect(bar.getByRole("link", { name: "The name" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+}
+
+test("downloads, source and browser instructions survive script failures", async ({ page }) => {
   await page.route("**/*.js", (route) => route.abort());
   await page.route(latest, (route) => route.fulfill({ contentType: "text/plain", body: "Release assets" }));
+  await page.setViewportSize({ width: 375, height: 667 });
   await page.goto(base);
-  const download = page.getByRole("main").getByRole("link", { name: "Download", exact: true });
-  await expect(download).toBeInViewport();
-  await expect(download).toHaveAccessibleDescription(/Windows \(alpha\).*Linux \(alpha\)/);
-  await checkFooter(page);
-  await expect(page.getByRole("link", { name: "Chaathans on GitHub" })).toHaveAttribute("href", repo);
-  await page.getByRole("link", { name: "Install", exact: true }).click();
-  await expect(page.getByRole("link", { name: "Download Chaathans" })).toBeInViewport();
-  await expect(page.getByRole("link", { name: "Download Chaathans" })).toHaveAttribute("href", latest);
-  await expect(page.getByRole("link", { name: /View source/ })).toHaveAttribute("href", repo);
-  await expect(page.locator("#install")).toContainText("git clone " + repo);
-  await download.click();
+  await checkHeader(page);
+  await expect(page.getByRole("heading", { name: "Proactive coding agent" })).toBeInViewport();
+  await expect(page.locator(".cap")).toHaveCount(6);
+  await expect(page.locator(".cap").last()).toHaveCSS("opacity", "1");
+  await expect(page.locator(".panel:visible")).toHaveCount(5);
+  await expect(page.locator(".act:visible")).toHaveCount(0);
+  await page.getByRole("banner").getByRole("link", { name: "Download" }).click();
+  await expect(page.locator("#get")).toBeInViewport();
+  for (const platform of [/macOS/, /Windows.*alpha/, /Linux.*alpha/]) {
+    await expect(page.locator("#get").getByRole("link", { name: platform })).toHaveAttribute("href", latest);
+  }
+  await expect(page.locator(".cli pre")).toHaveText("uv tool install chaathans\nchaathans agents install\nchaathans serve");
+  await page.getByRole("link", { name: /macOS/ }).click();
   await expect(page).toHaveURL(latest);
 });
 
-test("a draft decision stays local, moves to results and can be reviewed again", async ({ page }) => {
+test("scene controls, decision and replay work with a keyboard", async ({ page }) => {
   await page.goto(base);
-  await page.getByRole("button", { name: "Morning", exact: true }).click();
-  await page.getByRole("link", { name: "Morning review" }).click();
-  await page.getByText("Inspect the patch").click();
-  await expect(page.getByText("3 checks passed")).toBeVisible();
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  const draft = page.getByLabel("Draft reply to Maya");
-  await draft.fill("   ");
-  await page.getByRole("button", { name: "Approve reply" }).click();
-  await expect(draft).toBeVisible();
-  const note = "Looks good, including <strong>Guide.MD</strong>.";
-  await draft.fill(note);
-  await page.getByRole("button", { name: "Approve reply" }).click();
-  await expect(page.getByText(note, { exact: false })).toBeVisible();
-  await page.locator("#next").click();
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("button", { name: "Add board" }).click();
-  await expect(page.getByText("All caught up.")).toBeVisible();
-  await page.getByRole("button", { name: /Reply to Maya.*Reply approved/ }).click();
-  await page.getByRole("button", { name: "Try again" }).click();
-  await expect(draft).toHaveValue(note);
-  await page.getByRole("button", { name: "Decline" }).click();
-  await expect(page.getByText("Reply declined in this example.")).toBeVisible();
-  await page.getByRole("button", { name: "Reset example" }).click();
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.getByRole("button", { name: /Review reply to Maya/ })).toBeVisible();
+  const cues = page.getByRole("group", { name: "Scenes" }).getByRole("button");
+  const captions = page.locator(".cap");
+  await expect(cues).toHaveCount(6);
+  for (let i = 0; i < 6; ++i) {
+    await cues.nth(i).press("Enter");
+    await expect(cues.nth(i)).toHaveAttribute("aria-current", "true");
+    await expect(captions.nth(i)).toHaveCSS("opacity", "1");
+    await expect(captions.nth(i).locator("p").first()).toBeInViewport({ ratio: 1 });
+  }
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#ok")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#line")).toContainText("Applied.");
+  const branch = page.locator("#fresh");
+  await expect(branch).toHaveAttribute("transform", /scale\(1\.000\)/);
+  await cues.first().click();
+  await expect(branch).toHaveAttribute("transform", /scale\(0\.000\)/);
+  await cues.last().click();
+  await expect(branch).toHaveAttribute("transform", /scale\(1\.000\)/);
+  await page.getByRole("button", { name: "Play it again" }).click();
+  await expect(cues.first()).toHaveAttribute("aria-current", "true");
+  await cues.last().click();
+  await page.locator("#no").click();
+  await expect(page.locator("#line")).toContainText("Declined.");
+  await expect(page.locator("#ok")).toBeFocused();
 });
 
-test("a chat request previews a filtered board and cancel restores the approved one", async ({ page }) => {
-  await page.goto(base + "#workspace");
-  const message = page.getByLabel("Message Chaathans");
-  const running = page.getByRole("button", { name: /Check the new API client/ });
-  await message.fill("Unrelated question");
-  await message.press("Enter");
-  await expect(page.getByText(/This demo understands/)).toBeVisible();
-  await page.getByRole("button", { name: "Just trail-docs" }).click();
-  await message.press("Enter");
-  await expect(page.getByRole("button", { name: /Review reply to Maya/ })).toBeVisible();
-  await expect(running).toBeHidden();
-  await page.getByRole("button", { name: "Add board" }).click();
-  await page.getByRole("button", { name: "Change in chat" }).click();
-  await page.getByRole("button", { name: "All repos" }).click();
-  await message.press("Enter");
-  await expect(running).toBeVisible();
-  await page.getByRole("button", { name: "Cancel preview" }).click();
-  await expect(running).toBeHidden();
-  await page.getByRole("button", { name: "Change in chat" }).click();
-  await page.getByRole("button", { name: "Cancel edit" }).click();
-  await expect(page.getByRole("heading", { name: "Kanban · trail-docs" })).toBeVisible();
+test("scrolling a focused caption away keeps keyboard navigation in the play", async ({ page }) => {
+  await page.goto(base);
+  await page.locator(".cap.on a").first().focus();
+  await page.evaluate(() => window.scrollTo(0, innerHeight * 1.3));
+  const cues = page.getByRole("group", { name: "Scenes" }).getByRole("button");
+  await expect(cues.nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(cues.nth(1)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cues.nth(2)).toBeFocused();
 });
 
-test("schedule changes require approval and the editable sample checks missing fields", async ({ page }) => {
-  await page.goto(base + "#workspace");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("button", { name: /Prepare a team report/ }).click();
-  const message = page.getByLabel("Message Chaathans");
-  await message.fill('Add a notebook called "QA <b>reports</b>".');
-  await message.press("Enter");
-  await expect(page.getByRole("heading", { name: "QA <b>reports</b>" })).toBeVisible();
-  await expect(page.getByLabel("Run every")).toBeHidden();
-  await page.getByLabel("What should the team know?").fill("Release planned");
-  await page.getByRole("button", { name: "Add extension" }).click();
-  await page.getByLabel("Run every").selectOption("Friday");
-  await page.getByRole("button", { name: "Review schedule" }).click();
-  await page.getByRole("button", { name: "Watches", exact: true }).click();
-  await expect(page.getByText("Mondays at 9 AM · UTC", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Extensions" }).click();
-  await expect(page.getByLabel("What should the team know?")).toHaveValue("Release planned");
-  await page.getByRole("button", { name: "Approve schedule" }).click();
-  await expect(page.getByText("Fridays at 9 AM · UTC", { exact: true })).toBeVisible();
-  await expect(page.getByText(/Results go to QA <b>reports<\/b>/)).toBeVisible();
-  await page.getByRole("button", { name: "Pause Weekly team report" }).click();
-  await expect(page.getByRole("button", { name: "Resume Weekly team report" })).toBeVisible();
-  await page.getByRole("button", { name: "Try a check" }).click();
-  for (const [input, output] of [
-    ["{", /Invalid JSON/],
-    ['{"id":0}', /Missing status/],
-    ['{"status":"ok","id":0}', /Check passed/],
-  ] as const) {
-    await page.getByLabel(/Edit the JSON/).fill(input);
-    await page.getByRole("button", { name: "Run check" }).click();
-    await expect(page.getByText(output)).toBeVisible();
+test("Tab continues in Downloads after following the link or scrolling past the play", async ({ page }) => {
+  await page.goto(base);
+  const download = page.locator(".cap a").first();
+  const installer = page.locator("#get .os a").first();
+  await download.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(installer).toBeFocused();
+  await page.goto(base);
+  await download.focus();
+  await page.evaluate(() => window.scrollTo(0, innerHeight * 1.3));
+  await expect(page.getByRole("button", { name: "A review comes in" })).toBeFocused();
+  await page.locator("#get").evaluate(section => section.scrollIntoView());
+  await page.keyboard.press("Tab");
+  await expect(installer).toBeFocused();
+  await expect(installer).toBeInViewport();
+});
+
+test("a focused scene cue hands off to its caption in a short window", async ({ page }) => {
+  await page.goto(base);
+  await page.getByRole("button", { name: "A second check" }).click();
+  await page.setViewportSize({ width: 568, height: 320 });
+  const caption = page.locator(".cap").nth(4);
+  await expect(caption).toBeFocused();
+  await expect(caption).toBeInViewport();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#ok")).toBeFocused();
+});
+
+test("header focus follows the visible controls across the menu breakpoint", async ({ page }) => {
+  for (const path of ["", "name/index.html"]) {
+    await page.setViewportSize({ width: 1000, height: 720 });
+    await page.goto(base + path);
+    const bar = page.getByRole("banner");
+    const link = bar.getByRole("link", { name: "The name" });
+    const menu = bar.getByRole("button", { name: "Menu" });
+    await link.focus();
+    await page.setViewportSize({ width: 860, height: 720 });
+    await expect(menu).toBeFocused();
+    await page.setViewportSize({ width: 861, height: 720 });
+    await expect(link).toBeFocused();
+    const home = bar.getByRole("link", { name: "Chaathans" });
+    await home.focus();
+    await page.setViewportSize({ width: 390, height: 720 });
+    await expect(menu).toBeVisible();
+    await expect(home).toBeFocused();
   }
 });
 
-test("the phone menu, story and return path work from a nested project site", async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 780 });
-  await page.goto(base);
-  const menu = page.getByRole("button", { name: "Menu", exact: true });
-  await menu.click();
-  await page.keyboard.press("Escape");
-  await expect(menu).toBeFocused();
-  await menu.click();
-  await page.getByRole("navigation").getByText("The story").click();
-  await checkFooter(page);
-  const film = page.locator("video");
-  await expect(film).toBeInViewport({ ratio: 1 });
-  await expect(film).toHaveJSProperty("paused", true);
-  await page.getByRole("button", { name: "Play the story" }).click();
-  await expect.poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
-  await expect(film).toHaveJSProperty("controls", true);
-  await page.getByText("Transcript and sources").click();
-  await expect(page.getByRole("link", { name: "Kerala Museum" })).toBeVisible();
-  await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 375);
-  await page.getByText("Follow the pull request").click();
-  await expect(page.locator("#run-title")).toBeInViewport();
-  await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 375);
+test("switching to reduced motion keeps keyboard focus in the play", async ({ page }) => {
+  for (const height of [720, 480]) {
+    await page.setViewportSize({ width: 780, height });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const pause = page.getByRole("button", { name: "Pause motion" });
+    await pause.focus();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(pause).toBeHidden();
+    const next = height >= 600 ? page.locator("#cues [aria-current]") : page.locator(".cap .cta a").first();
+    await expect(next).toBeFocused();
+    await expect(next).toBeInViewport();
+  }
 });
 
-test("the story plays from the project subpath without site scripts", async ({ page }) => {
-  await page.route("**/*.js", (route) => route.abort());
+test("changing motion preferences after scrolling away keeps the reading position", async ({ page }) => {
+  for (const height of [820, 480]) {
+    await page.setViewportSize({ width: 780, height });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const pause = page.locator("#motion");
+    await pause.focus();
+    await page.evaluate(() => document.fonts.ready);
+    // The sample panels collapse on startup, changing the position of Downloads.
+    await page.locator("#needs .panel").evaluateAll(async panels => {
+      await Promise.all(panels.flatMap(panel => panel.getAnimations().map(animation => animation.finished)));
+    });
+    const downloads = page.locator("#get");
+    await downloads.evaluate(section => section.scrollIntoView());
+    await expect(pause).toBeFocused();
+    await expect(pause).not.toBeInViewport();
+    const before = await page.evaluate(() => scrollY);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(pause).toBeHidden();
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    await expect(downloads).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#get .os a").first()).toBeFocused();
+  }
+});
+
+test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
   await page.goto(base);
-  await page.getByRole("link", { name: "Watch the story" }).click();
+  const cue = page.getByRole("button", { name: "A review comes in" });
+  await cue.hover();
+  expect(await cue.evaluate(button => getComputedStyle(button, "::after").transitionDuration)).toBe("0s");
+  await cue.click();
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+  const far = page.locator("#far");
+  const nextFrame = () => page.evaluate(() => new Promise<void>(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await page.mouse.move(5, 5);
+  await nextFrame();
+  await expect(far).toHaveAttribute("transform", "translate(0 0)");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await nextFrame();
+  await page.mouse.move(1100, 5);
+  await expect(far).not.toHaveAttribute("transform", "translate(0 0)");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(far).toHaveAttribute("transform", "translate(0 0)");
+});
+
+test("visitors can pause continuous movement and still change scenes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(base);
+  const animations = () => page.locator("#play").evaluate(play => play.getAnimations({ subtree: true }).length);
+  const pause = page.getByRole("button", { name: "Pause motion" });
+  await expect(pause).toBeInViewport();
+  await expect.poll(animations).toBeGreaterThan(0);
+  await pause.press("Space");
+  await expect.poll(animations).toBe(0);
+  await page.getByRole("button", { name: "A second check" }).click();
+  await expect(page.locator(".cap.on")).toContainText("Another agent");
+  const imp = page.locator("#imp");
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  const pose = await imp.getAttribute("transform");
+  await page.mouse.move(300, 250);
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await expect(imp).toHaveAttribute("transform", pose!);
+  await page.getByRole("button", { name: "Resume motion" }).click();
+  await expect.poll(animations).toBeGreaterThan(0);
+});
+
+test("short windows keep every caption reachable across rotation", async ({ page }) => {
+  await page.goto(base);
+  for (const [width, height] of [[568, 320], [844, 390], [1280, 480]]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator("#cues")).toBeHidden();
+    for (const caption of await page.locator(".cap").all()) {
+      const paragraph = caption.locator("p").first();
+      await paragraph.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+      await expect(paragraph).toBeInViewport({ ratio: 1 });
+      await expect(caption).toHaveCSS("opacity", "1");
+    }
+    await page.locator("#ok").scrollIntoViewIfNeeded();
+    await expect(page.locator("#ok")).toBeInViewport({ ratio: 1 });
+    await page.locator("#ok").press("Enter");
+    await page.getByRole("button", { name: "Play it again" }).press("Enter");
+    const download = page.locator(".cap a").first();
+    await expect(download).toBeFocused();
+    await expect(download).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.locator(".cap .btn").first()).toBeInViewport({ ratio: 1 });
+});
+
+test("sample decisions stay local, update the count and reset all five rows", async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.goto(base + "#needs");
+  const rows = page.locator(".item");
+  await expect(rows).toHaveCount(5);
+  await rows.last().locator(".row").click();
+  await expect(rows.first().locator(".row")).toHaveAttribute("aria-expanded", "false");
+  let remaining = 5;
+  for (const [i, choice, result] of [
+    [4, "no", "Dismissed."], [0, "yes", "Applied."], [1, "no", "Declined."],
+    [2, "yes", "Posted."], [3, "yes", "Applied to 2 files."],
+  ] as const) {
+    const row = rows.nth(i);
+    await expect(row.locator(".row")).toHaveAttribute("aria-expanded", "true");
+    await row.locator(`[data-d="${choice}"]`).click();
+    await expect(row.locator(".out")).toContainText(result);
+    await expect(page.getByRole("status")).toContainText(result);
+    await expect(page.locator("#count")).toHaveText(String(--remaining));
+  }
+  await expect(page.locator("#num")).toContainText(/Nothing\s*needs you/);
+  await expect(page.locator("#reset")).toBeFocused();
+  await expect(page.locator("#reset")).toBeInViewport();
+  await page.locator("#reset").click();
+  await expect(page.locator("#count")).toHaveText("5");
+  await expect(page.getByRole("status")).toContainText("Sample list reset. 5 remaining.");
+  await expect(rows.first().locator(".row")).toBeFocused();
+  await expect(page.locator(".done")).toHaveCount(0);
+});
+
+test("a second click during the closing transition cannot undo a sample decision", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(base + "#needs");
+  const first = page.locator(".item").first();
+  await first.locator(".act").evaluateAll(buttons => {
+    for (const button of buttons) (button as HTMLButtonElement).click();
+  });
+  await expect(first.locator(".out")).toContainText("Applied.");
+  await expect(page.locator("#count")).toHaveText("4");
+});
+
+test("the smallest header, labels and name page work at the project path", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(base);
+  await checkHeader(page);
+  await expect(page.locator("#grid article svg")).toHaveCount(8);
+  await page.getByRole("link", { name: "The name", exact: true }).click();
+  await checkHeader(page);
+  const menu = page.getByRole("banner").getByRole("button", { name: "Menu" });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Play the story" }).click();
+  await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  await menu.click();
+  await page.getByRole("banner").getByRole("link", { name: "Download" }).click();
+  await expect(page.locator("#get")).toBeInViewport();
+});
+
+test("Download from the name page leaves the heading in view on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(base + "name/index.html");
+  const bar = page.getByRole("banner");
+  await bar.getByRole("button", { name: "Menu" }).click();
+  await bar.getByRole("link", { name: "Download" }).click();
+  await expect(page).toHaveURL(base + "index.html#get");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    // Wait for fragment navigation to settle before checking the final position.
+    let previous = -1;
+    while (previous !== window.scrollY) {
+      previous = window.scrollY;
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  await expect(page.locator("#get h2")).toBeInViewport({ ratio: 1 });
+});
+
+test("the phone menu opens, closes with Escape and stays out of the way on wide screens", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base);
+  const bar = page.getByRole("banner");
+  const menu = bar.getByRole("button", { name: "Menu" });
+  const name = bar.getByRole("link", { name: "The name" });
+  await expect(name).toBeHidden();
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  for (const link of ["The name", "GitHub", "Download"]) {
+    await expect(bar.getByRole("link", { name: link })).toBeInViewport({ ratio: 1 });
+  }
+  await page.keyboard.press("Escape");
+  await expect(name).toBeHidden();
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await bar.getByRole("link", { name: "Download" }).click();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#get")).toBeInViewport();
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(menu).toBeHidden();
+  await expect(name).toBeInViewport();
+  await expect(bar.getByRole("link")).toHaveCount(4);
+});
+
+test("tabbing out of the phone menu reveals the focused play control", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 320, height: 600 });
+  await page.goto(base);
+  const menu = page.getByRole("button", { name: "Menu" });
+  await menu.press("Enter");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
+  const pause = page.getByRole("button", { name: "Pause motion" });
+  await expect(pause).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await pause.click({ trial: true });
+});
+
+for (const file of ["icons.js", "menu.js"]) {
+  test(`phone navigation stays visible when only ${file} fails`, async ({ page }) => {
+    await page.route("**/" + file, route => route.abort());
+    await page.setViewportSize({ width: 320, height: 600 });
+    for (const path of ["", "name/index.html"]) {
+      await page.goto(base + path);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator(".menu-btn")).toBeHidden();
+      for (const width of [320, 280]) {
+        await page.setViewportSize({ width, height: 600 });
+        await expect(page.getByRole("banner").getByRole("link", { name: "Chaathans" })).toBeInViewport();
+        await checkHeader(page);
+      }
+    }
+  });
+}
+
+test("search engines and link previews get a title, description, image and canonical address", async ({ page }) => {
+  for (const [path, title] of [["", "Chaathans | Proactive coding agent"], ["name/", "How Chaathans got its name | Chaathans"]]) {
+    await page.goto(base + path + (path ? "index.html" : ""));
+    await expect(page).toHaveTitle(title);
+    const site = "https://adarshdigievo.github.io/chaathans/";
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", site + path);
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", site + path);
+    const description = await page.locator('meta[name="description"]').getAttribute("content");
+    expect(description!.length).toBeGreaterThan(70);
+    expect(description!.length).toBeLessThan(190);
+    await expect(page.locator('meta[property="og:description"]')).toHaveAttribute("content", description!);
+    const image = await page.locator('meta[property="og:image"]').getAttribute("content");
+    expect(image!.startsWith(site + "assets/")).toBe(true);
+    expect(existsSync(resolve(root, image!.slice(site.length)))).toBe(true);
+    const data = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent() ?? "");
+    expect(data["@type"]).toBe(path ? "VideoObject" : "SoftwareApplication");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  }
+});
+
+test("the story has native playback and a transcript when scripts fail", async ({ page }) => {
+  await page.route("**/*.js", (route) => route.abort());
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(base);
+  await checkHeader(page);
+  await page.getByRole("link", { name: "The name", exact: true }).click();
+  await checkHeader(page);
   const film = page.locator("video");
   await expect(film).toHaveJSProperty("controls", true);
   await film.press("Space");
   await expect.poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
-  await page.getByRole("link", { name: "Back home" }).click();
-  await expect(page.getByRole("link", { name: "Watch the story" })).toBeVisible();
-});
-
-test("initiative, workspace appearance and per-watch settings keep independent state", async ({ page }) => {
-  await page.goto(base + "#workspace");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("button", { name: /Check every required field/ }).click();
-  await expect(page.getByText(/All four passed after/)).toBeVisible();
-  await page.getByRole("button", { name: "Medium", exact: true }).click();
-  await expect(page.getByText(/suggestion from two recent chats/)).toBeVisible();
-  await page.getByRole("button", { name: "Off", exact: true }).click();
-  await page.getByRole("button", { name: "Watches", exact: true }).click();
-  await expect(page.getByText(/Automatic checks are paused/)).toBeVisible();
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
-  await page.getByRole("button", { name: "Teal", exact: true }).click();
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.locator(".workbench")).toHaveAttribute("data-palette", "lagoon");
-  await page.getByRole("button", { name: "Paper", exact: true }).click();
-  await page.getByRole("button", { name: "Keep theme", exact: true }).click();
-  await page.getByRole("button", { name: "Watches", exact: true }).click();
-  await expect(page.getByText(/Automatic checks are paused/)).toBeVisible();
-  await expect(page.locator(".workbench")).toHaveAttribute("data-palette", "paper");
-  await page.getByRole("button", { name: "Reset example" }).click();
-  await page.getByRole("button", { name: "Watches", exact: true }).click();
-  await expect(page.getByText(/Automatic checks are paused/)).toBeHidden();
-  await expect(page.locator(".workbench")).toHaveAttribute("data-palette", "midnight");
+  await page.getByText("Transcript and sources").click();
+  await expect(page.locator("details p").first()).toBeVisible();
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Proactive coding agent" })).toBeVisible();
 });
