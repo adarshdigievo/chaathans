@@ -538,7 +538,10 @@ test("a concurrent check cannot erase instructions when an updater fails", async
   await page.route("**/api/agents/updates/check",route=>{
     const claude = {...agents[0],status:"current",installed_version:"2.0.0"};
     // The first check runs while Codex is replacing its executable.
-    const rows = ++checks===1 ? [claude] : [claude, agents[1]];
+    // The registry is still down on the retry, but we can read the local version.
+    const local = {...agents[1],installed_version:"1.1.0",channel:"beta",
+      status:"unknown",latest_version:null,update_action:undefined};
+    const rows = ++checks===1 ? [claude] : [claude, checks===2 ? local : agents[1]];
     return route.fulfill({json:{checked_at:stamp,agents:rows}});
   });
   await page.addInitScript(()=>{
@@ -562,8 +565,14 @@ test("a concurrent check cannot erase instructions when an updater fails", async
   await expect(instructions.getByRole("button",{name:"Updating Codex"})).toBeDisabled();
   await page.evaluate(()=>(window as any).finishUpdates["codex.update"](7));
   await expect(page.getByText("Codex update failed")).toBeVisible();
-  await expect(instructions.getByRole("button",{name:"Update Codex"})).toBeEnabled();
+  await expect(instructions.locator(".agent-version-numbers")).toContainText("1.1.0");
+  await expect(instructions.getByText("beta")).toBeVisible();
+  await expect(instructions.locator("code")).toHaveText("codex update");
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toHaveCount(0);
   expect(checks).toBe(2);
+  await page.getByRole("button",{name:"Check now",exact:true}).click();
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toBeEnabled();
+  expect(checks).toBe(3);
 });
 
 test("a second CLI can finish during verification and a zero exit alone does not confirm the update", async ({page,workspace})=>{
@@ -1174,7 +1183,10 @@ test("the update notice text opens the right settings even in a narrow window",a
 });
 
 test("an alert on the same CLI updates link returns to the list and refreshes the local report",async({page,workspace})=>{
-  await overlay(page,state=>{state.agent_update_notice={id:"daily",providers:["claude"]};});
+  await overlay(page,state=>{
+    state.providers_pending=true;
+    state.agent_update_notice={id:"daily",providers:["claude"]};
+  });
   await page.route("**/api/agents/updates/notice/seen",route=>route.fulfill({json:{claimed:true}}));
   let reads=0;
   await page.route("**/api/agents/updates",route=>route.fulfill({json:{checked_at:stamp,agents:[
@@ -1183,7 +1195,11 @@ test("an alert on the same CLI updates link returns to the list and refreshes th
   await page.goto(workspace.url+"#/settings?id=agent-updates");
   const summary=page.locator("summary").filter({hasText:"CLI updates"});
   await expect(page.getByRole("link",{name:"Update guide · 1.1"})).toBeInViewport();
+  await expect(summary).toBeFocused();
   await page.locator(".page-scroll").evaluate(el=>el.scrollTop=0);
+  // A routine workspace refresh must not pull the reader back to the summary.
+  await page.waitForResponse("**/api/state");
+  await page.waitForResponse("**/api/state");
   await expect(summary).not.toBeInViewport();
   await page.getByRole("button",{name:"View updates"}).click();
   await expect(summary).toBeFocused();

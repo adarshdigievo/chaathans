@@ -1,5 +1,5 @@
 import { ArrowRight, ArrowUpCircle, ArrowUpRight, ChevronDown, CircleAlert, CircleCheck, LoaderCircle, X } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DisclosureSummary, IconButton } from "./controls";
 import { CommandStep } from "./CommandStep";
 import { InteractiveTerminal } from "./ProjectShell";
@@ -90,20 +90,27 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
     }
     setJobs(current=>[...current.filter(job=>job.action.id!==action.id), {action,agent,name,key,status:"running",finish}]);
   }
-  // Keep the launch instructions visible during other jobs' checks. If a
-  // failed install still cannot be verified, keep the command read-only.
-  const visible = report && {...report,agents:[...report.agents]};
-  if (visible) for (const job of jobs) {
-    const index = visible.agents.findIndex(row=>row.provider===job.agent.provider);
-    const failed = job.status==="failed" || job.status==="stopped";
-    const uncertain = index<0 || visible.agents[index].status==="unknown";
-    if (!updating(job) && !(failed && uncertain)) continue;
-    const row:AgentVersion = updating(job) ? job.agent : {
-      ...job.agent, status:"unknown", installed_version:null, update_action:{...job.action,runnable:false},
-    };
-    if (index<0) visible.agents.push(row);
-    else visible.agents[index]=row;
-  }
+  // Keep the report stable across workspace polls so Settings only scrolls
+  // to the focused summary when the update list actually changes.
+  const visible = useMemo(() => {
+    if (!report || !jobs.length) return report;
+    const agents = [...report.agents];
+    for (const job of jobs) {
+      const index = agents.findIndex(row=>row.provider===job.agent.provider);
+      const current = agents[index];
+      const failed = job.status==="failed" || job.status==="stopped";
+      if (!updating(job) && !(failed && (!current || current.status==="unknown"))) continue;
+      // While a job runs, keep its launch instructions. After a failure, show
+      // any local version we could read and keep unverified commands read-only.
+      const row:AgentVersion = updating(job) ? job.agent : {
+        ...(current ?? {...job.agent,installed_version:null,latest_version:null}),
+        status:"unknown", update_action:{...job.action,runnable:false},
+      };
+      if (index<0) agents.push(row);
+      else agents[index]=row;
+    }
+    return {...report,agents};
+  },[report,jobs]);
   return <Updates.Provider value={{report:visible,busy,error,load,active,start}}>
     {jobs.length>0 && <div className="agent-update-jobs">{jobs.map(job=>{
       const running = updating(job);
