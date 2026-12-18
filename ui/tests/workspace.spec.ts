@@ -2639,6 +2639,30 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
 test.describe("Message search", () => {
   test.use({fixtureAgent: true});
+  test("message results show the search term on a phone even after a long identifier", async ({page,workspace}) => {
+    await page.setViewportSize({width: 375, height: 740});
+    await page.goto(workspace.url);
+    const api = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(api, {data: {title: "Release notes"}})).json();
+    const content = "x".repeat(400) + " deployment passed. Check the résumé.";
+    const response = await page.request.post(api + "/" + chat.id + "/messages", {data: {content}});
+    expect(response.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByRole("button",{name:"Show navigation"}).click();
+    await page.getByRole("button",{name:/^Search/}).first().click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const input = dialog.getByRole("combobox");
+    await input.fill("re\u0301sume\u0301");
+    const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option");
+    await expect(option.locator("mark")).toHaveText("résumé");
+    await input.fill("deployment");
+    const match = option.locator("mark").first();
+    await expect(match).toHaveText("deployment");
+    await expect(match).toBeInViewport({ratio: 1});
+    await input.press("Enter");
+    await expect(page.locator("[data-message-id]").filter({hasText: "deployment"}).first()).toBeFocused();
+  });
+
   test("message search drops stale results and keyboard selection focuses the matching passage", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;

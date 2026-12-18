@@ -146,3 +146,36 @@ def test_move_between_fts5_and_portable_index(tmp_path, monkeypatch):
         assert search(restored,"amber")[0]["message_id"] == added["id"]
     finally:
         restored.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_search_with_combining_accents(tmp_path, monkeypatch, portable):
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        msg = db.add("message", chat_id=chat["id"], role="user", content="Check the résumé before sending")
+        hits = search(db, "re\u0301sume\u0301")
+        assert [hit["message_id"] for hit in hits] == [msg["id"]]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_search_keeps_matching_word_after_long_identifier(tmp_path, monkeypatch, portable):
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        db.add("message", chat_id=chat["id"], role="assistant", content="x" * 400 + " deployment passed")
+        hit, = search(db, "deployment")
+        assert "deployment" in hit["snippet"]
+        assert len(hit["snippet"]) <= 320
+    finally:
+        db.close()

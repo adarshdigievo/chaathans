@@ -64,8 +64,9 @@ function results(groups: Group[], query: string): Group[] {
   }).filter(group => group.items.length).sort((a, b) => b.score - a.score);
 }
 
-function highlight(value: string, query: string) {
-  const needle = query.trim();
+function highlight(value: string, query: string, message = false) {
+  const needle = query.trim().normalize("NFC");
+  if (message) value = value.normalize("NFC");
   if (!needle) return value;
   // Match against the original string. Lowercasing can change UTF-16 offsets.
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -73,7 +74,15 @@ function highlight(value: string, query: string) {
   let offset = 0;
   for (const match of value.matchAll(new RegExp(literal, "giu"))) {
     const i = match.index;
-    parts.push(value.slice(offset, i), <mark key={i}>{match[0]}</mark>);
+    const prefix = value.slice(offset, i);
+    if (message && offset === 0 && prefix) {
+      // Leave the space next to the match outside the clipped prefix.
+      const context = prefix.trimEnd();
+      parts.push(<span className="match-context" key="context"><bdi>{context}</bdi></span>, prefix.slice(context.length));
+    } else {
+      parts.push(prefix);
+    }
+    parts.push(<mark key={i}>{match[0]}</mark>);
     offset = i + match[0].length;
   }
   return [...parts,value.slice(offset)];
@@ -166,7 +175,7 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
           {group.items.map(item => <button key={item.key} id={id(item)} role="option" type="button" tabIndex={-1}
             title={item.scope ? item.title + " · " + item.scope : item.title} aria-selected={item.key === active?.key} onMouseDown={e => e.preventDefault()}
             onPointerMove={e => { if (e.pointerType === "mouse") setSelected(item.key); }} onClick={() => choose(item)}>
-            <item.icon aria-hidden="true"/><span>{highlight(item.title,query)}</span>
+            <item.icon aria-hidden="true"/><span>{highlight(item.title,query,!!item.route && item.route.view === "chat" && !!item.route.message)}</span>
             {item.scope && <small>{highlight(item.scope,query)}</small>}
           </button>)}
         </div>)}

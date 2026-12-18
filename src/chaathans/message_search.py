@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import unicodedata
 
 from . import elicitation, portable_search
 
@@ -68,6 +69,7 @@ def install(db):
 
 
 def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None):
+    query = unicodedata.normalize("NFC", query)
     tokens = re.findall(r"[^\W_]+", query, re.UNICODE)
     if len("".join(tokens)) < 2:
         return []
@@ -91,9 +93,10 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
     """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
         (match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+    prefixes = tuple(portable_search.normalized(token) for token in tokens)
     return [
         dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
-             snippet=" ".join(snippet.split())[:320])
+             snippet=" ".join(portable_search.excerpt(snippet, prefixes).split()))
         for m, c, role, title, project, answer, snippet in rows
         if not answer or not elicitation.answer_restriction(json.loads(answer))
     ]
