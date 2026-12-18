@@ -34,7 +34,7 @@ async function checkHeader(page: Page) {
     await expect(link.locator("span:visible, svg:visible").first()).toBeInViewport();
   }
   await expect(bar.getByRole("link", { name: "The name" })).toBeInViewport();
-  expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
 }
 
 test("downloads, source and browser instructions survive script failures", async ({ page }) => {
@@ -309,15 +309,18 @@ test("tabbing out of the phone menu reveals the focused play control", async ({ 
   await pause.click({ trial: true });
 });
 
-test("phone navigation stays visible when only the icons fail", async ({ page }) => {
-  await page.route("**/icons.js", route => route.abort());
-  await page.setViewportSize({ width: 320, height: 600 });
-  for (const path of ["", "name/index.html"]) {
-    await page.goto(base + path);
-    await expect(page.locator(".menu-btn")).toBeHidden();
-    await checkHeader(page);
-  }
-});
+for (const file of ["icons.js", "menu.js"]) {
+  test(`phone navigation stays visible when only ${file} fails`, async ({ page }) => {
+    await page.route("**/" + file, route => route.abort());
+    await page.setViewportSize({ width: 320, height: 600 });
+    for (const path of ["", "name/index.html"]) {
+      await page.goto(base + path);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator(".menu-btn")).toBeHidden();
+      await checkHeader(page);
+    }
+  });
+}
 
 test("search engines and link previews get a title, description, image and canonical address", async ({ page }) => {
   for (const [path, title] of [["", "Chaathans | Proactive coding agent"], ["name/", "How Chaathans got its name | Chaathans"]]) {

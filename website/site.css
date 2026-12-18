@@ -171,7 +171,7 @@ button {
   border: 2px solid var(--lit);
   border-radius: 4px;
   color: var(--lit);
-  transition: 0.15s;
+  transition: background-color 0.15s;
 }
 .ic:hover {
   background: #ffd58426;
@@ -827,11 +827,11 @@ footer span {
   .bar .name {
     margin-right: 4px;
   }
-  /* Without scripts there are no icons or menu button, so the links stay in the bar as words. */
-  .ic [data-icon]:empty {
+  /* If either script fails, keep the inline links compact and text-only. */
+  .menu-btn[hidden] + nav .ic [data-icon] {
     display: none;
   }
-  .bar .ic:has([data-icon]:empty) {
+  .menu-btn[hidden] + nav .ic {
     font-size: 14px;
     padding-inline: 6px;
   }
