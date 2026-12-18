@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import __version__
+from .acp_transport import process_group, stop_process_group
 
 
 def event(provider, windows, source):
@@ -205,7 +206,6 @@ def github_subscription(gh, login, directory, env):
 async def copilot_quota(cli, directory):
     from . import copilot_adapter
     from .agent_runtime import executable
-    from .acp_transport import process_group
 
     argv, env, opts = copilot_adapter.launch(cli, directory, directory)
     argv[argv.index("--acp")] = "--headless"
@@ -267,13 +267,20 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                     return await copilot_quota(cli, Path(tmp))
             except (OSError, ValueError, KeyError, RuntimeError, EOFError, asyncio.LimitOverrunError, TimeoutError):
                 return None
-    if not cli or provider not in ("claude", "codex") or os.name != "posix":
+    if not cli or provider not in ("claude", "codex") or os.name not in ("nt", "posix"):
         return None
-    with tempfile.TemporaryDirectory(prefix="chaathans-allowance-") as tmp:
+    if provider == "codex" and not auth_file.is_file():
+        return None
+    # Windows hard links work without Developer Mode and must stay on the
+    # same volume as the login, even when TEMP points to another drive.
+    parent = auth_file.absolute().parent if provider == "codex" and os.name == "nt" else None
+    with tempfile.TemporaryDirectory(prefix="chaathans-allowance-", dir=parent) as tmp:
         if provider == "codex":
-            if not auth_file.is_file():
-                return None
-            (Path(tmp) / "auth.json").symlink_to(auth_file.absolute())
+            link = Path(tmp) / "auth.json"
+            if os.name == "nt":
+                link.hardlink_to(auth_file.absolute())
+            else:
+                link.symlink_to(auth_file.absolute())
             env.update(CODEX_HOME=tmp, HOME=tmp)
             argv = [cli, "app-server", "--listen", "stdio://"]
         else:
@@ -294,7 +301,7 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                     stdin=-1,
                     stdout=-1,
                     stderr=-3,
-                    start_new_session=True,
+                    **process_group(),
                 )
                 if provider == "claude":
                     process.stdin.close()
@@ -340,6 +347,4 @@ async def inspect(provider, cli, node, agents, env, auth_file):
             return None
         finally:
             if process and process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+                await stop_process_group(process)

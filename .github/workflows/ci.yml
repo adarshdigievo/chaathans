@@ -125,6 +125,7 @@ jobs:
       - run: npm ci --prefix agents --omit=optional --ignore-scripts
       - run: >-
           uv run --locked pytest -q tests/test_windows_data.py tests/test_acp_toolchains.py
+          tests/test_footer_allowance.py
           tests/test_github_approval_feedback.py tests/test_action_terminal.py
           tests/test_sidebar_terminal.py tests/test_desktop_terminal.py tests/test_experiment_file_batch.py
           tests/test_experiment_checkout_decisions.py tests/test_github_watch_drafts.py

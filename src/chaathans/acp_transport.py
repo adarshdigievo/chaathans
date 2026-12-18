@@ -21,6 +21,39 @@ def process_group():
     return {"start_new_session": True}
 
 
+async def stop_process_group(process):
+    """Stop an adapter or a short-lived CLI probe, including any SDK children."""
+    if os.name == "nt":
+        # Keep the root alive while taskkill resolves its descendants.
+        if process.returncode is None:
+            taskkill = (
+                Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                / "System32"
+                / "taskkill.exe"
+            )
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5,
+                )
+    else:
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        # A stopped adapter can leave an SDK or MCP child in its process group.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), 1.5)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+    await process.wait()
+
+
 class AgentError(RuntimeError):
     def __init__(self, message, *, code=None):
         super().__init__(message)
@@ -239,33 +272,5 @@ class Connection:
             task.cancel()
         if self.serving:
             await asyncio.gather(*self.serving, return_exceptions=True)
-        if os.name == "nt":
-            # Keep the root alive while taskkill resolves its descendants.
-            if self.process.returncode is None:
-                taskkill = (
-                    Path(os.environ.get("SystemRoot", r"C:\Windows"))
-                    / "System32"
-                    / "taskkill.exe"
-                )
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    await asyncio.to_thread(
-                        subprocess.run,
-                        [str(taskkill), "/PID", str(self.process.pid), "/T", "/F"],
-                        capture_output=True,
-                        timeout=5,
-                    )
-        else:
-            with contextlib.suppress(OSError):
-                self.process.stdin.close()
-            # A stopped adapter can leave an SDK or MCP child in its process group.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.process.pid, signal.SIGTERM)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self.process.wait(), 1.5)
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.process.pid, signal.SIGKILL)
-        if self.process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                self.process.kill()
-        await self.process.wait()
+        await stop_process_group(self.process)
         await self.reader
