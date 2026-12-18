@@ -923,11 +923,6 @@ class Host:
             jobs.sort(key=is_background_run)
             held_jobs = 0
             for run in jobs:
-                background_job = is_background_run(run)
-                # Share four workers, with at most three interactive turns and
-                # at most the configured number of background turns.
-                if len(self.active) >= 4:
-                    break
                 if not goals.dispatch_allowed(self.store, run):
                     self.finish(run, "cancelled", "This goal is no longer active.")
                     continue
@@ -940,8 +935,6 @@ class Host:
                 if not run.get("review_of") and run["chat_id"] in occupied:
                     if run["chat_id"] in waiting_chats:
                         held_jobs += 1
-                    continue
-                if not background_job and len(self.active) - len(background) >= 3:
                     continue
                 if run.get("source_run_id") and not run.get("github_feedback_approval_id"):
                     project = projects.get(run.get("project_id"), {})
@@ -980,7 +973,7 @@ class Host:
                             continue
                     if run["project_id"] in proactive_projects:
                         continue
-                if background_job:
+                if is_background_run(run):
                     if len(background) >= prefs["background_concurrency"]:
                         continue
                     if prefs["background_daily_limit"] and not run.get("started_at"):
@@ -998,7 +991,7 @@ class Host:
                 self.launch(run)
             # Waiting for a person or the network keeps only that scope quiet.
             planner_busy = (len(jobs) > held_jobs or any(r["status"] != "waiting" for r in active)
-                            or len(self.active) >= 4 or len(background) >= prefs["background_concurrency"])
+                            or len(background) >= prefs["background_concurrency"])
             self.suggestion_planner.tick(projects, planner_busy, datetime.fromisoformat(stamp), owner_holds)
             await self.role_watches.refresh(self.store, projects, loop_time)
             with contextlib.suppress(TimeoutError):
@@ -1047,7 +1040,7 @@ class Host:
         prefs = self.preferences()
         active = [self.store.get("run", identifier) for identifier in self.active]
         limit = prefs["background_daily_limit"]
-        return (len(active) < 4 and sum(is_background_run(r) for r in active) < prefs["background_concurrency"]
+        return (sum(is_background_run(r) for r in active) < prefs["background_concurrency"]
                 and (not limit or background_used(self.store, now()[:10]) < limit))
 
     def launch(self, run):
