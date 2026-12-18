@@ -213,7 +213,12 @@ button {
 }
 .play.staged {
   position: relative;
-  height: 640vh;
+}
+/* Only the scroll-driven layout needs space to scroll through the scenes. */
+@media not all and (pointer: coarse) {
+  .play.staged {
+    height: 640vh;
+  }
 }
 .staged .house {
   position: sticky;

@@ -150,7 +150,7 @@ test.describe("touch navigation in the hero", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
   // Drive actual touch input so the browser also generates native fling momentum.
-  async function swipe(page: Page, distance: number, flick = false) {
+  async function swipe(page: Page, distance: number, flick = false, firstMove?: { x: number; y: number }) {
     const session = await page.context().newCDPSession(page);
     const y = distance > 0 ? 585 : 160;
     const duration = flick ? 0.06 : 0.36;
@@ -159,7 +159,7 @@ test.describe("touch navigation in the hero", () => {
       for (let i = 0; i <= 4; i++) {
         await session.send("Input.dispatchTouchEvent", {
           type: i ? "touchMove" : "touchStart",
-          touchPoints: [{ x: 196, y: y - distance * i / 4 }],
+          touchPoints: [i === 1 && firstMove ? firstMove : { x: 196, y: y - distance * i / 4 }],
           timestamp: start + duration * i / 4,
         });
       }
@@ -197,6 +197,53 @@ test.describe("touch navigation in the hero", () => {
     await swipe(page, -438, true);
     await expect(page.locator(".cap").first()).toHaveCSS("opacity", "1");
     await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("a flick starting slightly sideways still advances just one scene", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    // The first movement is 20px across and 10px down, then the swipe turns vertical.
+    await swipe(page, 390, true, { x: 216, y: 595 });
+    await expect(page.locator(".cap").nth(1)).toHaveCSS("opacity", "1");
+    await swipe(page, 390, true, { x: 213, y: 570 });
+    await expect(page.locator(".cap").nth(2)).toHaveCSS("opacity", "1");
+  });
+
+  test("tapping the last cue lets the next swipe leave the hero", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await expect(page.locator("#ok")).toBeInViewport();
+    await swipe(page, 120);
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("scrolling back from below the hero preserves the last scene", async ({ page }) => {
+    await page.goto(base);
+    const last = page.getByRole("button", { name: "You decide" });
+    await last.tap();
+    await expect(last).toHaveAttribute("aria-current", "true");
+    await page.locator("#needs").evaluate(section => scrollTo(0, section.offsetTop + 100));
+    await swipe(page, -425, true);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await expect(last).toBeInViewport();
+    await expect(last).toHaveAttribute("aria-current", "true");
+    await swipe(page, -135);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+  });
+
+  test("a shorter stage with mobile browser bars still handles a reverse swipe", async ({ page }) => {
+    await page.goto(base);
+    await page.addStyleTag({ content: ".staged .house { height: 744px; }" });
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.evaluate(() => {
+      const house = document.querySelector(".house")!;
+      const play = document.querySelector("#play")!;
+      scrollTo(0, play.clientHeight - house.clientHeight);
+    });
+    await swipe(page, -438, true);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    await expect(page.locator(".house")).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => scrollY)).toBe(0);
   });
 
   test("taps, small adjustments and swipes on a short screen keep their usual behavior", async ({ page }) => {
@@ -245,6 +292,11 @@ test("the play settles on its own and still responds to scene controls", async (
   const pose = await imp.getAttribute("transform");
   await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   expect(await imp.getAttribute("transform")).toBe(pose);
+  const wing = page.locator("#wing");
+  const restingWing = await wing.getAttribute("transform");
+  await page.mouse.move(230, 600, { steps: 6 });
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  expect(await wing.getAttribute("transform")).toBe(restingWing);
   await page.getByRole("button", { name: "A second check" }).click();
   await expect(page.locator(".cap.on")).toContainText("Another agent");
   await expect(imp).not.toHaveAttribute("transform", pose!);
