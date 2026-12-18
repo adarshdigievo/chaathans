@@ -978,6 +978,21 @@ footer span {
     display: none;
   }
 }
+@media (max-width: 319px) {
+  /* Keep the home link as a mark when all three links share the bar. */
+  .bar:has(.menu-btn[hidden]) .b {
+    font-size: 0;
+  }
+  .bar:has(.menu-btn[hidden]) .b svg {
+    display: block;
+  }
+  .get h2 {
+    font-size: 18vw;
+  }
+  .say {
+    overflow-wrap: anywhere;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

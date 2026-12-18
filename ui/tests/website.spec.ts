@@ -317,7 +317,11 @@ for (const file of ["icons.js", "menu.js"]) {
       await page.goto(base + path);
       await page.evaluate(() => document.fonts.ready);
       await expect(page.locator(".menu-btn")).toBeHidden();
-      await checkHeader(page);
+      for (const width of [320, 280]) {
+        await page.setViewportSize({ width, height: 600 });
+        await expect(page.getByRole("banner").getByRole("link", { name: "Chaathans" })).toBeInViewport();
+        await checkHeader(page);
+      }
     }
   });
 }
