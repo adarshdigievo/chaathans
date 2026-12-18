@@ -147,6 +147,9 @@ button {
   color: var(--lit);
   font-size: 20px;
 }
+.menu-btn:not([hidden]) {
+  display: inline-flex;
+}
 .menu-btn [data-icon="x"],
 .bar.open .menu-btn [data-icon="menu"] {
   display: none;
@@ -834,9 +837,6 @@ footer span {
   .menu-btn[hidden] + nav .ic {
     font-size: 14px;
     padding-inline: 6px;
-  }
-  .menu-btn:not([hidden]) {
-    display: inline-flex;
   }
   .menu-btn:not([hidden]) + nav {
     display: none;

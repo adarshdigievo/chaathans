@@ -217,6 +217,10 @@
   let paused = false;
   function applyMotion() {
     calm = motion.matches || paused;
+    if (motion.matches && document.activeElement === toggleMotion) {
+      const next = play.classList.contains("staged") ? cues[act] : caps[0].querySelector("a");
+      next.focus();
+    }
     toggleMotion.hidden = motion.matches;
     toggleMotion.textContent = paused ? "Resume motion" : "Pause motion";
     play.classList.toggle("paused", paused);

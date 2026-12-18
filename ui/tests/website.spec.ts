@@ -126,6 +126,41 @@ test("a focused scene cue hands off to its caption in a short window", async ({ 
   await expect(page.locator("#ok")).toBeFocused();
 });
 
+test("header focus follows the visible controls across the menu breakpoint", async ({ page }) => {
+  for (const path of ["", "name/index.html"]) {
+    await page.setViewportSize({ width: 1000, height: 720 });
+    await page.goto(base + path);
+    const bar = page.getByRole("banner");
+    const link = bar.getByRole("link", { name: "The name" });
+    const menu = bar.getByRole("button", { name: "Menu" });
+    await link.focus();
+    await page.setViewportSize({ width: 860, height: 720 });
+    await expect(menu).toBeFocused();
+    await page.setViewportSize({ width: 861, height: 720 });
+    await expect(link).toBeFocused();
+    const home = bar.getByRole("link", { name: "Chaathans" });
+    await home.focus();
+    await page.setViewportSize({ width: 390, height: 720 });
+    await expect(menu).toBeVisible();
+    await expect(home).toBeFocused();
+  }
+});
+
+test("switching to reduced motion keeps keyboard focus in the play", async ({ page }) => {
+  for (const height of [720, 480]) {
+    await page.setViewportSize({ width: 780, height });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const pause = page.getByRole("button", { name: "Pause motion" });
+    await pause.focus();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(pause).toBeHidden();
+    const next = height >= 600 ? page.locator("#cues [aria-current]") : page.locator(".cap .cta a").first();
+    await expect(next).toBeFocused();
+    await expect(next).toBeInViewport();
+  }
+});
+
 test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
   await page.goto(base);
   const cue = page.getByRole("button", { name: "A review comes in" });

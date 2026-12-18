@@ -8,9 +8,9 @@
     bar.classList.toggle("open", open);
     button.setAttribute("aria-expanded", open);
   };
-  button.hidden = false;
   button.addEventListener("click", () => set(!bar.classList.contains("open")));
-  bar.querySelector("nav").addEventListener("click", (event) => {
+  const nav = bar.querySelector("nav");
+  nav.addEventListener("click", (event) => {
     if (event.target.closest("a")) set(false);
   });
   function closeOutside(event) {
@@ -23,5 +23,16 @@
     set(false);
     button.focus();
   });
-  matchMedia("(min-width: 861px)").addEventListener("change", () => set(false));
+  const compact = matchMedia("(max-width: 860px)");
+  function layout() {
+    // Read focus before hiding either control. Letting CSS hide it first
+    // can move focus to the document before the media event fires.
+    const focused = document.activeElement;
+    set(false);
+    button.hidden = !compact.matches;
+    if (compact.matches && nav.contains(focused)) button.focus();
+    if (!compact.matches && focused === button) nav.querySelector("a").focus();
+  }
+  compact.addEventListener("change", layout);
+  layout();
 })();
