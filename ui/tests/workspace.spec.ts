@@ -1168,7 +1168,7 @@ test("Recent chats folds automatic updates per project and PR while each convers
     {project_id:sdk, repository:"other/sdk", reviewer:"sam", review_state:"comment", status:"completed"},
     {project_id:sdk, repository:"org/sdk", reviewer:"alex", review_state:"COMMENTED", status:"waiting_input"},
     {project_id:fork, repository:"org/sdk", reviewer:"lee", review_state:"comment", status:"completed"},
-    {project_id:sdk, repository:"org/sdk", reviewer:"pat", review_state:"comment", status:"failed"},
+    {project_id:sdk, repository:"org/sdk", reviewer:"pat", review_state:"COMMENTED", status:"failed"},
     {project_id:sdk, repository:"org/sdk", reviewer:"jo", review_state:"comment", status:"completed", manual:true},
   ];
   const chats = await Promise.all(events.map(async event => {
@@ -1188,14 +1188,14 @@ test("Recent chats folds automatic updates per project and PR while each convers
       const chat = data.chats.find((item:{id:string}) => item.id === id);
       const updated_at = new Date(stamp - (index+1)*60000).toISOString();
       Object.assign(chat, {updated_at, origin:"watch", watch_kind:"github_notifications", title_source:manual ? "manual" : undefined});
-      if (!index) {
-        chat.latest_result_id = "writer-" + id;
+      if (!index) chat.latest_result_id = "writer-" + id;
+      if (!index || status === "failed") {
         // Late inline evidence reuses the chat even if the PR was renamed in between.
         const later = new Date(stamp).toISOString();
         data.runs.push({
           id:"late-"+id, chat_id:id, project_id:chat.project_id, provider:"github-inbox", status:"completed",
           github_work:"feedback_fix", repository, subject_number:10, reviewer, review_state:"inline",
-          title:title.replace("Improve search results", "Rank search results"), created_at:later, updated_at:later,
+          title:index ? title : title.replace("Improve search results", "Rank search results"), created_at:later, updated_at:later,
         });
       }
       const base = {chat_id:id, project_id:chat.project_id, title, created_at:updated_at, updated_at};
@@ -1228,6 +1228,7 @@ test("Recent chats folds automatic updates per project and PR while each convers
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText("reviewer");
   await expect(rows.nth(1)).toContainText("alex");
+  await expect(rows.nth(2)).toContainText("Review");
   await expect(rows.nth(2)).toContainText("Failed");
   await rows.first().press("Shift+F10");
   await expect(page.getByRole("menuitem", {name:"Pin to sidebar"})).toBeFocused();
