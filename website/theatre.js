@@ -176,8 +176,17 @@
   play.addEventListener("keydown", event => {
     if (event.key === "Tab" && play.getBoundingClientRect().bottom <= 0) focusReadingPosition();
   });
+  // Remember the caption at the middle of a short screen before rotation
+  // changes its dimensions. A swipe, unlike a cue tap, need not move focus.
+  let readingScene = -1;
   function setAct() {
-    if (!play.classList.contains("staged") || touch.matches) return;
+    if (!play.classList.contains("staged")) {
+      if (touch.matches && !tall.matches) {
+        readingScene = caps.findIndex(caption => caption.getBoundingClientRect().bottom > innerHeight / 2);
+      }
+      return;
+    }
+    if (touch.matches) return;
     const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
     showScene(Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length))));
   }
@@ -207,13 +216,13 @@
     gesture = { x: clientX, y: clientY, scene: act, captured: false, moved: false };
   }, { passive: true });
   play.addEventListener("touchmove", event => {
-    if (!gesture) return;
-    if (event.touches.length !== 1 || zoomed()) {
+    if (!gesture || gesture.nativeExit) return;
+    if (!event.cancelable || event.touches.length !== 1 || zoomed()) {
       gesture = null;
       return;
     }
     if (gesture.moved) {
-      if (event.cancelable) event.preventDefault();
+      event.preventDefault();
       return;
     }
     const { clientX, clientY } = event.touches[0];
@@ -227,14 +236,15 @@
     // Let even a slow exit scroll naturally from its first movement.
     // Track a small upward wobble in case the user reverses direction.
     if (!gesture.captured && gesture.scene === caps.length - 1 && dy > -tapSlop) {
-      if (dy >= swipeThreshold) gesture = null;
+      if (dy >= swipeThreshold || scrollY > 1) gesture = null;
+      else gesture.nativeExit = true;
       return;
     }
     if (!gesture.captured && vertical && next < 0) {
       gesture = null;
       return;
     }
-    if (event.cancelable) event.preventDefault();
+    event.preventDefault();
     gesture.captured = true;
     if (!vertical) return;
     gesture.moved = true;
@@ -245,26 +255,38 @@
       goTo(Math.max(0, next));
     }
   }, { passive: false });
+  play.addEventListener("touchend", event => {
+    const start = gesture;
+    gesture = null;
+    // Once a native pan starts, never move the page. Only a reversal that
+    // finishes back at the top can change the last scene on release.
+    if (!start?.nativeExit || event.touches.length || zoomed() || scrollY > 1 || act !== start.scene) return;
+    const { clientX, clientY } = event.changedTouches[0];
+    const down = clientY - start.y;
+    if (down >= swipeThreshold && down > Math.abs(clientX - start.x)) showScene(act - 1);
+  }, { passive: true });
 
   // When the stage would crowd out the text, read all captions in normal page flow.
   function layout() {
     gesture = null;
     const focusedCue = cues.indexOf(document.activeElement);
-    const viewingPlay = play.getBoundingClientRect().bottom > 0;
+    const followScene = touch.matches && !zoomed() && play.classList.contains("staged")
+      && play.getBoundingClientRect().bottom > 0;
     play.classList.toggle("staged", tall.matches);
     if (!tall.matches) {
       caps.forEach(caption => { caption.inert = false; });
       cues.forEach(cue => cue.removeAttribute("aria-current"));
       if (focusedCue >= 0) {
-        const caption = caps[focusedCue];
+        const caption = caps[touch.matches ? act : focusedCue];
         caption.tabIndex = -1;
-        caption.focus({ preventScroll: touch.matches && !viewingPlay });
+        caption.focus({ preventScroll: touch.matches });
       }
+      if (followScene) caps[act].scrollIntoView({ block: "center", behavior: "instant" });
+      setAct();
     } else if (touch.matches) {
-      // The short layout moved focus down to the caption. Keep it visible
-      // when the captions collapse back into a single screen.
-      if (viewingPlay && play.contains(document.activeElement)) goTo(act);
+      if (readingScene >= 0) goTo(readingScene);
       else showScene(act);
+      readingScene = -1;
     } else {
       setAct();
     }

@@ -267,6 +267,30 @@ test.describe("touch navigation in the hero", () => {
     await expect(page.locator(".cap.on")).toBeInViewport();
   });
 
+  test("rotation follows the scene after swipes and the caption read in landscape", async ({ page }) => {
+    await page.goto(base);
+    for (let i = 0; i < 4; i++) await swipe(page, 130);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator("#cues")).toBeHidden();
+    await expect(page.locator(".cap").nth(4)).toBeInViewport({ ratio: 0.9 });
+    await page.locator(".cap").last().evaluate(caption => caption.scrollIntoView({ block: "center" }));
+    await expect(page.locator("#ok")).toBeInViewport();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole("button", { name: "You decide" })).toHaveAttribute("aria-current", "true");
+    await expect(page.locator("#ok")).toBeInViewport();
+  });
+
+  test("a native pan cannot snap a partly scrolled page to the hero", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.evaluate(() => scrollTo(0, 100));
+    // Start a native exit, then reverse while still below the top.
+    await swipe(page, -60, false, { x: 196, y: 141 });
+    await expect(page.getByRole("button", { name: "You decide" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  });
+
   test("a slow exit from the last scene scrolls only the dragged distance", async ({ page }) => {
     await page.goto(base);
     await page.getByRole("button", { name: "You decide" }).tap();
