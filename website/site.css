@@ -48,9 +48,6 @@
 [hidden] {
   display: none !important;
 }
-html {
-  scroll-behavior: smooth;
-}
 body {
   font: 400 18px/1.5 var(--b);
   color: var(--txt);
@@ -982,9 +979,6 @@ footer span {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
-  }
   *,
   *::before,
   *::after {

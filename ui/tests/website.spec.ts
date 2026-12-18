@@ -250,6 +250,26 @@ test("the smallest header, labels and name page work at the project path", async
   await expect(page.locator("#get")).toBeInViewport();
 });
 
+test("Download from the name page leaves the heading in view on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(base + "name/index.html");
+  const bar = page.getByRole("banner");
+  await bar.getByRole("button", { name: "Menu" }).click();
+  await bar.getByRole("link", { name: "Download" }).click();
+  await expect(page).toHaveURL(base + "index.html#get");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    // Wait for fragment navigation to settle before checking the final position.
+    let previous = -1;
+    while (previous !== window.scrollY) {
+      previous = window.scrollY;
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  await expect(page.locator("#get h2")).toBeInViewport({ ratio: 1 });
+});
+
 test("the phone menu opens, closes with Escape and stays out of the way on wide screens", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base);
