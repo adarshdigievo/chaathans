@@ -169,6 +169,10 @@ test("changing motion preferences after scrolling away keeps the reading positio
     const pause = page.locator("#motion");
     await pause.focus();
     await page.evaluate(() => document.fonts.ready);
+    // The sample panels collapse on startup, changing the position of Downloads.
+    await page.locator("#needs .panel").evaluateAll(async panels => {
+      await Promise.all(panels.flatMap(panel => panel.getAnimations().map(animation => animation.finished)));
+    });
     const downloads = page.locator("#get");
     await downloads.evaluate(section => section.scrollIntoView());
     await expect(pause).toBeFocused();
