@@ -1188,7 +1188,16 @@ test("Recent chats folds automatic updates per project and PR while each convers
       const chat = data.chats.find((item:{id:string}) => item.id === id);
       const updated_at = new Date(stamp - (index+1)*60000).toISOString();
       Object.assign(chat, {updated_at, origin:"watch", watch_kind:"github_notifications", title_source:manual ? "manual" : undefined});
-      if (!index) chat.latest_result_id = "writer-" + id;
+      if (!index) {
+        chat.latest_result_id = "writer-" + id;
+        // Late inline evidence reuses the chat even if the PR was renamed in between.
+        const later = new Date(stamp).toISOString();
+        data.runs.push({
+          id:"late-"+id, chat_id:id, project_id:chat.project_id, provider:"github-inbox", status:"completed",
+          github_work:"feedback_fix", repository, subject_number:10, reviewer, review_state:"inline",
+          title:title.replace("Improve search results", "Rank search results"), created_at:later, updated_at:later,
+        });
+      }
       const base = {chat_id:id, project_id:chat.project_id, title, created_at:updated_at, updated_at};
       data.runs.push(
         {...base, id:"writer-"+id, provider:"copilot", status, question: status === "waiting_input" ? {id:"q",message:"Confirm changes"} : null},

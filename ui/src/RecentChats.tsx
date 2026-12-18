@@ -28,8 +28,9 @@ export function sidebarPullRequests(chats: Chat[], runs: Run[]) {
     if (!run.subject_number || (run.github_work !== "feedback_fix" && run.github_work !== "pr_review")) continue;
     const feedback = run.github_work === "feedback_fix";
     if (feedback && !run.reviewer) continue;
-    automatic.delete(id);
+    // Later inline evidence may have a renamed PR title. Keep looking for the original event.
     if (title !== run.title) continue;
+    automatic.delete(id);
     const status = latest.get(id);
     const problem = status === "failed" ? "Failed" : status === "interrupted" ? "Interrupted" : status === "blocked" ? "Blocked" : undefined;
     const kind = !feedback ? "Revision" : run.review_state === "comment" ? "Comment" : run.review_state === "inline" ? "Inline" : "Review";

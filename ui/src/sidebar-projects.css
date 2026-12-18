@@ -48,7 +48,7 @@
 .recent-chats-toggle[aria-pressed="true"] { color:var(--accent); background:var(--selected); }
 .recent-sidebar-chats { container-type:inline-size; }
 .recent-sidebar-chats .sidebar-empty { margin:4px 6px; color:var(--muted); font-size:var(--text-small); }
-.recent-sidebar-chats .thread > svg, .recent-sidebar-chats .chat-signal[data-state="reviewable"] svg { flex:none; width:14px; height:14px; }
+.recent-sidebar-chats .thread > svg, .recent-sidebar-chats .chat-signal[data-state="reviewable"] svg { flex:none; width:16px; height:16px; }
 .recent-sidebar-chats .chat-signal[data-state="reviewable"] { color:var(--accent); }
 .recent-chat-copy { display:grid; min-width:0; flex:1; gap:1px; line-height:1.35; text-align:start; }
 .recent-sidebar-chats small:empty { display:none; }
