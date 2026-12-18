@@ -47,7 +47,10 @@
   const words = ["Nothing", "One thing", "Two things", "Three things", "Four things", "Five things"].map((w, i) => w + "<br>" + (i < 2 ? "needs" : "need") + " you.");
   let shown = 5;
   const items = [...document.querySelectorAll(".item")], num = document.getElementById("num"), count = document.getElementById("count"), hint = document.getElementById("hint"), reset = document.getElementById("reset");
+  const needs = document.getElementById("needs");
   function open(it) {
+    // Animate decisions, not the initial collapse above a Download fragment.
+    if (needs.classList.contains("interactive")) needs.classList.add("animate");
     items.forEach((i) => {
       const o = i === it;
       i.classList.toggle("open", o);
@@ -57,7 +60,7 @@
   }
   function tally(result) {
     const n = items.filter((i) => !i.classList.contains("done")).length;
-    document.getElementById("needs").dataset.left = n;
+    needs.dataset.left = n;
     count.textContent = n;
     if (shown !== n) {
       shown = n;
@@ -100,5 +103,5 @@
   };
   open(items[0]);
   for (const item of items) item.querySelector(".row").disabled = false;
-  document.getElementById("needs").classList.add("interactive");
+  needs.classList.add("interactive");
 })();

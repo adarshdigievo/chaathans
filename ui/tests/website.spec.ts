@@ -1,24 +1,46 @@
 import { expect, test, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { resolve } from "node:path";
+import { preview, type PreviewServer } from "vite";
 
 const root = resolve(import.meta.dirname, "../../website");
-const base = "https://example.github.io/chaathans/";
+let base: string;
+let site: PreviewServer;
 const repo = "https://github.com/adarshdigievo/chaathans";
 const latest = repo + "/releases/latest";
+
+// WebKit loads video through its media stack, outside page routing. Serve the
+// original files with byte ranges on loopback, under the Pages project path.
+test.beforeAll(async () => {
+  site = await preview({
+    configFile: false,
+    envFile: false,
+    base: "/chaathans/",
+    appType: "mpa",
+    build: { outDir: root },
+    preview: { host: "127.0.0.1", port: 0, cors: false },
+    logLevel: "error",
+  });
+  const address = site.httpServer.address();
+  if (!address || typeof address === "string") throw Error("Missing test server address");
+  base = "http://127.0.0.1:" + address.port + "/chaathans/";
+});
+test.afterAll(async () => { await site?.close(); });
 
 test.beforeEach(async ({ page }) => {
   // Exercise the Pages project path without contacting any outside service.
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    // WebKit routes the name page’s local video blob through this handler.
+    if (url.protocol === "blob:" && url.origin === new URL(base).origin && request.method() === "GET") {
+      return route.continue();
+    }
     if (!url.href.startsWith(base) || request.method() !== "GET") {
       await route.abort();
       throw Error("Unexpected request from static demo: " + url);
     }
-    const file = resolve(root, url.pathname.slice(new URL(base).pathname.length) || "index.html");
-    if (!file.startsWith(root + sep)) throw Error("Outside static site");
-    await route.fulfill({ path: file });
+    await route.continue();
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
 });
@@ -103,6 +125,7 @@ test("Tab continues in Downloads after following the link or scrolling past the 
   const download = page.locator(".cap a").first();
   const installer = page.locator("#get .os a").first();
   await download.press("Enter");
+  await expect(page.locator("#get")).toBeInViewport();
   await page.keyboard.press("Tab");
   await expect(installer).toBeFocused();
   await page.goto(base);
@@ -117,7 +140,9 @@ test("Tab continues in Downloads after following the link or scrolling past the 
 
 test("a focused scene cue hands off to its caption in a short window", async ({ page }) => {
   await page.goto(base);
-  await page.getByRole("button", { name: "A second check" }).click();
+  const cue = page.getByRole("button", { name: "A second check" });
+  await cue.press("Enter");
+  await expect(cue).toBeFocused();
   await page.setViewportSize({ width: 568, height: 320 });
   const caption = page.locator(".cap").nth(4);
   await expect(caption).toBeFocused();
@@ -144,6 +169,38 @@ test("header focus follows the visible controls across the menu breakpoint", asy
     await expect(menu).toBeVisible();
     await expect(home).toBeFocused();
   }
+});
+
+test.describe("touchscreen scenes across browser engines", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("each touch sequence moves one scene and the cue buttons still work", async ({ page }) => {
+    await page.goto(base);
+    const cues = page.locator("#cues button");
+    await expect(page.locator("#play")).toHaveCSS("touch-action", "pinch-zoom");
+    // Simulate the same input sequence in engines without a native swipe API.
+    // The Chromium tests below also exercise real scrolling and momentum.
+    for (const direction of [1, -1]) {
+      for (let i = 1; i <= 5; i++) {
+        await page.locator("#stage").evaluate((stage, sign) => {
+          function send(type: string, distance: number) {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            const point = { clientX: 160, clientY: 350 - sign * distance };
+            Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [point] });
+            Object.defineProperty(event, "changedTouches", { value: [point] });
+            stage.dispatchEvent(event);
+          }
+          send("touchstart", 0);
+          for (const d of [3, 18, 40, 125, 260]) send("touchmove", d);
+          send("touchend", 260);
+        }, direction);
+        await expect(cues.nth(direction === 1 ? i : 5 - i)).toHaveAttribute("aria-current", "true");
+      }
+    }
+    await cues.last().tap();
+    await expect(page.locator("#ok")).toBeInViewport();
+    await expect(page.locator("#play")).toHaveCSS("touch-action", "auto");
+  });
 });
 
 test.describe("touch navigation in the hero", () => {
@@ -281,6 +338,35 @@ test.describe("touch navigation in the hero", () => {
     await expect(page.locator("#ok")).toBeInViewport();
   });
 
+  test("the hero reserves single-finger swipes until the final scene", async ({ page }) => {
+    await page.goto(base);
+    const play = page.locator("#play");
+    await expect(play).toHaveCSS("touch-action", "pinch-zoom");
+    await swipe(page, 40);
+    await expect(page.getByRole("button", { name: "A review comes in" })).toHaveAttribute("aria-current", "true");
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await expect(play).toHaveCSS("touch-action", "auto");
+  });
+
+  test("a sideways start on a partly scrolled final scene can still turn back", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.evaluate(() => scrollTo(0, 100));
+    await swipe(page, -180, true, { x: 211, y: 165 });
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("rotating in Needs you keeps the reader beyond the captions", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.locator("#needs").evaluate(section => scrollTo(0, section.offsetTop - 40));
+    await expect(page.locator("#needs")).toBeInViewport();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator("#cues")).toBeHidden();
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
   test("a native pan cannot snap a partly scrolled page to the hero", async ({ page }) => {
     await page.goto(base);
     await page.getByRole("button", { name: "You decide" }).tap();
@@ -304,6 +390,7 @@ test.describe("touch navigation in the hero", () => {
     const session = await page.context().newCDPSession(page);
     try {
       await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+      await expect(page.locator("#play")).toHaveCSS("touch-action", "auto");
       const top = () => page.evaluate(() => visualViewport!.pageTop);
       await swipe(page, 210);
       await expect.poll(top).toBeGreaterThan(100);
@@ -588,7 +675,7 @@ test("search engines and link previews get a title, description, image and canon
   }
 });
 
-test("the story has native playback and a transcript when scripts fail", async ({ page }) => {
+test("the story has native playback and a transcript when scripts fail", async ({ page, browserName }) => {
   await page.route("**/*.js", (route) => route.abort());
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(base);
@@ -597,7 +684,8 @@ test("the story has native playback and a transcript when scripts fail", async (
   await checkHeader(page);
   const film = page.locator("video");
   await expect(film).toHaveJSProperty("controls", true);
-  await film.press("Space");
+  if (browserName === "webkit") await film.click();
+  else await film.press("Space");
   await expect.poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
   await page.getByText("Transcript and sources").click();
   await expect(page.locator("details p").first()).toBeVisible();

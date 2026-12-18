@@ -178,7 +178,7 @@
   });
   // Remember the caption at the middle of a short screen before rotation
   // changes its dimensions. A swipe, unlike a cue tap, need not move focus.
-  let readingScene = -1;
+  let readingScene = -1, viewingPlay = true;
   function setAct() {
     if (!play.classList.contains("staged")) {
       if (touch.matches && !tall.matches) {
@@ -186,7 +186,10 @@
       }
       return;
     }
-    if (touch.matches) return;
+    if (touch.matches) {
+      if (tall.matches) viewingPlay = play.getBoundingClientRect().bottom > innerHeight / 2;
+      return;
+    }
     const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
     showScene(Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length))));
   }
@@ -197,6 +200,7 @@
       cues[next].focus({ preventScroll: true });
     }
     act = next;
+    updateTouchAction();
     caps.forEach((caption, i) => {
       caption.inert = i !== act;
       caption.classList.toggle("on", i === act);
@@ -207,6 +211,10 @@
   const tall = matchMedia("(min-height: 600px)");
   // On a touchscreen the scene is independent of scroll position, so native
   // momentum (including a flick back from below) cannot skip through the play.
+  function updateTouchAction() {
+    play.classList.toggle("swipe", touch.matches && tall.matches && !zoomed() && act < caps.length - 1);
+  }
+  window.visualViewport?.addEventListener("resize", updateTouchAction);
   const tapSlop = 10, swipeThreshold = 32;
   let gesture = null;
   play.addEventListener("touchstart", event => {
@@ -235,7 +243,7 @@
     const vertical = Math.abs(dy) >= swipeThreshold && Math.abs(dy) > across;
     // Let even a slow exit scroll naturally from its first movement.
     // Track a small upward wobble in case the user reverses direction.
-    if (!gesture.captured && gesture.scene === caps.length - 1 && dy > -tapSlop) {
+    if (!gesture.captured && gesture.scene === caps.length - 1 && dy > across) {
       if (dy >= swipeThreshold || scrollY > 1) gesture = null;
       else gesture.nativeExit = true;
       return;
@@ -270,23 +278,30 @@
   function layout() {
     gesture = null;
     const focusedCue = cues.indexOf(document.activeElement);
-    const followScene = touch.matches && !zoomed() && play.classList.contains("staged")
-      && play.getBoundingClientRect().bottom > 0;
+    const leavingStage = touch.matches && !zoomed() && play.classList.contains("staged");
     play.classList.toggle("staged", tall.matches);
+    updateTouchAction();
     if (!tall.matches) {
       caps.forEach(caption => { caption.inert = false; });
       cues.forEach(cue => cue.removeAttribute("aria-current"));
       if (focusedCue >= 0) {
         const caption = caps[touch.matches ? act : focusedCue];
         caption.tabIndex = -1;
-        caption.focus({ preventScroll: touch.matches });
+        caption.focus({ preventScroll: true });
+        if (!touch.matches) caption.scrollIntoView({ block: "center", behavior: "instant" });
       }
-      if (followScene) caps[act].scrollIntoView({ block: "center", behavior: "instant" });
+      if (leavingStage && viewingPlay) {
+        caps[act].scrollIntoView({ block: "center", behavior: "instant" });
+      } else if (leavingStage && play.getBoundingClientRect().bottom > innerHeight / 2) {
+        // Expanding the captions must not push the next section out of view.
+        $("needs").scrollIntoView({ behavior: "instant" });
+      }
       setAct();
     } else if (touch.matches) {
       if (readingScene >= 0) goTo(readingScene);
       else showScene(act);
       readingScene = -1;
+      setAct();
     } else {
       setAct();
     }

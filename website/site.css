@@ -220,6 +220,11 @@ button {
     height: 640vh;
   }
 }
+/* Reserve the drag before the browser starts panning. Taps and pinch zoom
+   still work. The last scene, short layouts and zoomed pages pan normally. */
+.play.swipe {
+  touch-action: pinch-zoom;
+}
 .staged .house {
   position: sticky;
   top: 0;
@@ -564,6 +569,8 @@ h1 {
   display: grid;
   grid-template-rows: 0fr;
   visibility: hidden;
+}
+.needs.animate .panel {
   transition: grid-template-rows .42s cubic-bezier(.2, .8, .2, 1), visibility .42s;
 }
 .needs:not(.interactive) .panel,

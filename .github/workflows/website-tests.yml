@@ -1,0 +1,41 @@
+name: Website browsers
+
+on:
+  pull_request:
+    paths:
+      - 'website/**'
+      - 'ui/tests/website.spec.ts'
+      - 'ui/playwright.config.ts'
+      - 'ui/package*.json'
+      - '.github/workflows/website-tests.yml'
+
+permissions:
+  contents: read
+
+# The main test workflow already exercises Chromium on Linux.
+jobs:
+  website:
+    name: Website (${{ matrix.browser }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            browser: webkit
+          - os: windows-2025
+            browser: firefox
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.1'
+      - run: npm ci
+      - run: npx --no-install playwright install ${{ matrix.browser }}
+      - run: npm test -- tests/website.spec.ts --browser ${{ matrix.browser }}
