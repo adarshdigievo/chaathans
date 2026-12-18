@@ -43,6 +43,14 @@ for line in sys.stdin:
             continue
         send(id=ident,result={})
     elif method in ("session/new","session/load","session/resume"):
+        if (root/"legacy-claude").exists():
+            assert any(server["name"]=="chaathans-workspace" for server in p["mcpServers"])
+            options=p["_meta"]["claudeCode"]["options"]
+            if options.get("mcpServersDelivery", "argv")=="initialize":
+                details=("This Claude Code (version 2.1.325) is too old to read MCP servers "
+                         "from the initialize request. Private diagnostic.")
+                send(id=ident,error={"code":-32603,"message":"Internal error","data":{"details":details}})
+                continue
         if restore.exists():
             with (root/"lifecycle").open("a") as log:print(method,file=log)
             code=json.loads(restore.read_text()).get("error")
@@ -213,6 +221,55 @@ def native(tmp_path, monkeypatch):
         "session_key": "main",
         "session_dir": store,
     }
+
+
+def test_claude_connection_with_older_installed_cli(native, tmp_path):
+    from test_core_api import Runtime, client
+
+    class Claude(Runtime):
+        def providers(self):
+            return [{"id": "claude", "name": "Claude", "available": True, "status": "ready"}]
+
+        inspect_connection = staticmethod(runtime.inspect_connection)
+
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "legacy-claude").touch()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    with client(tmp_path / "app", Claude()) as http:
+        response = http.post("/api/providers/claude/test-connection")
+        assert response.is_success, response.text
+        assert response.json()["models"] == 1
+    methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert methods == ["initialize", "session/new", "session/set_config_option"]
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, scheduled):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "legacy-claude").touch()
+    plugin = runtime.serpapi_plugin
+    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: "fixture-value")
+    server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
+              "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
+    extensions = ({"scheduled_research": True, "scheduled_serpapi": server} if scheduled
+                  else {"mcp_servers": [server]})
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", native["cwd"], root, scheduled, False, extensions)
+        try:
+            with pytest.raises(AgentError, match="Update Claude Code") as error:
+                await session.open(None, emit)
+            assert "Private diagnostic" not in str(error.value)
+            assert "fixture-value" not in str(error.value)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(("with_history", "missing_selector"), [(False, False), (True, False), (False, True)])

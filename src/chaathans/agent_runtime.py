@@ -822,7 +822,6 @@ def prepare(
                     "permissionMode": "bypassPermissions" if permission_mode == "full" else "default",
                     "settingSources": [],
                     "strictMcpConfig": True,
-                    "mcpServersDelivery": "initialize",
                     "allowDangerouslySkipPermissions": permission_mode == "full",
                     "extraArgs": {"restricted": None, "disable-slash-commands": None},
                     "promptSuggestions": False,
@@ -830,6 +829,11 @@ def prepare(
             }
         }
         opts = setup["_meta"]["claudeCode"]["options"]
+        # Let the adapter support older installed CLIs for the workspace server.
+        # External servers and scheduled search can carry credentials, so their
+        # configuration must always travel over stdin, never on the command line.
+        if external or research_server:
+            opts["mcpServersDelivery"] = "initialize"
         if native_owner_tools:
             # The ACP adapter selects Claude Code's installed tool preset when
             # tools is omitted. User settings retain native allow and deny rules.

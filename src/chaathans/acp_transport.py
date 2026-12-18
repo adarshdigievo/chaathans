@@ -58,8 +58,14 @@ def connection_error(error):
     if not isinstance(error, dict):
         return None
     data = error.get("data")
-    if error.get("code") == -32603 and isinstance(data, dict) and data.get("category") == "connection":
-        return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+    if error.get("code") == -32603 and isinstance(data, dict):
+        if data.get("category") == "connection":
+            return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+        # The adapter wraps SDK startup failures as "Internal error". Never
+        # forward raw details, which can contain private configuration.
+        details = data.get("details")
+        if isinstance(details, str) and "too old to read MCP servers from the initialize request" in details:
+            return AgentError("Update Claude Code to load MCP servers securely, then retry.", code=-32603)
     return AgentAuthenticationRequired.from_error(error)
 
 
