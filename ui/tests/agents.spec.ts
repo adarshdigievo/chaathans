@@ -563,8 +563,14 @@ test("a concurrent check cannot erase instructions when an updater fails", async
   const instructions=page.locator(".agent-version").filter({hasText:"Codex"});
   await expect(instructions.locator("code")).toHaveText("codex update");
   await expect(instructions.getByRole("button",{name:"Updating Codex"})).toBeDisabled();
+  // Read another section with keyboard focus still on the CLI summary.
+  const summary=page.locator("#agent-updates summary");
+  await summary.focus();
+  await page.locator(".page-scroll").evaluate(el=>el.scrollTop=0);
+  await expect(summary).not.toBeInViewport();
   await page.evaluate(()=>(window as any).finishUpdates["codex.update"](7));
   await expect(page.getByText("Codex update failed")).toBeVisible();
+  await expect(summary).not.toBeInViewport();
   await expect(instructions.locator(".agent-version-numbers")).toContainText("1.1.0");
   await expect(instructions.getByText("beta")).toBeVisible();
   await expect(instructions.locator("code")).toHaveText("codex update");

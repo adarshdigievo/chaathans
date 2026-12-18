@@ -102,8 +102,6 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
     }
     setJobs(current=>[...current.filter(job=>job.action.id!==action.id), {action,agent,name,key,status:"running",finish}]);
   }
-  // Keep the report stable across workspace polls so Settings only scrolls
-  // to the focused summary when the update list actually changes.
   const visible = useMemo(() => {
     if (!report || (!jobs.length && !recovery.length)) return report;
     const agents = [...report.agents];
@@ -168,11 +166,13 @@ export function AgentUpdates({providers, initiallyOpen, onCloseLink}: {
     window.addEventListener("chaathans:focus-agent-updates",revisit);
     return ()=>window.removeEventListener("chaathans:focus-agent-updates",revisit);
   },[initiallyOpen,load]);
+  // Align once when the empty disclosure fills. Later background checks
+  // should leave the reader where they scrolled, even if focus stayed here.
+  const reportReady = report !== undefined;
   useLayoutEffect(()=>{
-    // The short, empty disclosure can hit the end of the page before the rows arrive.
     const summary = section.current?.querySelector("summary");
-    if (report && initiallyOpen && document.activeElement===summary) summary?.scrollIntoView({block:"start"});
-  },[initiallyOpen,report]);
+    if (reportReady && initiallyOpen && document.activeElement===summary) summary?.scrollIntoView({block:"start"});
+  },[initiallyOpen,reportReady]);
   const available = (agent:AgentVersion)=>Number(agent.status==="update_available");
   const agents = report?.agents.slice().sort((a,b)=>available(b)-available(a));
   return <details id="agent-updates" ref={section} className="settings-group" open={open} onToggle={event=>{
