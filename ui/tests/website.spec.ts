@@ -147,10 +147,11 @@ test("header focus follows the visible controls across the menu breakpoint", asy
 });
 
 test.describe("touch navigation in the hero", () => {
+  test.skip(({ browserName }) => browserName !== "chromium", "Touch input uses the Chrome DevTools Protocol.");
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
   // Drive actual touch input so the browser also generates native fling momentum.
-  async function swipe(page: Page, distance: number, flick = false, firstMove?: { x: number; y: number }) {
+  async function swipe(page: Page, distance: number, flick = false, firstMove?: { x: number; y: number }, horizontal = 0) {
     const session = await page.context().newCDPSession(page);
     const y = distance > 0 ? 585 : 160;
     const duration = flick ? 0.06 : 0.36;
@@ -159,7 +160,7 @@ test.describe("touch navigation in the hero", () => {
       for (let i = 0; i <= 4; i++) {
         await session.send("Input.dispatchTouchEvent", {
           type: i ? "touchMove" : "touchStart",
-          touchPoints: [i === 1 && firstMove ? firstMove : { x: 196, y: y - distance * i / 4 }],
+          touchPoints: [i === 1 && firstMove ? firstMove : { x: 196 + horizontal * i / 4, y: y - distance * i / 4 }],
           timestamp: start + duration * i / 4,
         });
       }
@@ -207,6 +208,63 @@ test.describe("touch navigation in the hero", () => {
     await expect(page.locator(".cap").nth(1)).toHaveCSS("opacity", "1");
     await swipe(page, 390, true, { x: 213, y: 570 });
     await expect(page.locator(".cap").nth(2)).toHaveCSS("opacity", "1");
+  });
+
+  test("a mostly sideways flick cannot scroll a middle scene out of view", async ({ page }) => {
+    await page.goto(base);
+    const current = page.getByRole("button", { name: "Trying an idea" });
+    await current.tap();
+    await swipe(page, 60, true, undefined, 70);
+    await expect(current).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    await swipe(page, 120);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("a swipe in the partly visible hero restores it and advances one scene", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "A second check" }).tap();
+    await page.evaluate(() => scrollTo(0, 200));
+    await swipe(page, 135);
+    await expect(page.getByRole("button", { name: "You decide" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("curved swipes on the final scene can go back or continue down the page", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const last = page.getByRole("button", { name: "You decide" });
+    await last.tap();
+    await swipe(page, -200, true, { x: 200, y: 141 });
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    await last.tap();
+    await swipe(page, 200, true, { x: 216, y: 589 });
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("a slightly drifting tap activates the cue and rotation preserves its scene", async ({ page }) => {
+    await page.goto(base);
+    const cue = page.getByRole("button", { name: "Trying an idea" });
+    const box = (await cue.boundingBox())!;
+    const session = await page.context().newCDPSession(page);
+    try {
+      for (const offset of [0, 5]) {
+        await session.send("Input.dispatchTouchEvent", {
+          type: offset ? "touchMove" : "touchStart",
+          touchPoints: [{ x: box.x + box.width / 2 + offset, y: box.y + box.height / 2 + offset }],
+        });
+      }
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally {
+      await session.detach();
+    }
+    await expect(cue).toHaveAttribute("aria-current", "true");
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(cue).toBeHidden();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(cue).toHaveAttribute("aria-current", "true");
+    await expect(page.locator(".cap.on")).toBeInViewport();
   });
 
   test("tapping the last cue lets the next swipe leave the hero", async ({ page }) => {

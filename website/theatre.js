@@ -153,6 +153,7 @@
   const touch = matchMedia("(pointer: coarse)");
   const goTo = (i) => {
     if (touch.matches) {
+      play.scrollIntoView({ block: "start", behavior: "instant" });
       showScene(i);
       return;
     }
@@ -196,14 +197,13 @@
   const tall = matchMedia("(min-height: 600px)");
   // On a touchscreen the scene is independent of scroll position, so native
   // momentum (including a flick back from below) cannot skip through the play.
-  const swipeThreshold = 32;
+  const tapSlop = 10, swipeThreshold = 32;
   let gesture = null;
   play.addEventListener("touchstart", event => {
     gesture = null;
     if (!touch.matches || !tall.matches || event.touches.length !== 1 || window.visualViewport?.scale > 1) return;
-    if (Math.abs(play.getBoundingClientRect().top) > 1) return;
     const { clientX, clientY } = event.touches[0];
-    gesture = { x: clientX, y: clientY, scene: act, moved: false };
+    gesture = { x: clientX, y: clientY, scene: act, captured: false, moved: false };
   }, { passive: true });
   play.addEventListener("touchmove", event => {
     if (!gesture) return;
@@ -219,35 +219,45 @@
     const dy = gesture.y - clientY;
     const next = gesture.scene + Math.sign(dy);
     const across = Math.abs(clientX - gesture.x);
-    // Let the browser scroll past the final scene immediately. At the top
-    // a small downward or sideways wobble can still become a forward flick.
-    if (next >= caps.length || (next < 0 && Math.abs(dy) >= swipeThreshold) ||
-        (across >= swipeThreshold && across >= Math.abs(dy))) {
+    // Keep taps native. Once dragging, contain diagonal movement until we
+    // know which way the finger is travelling.
+    if (Math.hypot(across, dy) < tapSlop) return;
+    const vertical = Math.abs(dy) >= swipeThreshold && Math.abs(dy) > across;
+    if (!gesture.captured && vertical && (next < 0 || next >= caps.length)) {
       gesture = null;
       return;
     }
     event.preventDefault();
-    if (Math.abs(dy) < swipeThreshold) return;
+    gesture.captured = true;
+    if (!vertical) return;
     gesture.moved = true;
-    showScene(next);
+    if (next >= caps.length) {
+      // A curved start already cancelled native scrolling for this touch.
+      $("needs").scrollIntoView({ behavior: calm ? "instant" : "smooth" });
+    } else {
+      goTo(Math.max(0, next));
+    }
   }, { passive: false });
 
   // When the stage would crowd out the text, read all captions in normal page flow.
   function layout() {
     gesture = null;
     const focusedCue = cues.indexOf(document.activeElement);
+    const viewingPlay = play.getBoundingClientRect().bottom > 0;
     play.classList.toggle("staged", tall.matches);
     if (!tall.matches) {
-      act = 0;
       caps.forEach(caption => { caption.inert = false; });
       cues.forEach(cue => cue.removeAttribute("aria-current"));
       if (focusedCue >= 0) {
         const caption = caps[focusedCue];
         caption.tabIndex = -1;
-        caption.focus();
+        caption.focus({ preventScroll: touch.matches && !viewingPlay });
       }
     } else if (touch.matches) {
-      showScene(act);
+      // The short layout moved focus down to the caption. Keep it visible
+      // when the captions collapse back into a single screen.
+      if (viewingPlay && play.contains(document.activeElement)) goTo(act);
+      else showScene(act);
     } else {
       setAct();
     }
@@ -294,6 +304,7 @@
         cues[0].focus({ preventScroll: true });
         goTo(0);
       } else {
+        act = 0;
         caps[0].querySelector("a").focus();
       }
       redraw();
