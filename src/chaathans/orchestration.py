@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import os
 import re
 from collections import OrderedDict
 from pathlib import Path
@@ -409,6 +410,13 @@ def session_binding(store, run, extensions=None):
         ]
     )
     directory = store.directory / "sessions" / chat / key
+    if mode == "review" and os.name == "nt":
+        # CreateProcess rejects a working directory of 260 UTF-16 units, even
+        # when the filesystem accepts it. Reserve the runtime's nested path.
+        launcher = directory / ("0" * 24) / "experiment-agent"
+        if len(str(launcher).encode("utf-16-le")) >= 260 * 2 and not directory.exists():
+            # Only compact the directory name. Keep the full binding for history.
+            directory = directory.with_name(key[:32])
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if mode == "review" and not run.get("helper_of"):
         cwd = review_sources.prepare(store.directory, directory, run["review_digest"])

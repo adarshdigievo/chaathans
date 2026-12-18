@@ -453,7 +453,11 @@ def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, t
     root = native["session_dir"]
     root.mkdir()
     (root / "review-responses.json").write_text(json.dumps(["I'll inspect the files.", "Checking the repository."]))
-    with client(tmp_path / "app", WriterAndReviewer()) as http:
+    data = tmp_path / "app"
+    if os.name == "nt":
+        # Exercise CreateProcess with the fixture reviewer in a deeply nested workspace.
+        data = tmp_path / ("d" * max(3, 120 - len(str(tmp_path))))
+    with client(data, WriterAndReviewer()) as http:
         p = project(http, tmp_path)
         chat = post(http, "/chats", {"project_id": p["id"], "provider": "test"})
         http.patch("/api/projects/" + p["id"], json={"reviewer_profiles":[
