@@ -103,7 +103,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
         ? await bridge!.startProjectDevShell!(devScript.projectId, devScript.revision, term.cols, term.rows)
         : action
         ? await bridge!.startActionTerminal!(action.id, term.cols, term.rows, action.command!)
-        : await bridge!.startShell!(project!.id, term.cols, term.rows);
+        : await bridge!.startShell!(project!.id, term.cols, term.rows, project!.worktree_chat_id);
       id = opened.id;
       if (!alive) { await release(id); return; }
       session.current = id;
@@ -163,7 +163,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
       if (id) void release(id).catch(() => {});
       cleanup?.();
     };
-  }, [attempt, available, bridge, project?.id, action, devScript, request, command, onFinish, autoFocus]);
+  }, [attempt, available, bridge, project?.id, project?.worktree_chat_id, action, devScript, request, command, onFinish, autoFocus]);
 
   async function close() {
     if (!session.current || !bridge?.closeShell) return;
@@ -176,7 +176,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
       <code className={command ? "shell-command" : undefined}>{command || project?.path}</code>
       {project && bridge?.openSystemTerminal && <button className="secondary" disabled={opening} onClick={async () => {
         setOpening(true); setError("");
-        try { await bridge.openSystemTerminal!(project.id); }
+        try { await bridge.openSystemTerminal!(project.id, project.worktree_chat_id); }
         catch { setError("Could not open the system terminal. You can use Start shell here."); }
         finally { setOpening(false); }
       }}><ExternalLink size={14}/>Open in Terminal</button>}

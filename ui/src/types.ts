@@ -71,6 +71,9 @@ export type AgentField =
   | "reviewer_model"
   | "reviewer_effort";
 export interface Project {
+  is_git?: boolean;
+  chat_worktrees?: boolean;
+  worktree_chat_id?: string;
   local_experiments?: "inherit" | "on" | "off";
   experiments_enabled?: boolean;
   github_role_watch?: boolean;
@@ -119,6 +122,7 @@ export function sameRegistryMode(a?: RegistryMode | null, b?: RegistryMode | nul
 }
 
 export interface Chat {
+  worktree?: {path:string; branch:string; project_id:string} | null;
   title_source?: string;
   native_options?: Record<string,string>;
   archive_reason?: string;
@@ -748,13 +752,13 @@ export interface DesktopBridge {
   setPreview?(request: { url: string; revision?: number; bounds: { x: number; y: number; width: number; height: number } | null } | null): Promise<PreviewResult>;
   projectDevScript?(projectId:string):Promise<ProjectDevScript|null>;
   startProjectDevShell?(projectId:string, revision:string, cols:number, rows:number):Promise<{id:string}>;
-  startShell?(projectId: string, cols: number, rows: number): Promise<{ id: string }>;
+  startShell?(projectId: string, cols: number, rows: number, chatId?: string): Promise<{ id: string }>;
   setTerminalChat?(chatId: string | null): Promise<void>;
   onTerminalRequest?(listener: (request: AgentTerminalRequest) => void): () => void;
   startAgentTerminal?(requestId: string, chatId: string, cols: number, rows: number): Promise<{ id: string }>;
   detachAgentTerminal?(sessionId: string): Promise<void>;
   startActionTerminal?(actionId: string, cols: number, rows: number, expectedCommand: string): Promise<{ id: string }>;
-  openSystemTerminal?(projectId: string): Promise<void>;
+  openSystemTerminal?(projectId: string, chatId?: string): Promise<void>;
   readShell?(id: string): Promise<{ data: string; ended: boolean; exitCode?: number | null }>;
   writeShell?(id: string, command: { type: "input"; data: string } | { type: "size"; cols: number; rows: number }): Promise<void>;
   closeShell?(id: string): Promise<void>;

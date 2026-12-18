@@ -53,7 +53,7 @@ from .models import (
     WatchEdit,
 )
 from .paths import git_project
-from . import chat_files, chat_visual, project_picker, source_checkout, visual_attachments
+from . import chat_files, chat_visual, chat_worktrees, project_picker, source_checkout, visual_attachments
 from .store import Problem, Store, now
 from .watches import deadline
 
@@ -469,14 +469,14 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         if run_id := terminal.active_run(identifier):
             run = db().get("run", run_id)
             if run["status"] in {"running", "waiting"} and not run.get("stop_requested"):
-                if run.get("pr_followup") and value.get("launching") is True:
+                if (run.get("pr_followup") or run.get("worktree")) and value.get("launching") is True:
                     from .github_drafts import followup_project
 
                     item = terminal.claimed_item(identifier)
                     try:
                         project = await asyncio.to_thread(followup_project, db(), run)
                         if item.command["directory"] != str(project["path"]):
-                            raise Problem(409, "The requested terminal folder differs from this chat’s PR worktree.")
+                            raise Problem(409, "The requested terminal folder differs from this chat’s worktree.")
                     except Problem as exc:
                         if not item.result.done():
                             item.result.set_result({"error": str(exc)})
@@ -646,8 +646,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return result
 
     @app.get("/api/projects/{identifier}")
-    async def project(identifier: str):
-        return db().get("project", identifier)
+    async def project(identifier: str, chat_id: str | None = None):
+        entry = db().get("project", identifier)
+        return await chat_worktrees.for_chat(db(), entry, chat_id) if chat_id is not None else entry
 
     @app.post("/api/projects/{identifier}/check-permissions")
     async def check_project_permissions(identifier: str, request: ProjectPermissionCheck):
@@ -656,10 +657,10 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         await host().check_permission_support(request.provider, request.permission_mode)
         return {}
 
-    async def inspect(identifier, method, *args):
+    async def inspect(identifier, method, *args, chat_id=None):
         from . import project_inspect
 
-        entry = db().get("project", identifier)
+        entry = await project(identifier, chat_id)
         try:
             return await asyncio.to_thread(getattr(project_inspect, method), entry["path"], *args)
         except (FileNotFoundError, NotADirectoryError) as exc:
@@ -672,16 +673,16 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             raise Problem(400, str(exc)) from exc
 
     @app.get("/api/projects/{identifier}/files")
-    async def project_files(identifier: str, path: str = ""):
-        return await inspect(identifier, "list_files", path)
+    async def project_files(identifier: str, path: str = "", chat_id: str | None = None):
+        return await inspect(identifier, "list_files", path, chat_id=chat_id)
 
     @app.get("/api/projects/{identifier}/file")
-    async def project_file(identifier: str, path: str):
-        return await inspect(identifier, "read_file", path)
+    async def project_file(identifier: str, path: str, chat_id: str | None = None):
+        return await inspect(identifier, "read_file", path, chat_id=chat_id)
 
     @app.get("/api/projects/{identifier}/screenshot")
-    async def project_screenshot(identifier: str, path: str):
-        data, mime = await inspect(identifier, "read_image", path)
+    async def project_screenshot(identifier: str, path: str, chat_id: str | None = None):
+        data, mime = await inspect(identifier, "read_image", path, chat_id=chat_id)
         return Response(data, media_type=mime)
 
     @app.get("/api/runs/{identifier}/screenshots/{digest}")
@@ -693,12 +694,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return Response(row[1], media_type=row[0])
 
     @app.get("/api/projects/{identifier}/diff")
-    async def project_diff(identifier: str, path: str, scope: str = "all", base: str = ""):
-        return await inspect(identifier, "diff", path, scope, base)
+    async def project_diff(identifier: str, path: str, scope: str = "all", base: str = "", chat_id: str | None = None):
+        return await inspect(identifier, "diff", path, scope, base, chat_id=chat_id)
 
     @app.get("/api/projects/{identifier}/changes")
-    async def project_changes(identifier: str, base: str = ""):
-        return await inspect(identifier, "changes", base)
+    async def project_changes(identifier: str, base: str = "", chat_id: str | None = None):
+        return await inspect(identifier, "changes", base, chat_id=chat_id)
 
     @app.post("/api/suggestions/{identifier}/start")
     async def start_suggestion(identifier: str):
@@ -730,12 +731,13 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.post("/api/chats", status_code=201)
     async def create_chat(request: ChatCreate):
-        if request.project_id:
-            db().get("project", request.project_id)
+        entry = db().get("project", request.project_id) if request.project_id else None
         values = request.model_dump()
         if "title" in request.model_fields_set:
             values["title_source"] = "manual"
         await host().configure_permissions({}, values)
+        if entry and (binding := await chat_worktrees.create(db().directory, entry)):
+            values["worktree"] = binding
         return db().add("chat", **values, archived=False, origin="user", author="You")
 
     @app.get("/api/search/messages")
@@ -842,6 +844,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             if model_edit:
                 transcript.record_selection(db(), current, delta, defaults, selection_names)
             if "project_id" in delta and delta["project_id"] != current.get("project_id"):
+                delta["worktree"] = None
                 chat_lifecycle.detach_side_chats(db(), identifier)
             if (delta.get("archived") and not current.get("archived")) or (
                 "project_id" in delta and delta["project_id"] != current.get("project_id")

@@ -30,7 +30,9 @@ type FileResult = Stats & { content: string; size?: number; truncated: boolean; 
 const groups: [Scope, string][] = [["staged", "Staged"], ["unstaged", "Unstaged"], ["untracked", "Untracked"], ["committed", "Committed"]];
 const gitStatus: Record<string, string> = { A:"Added", M:"Modified", D:"Deleted", R:"Renamed", T:"Type changed", U:"Unmerged", "?":"Untracked" };
 
-function useRead<T>(path: string | null, revision: number) {
+function useRead<T>(project: Project, endpoint: string | null, revision: number) {
+  const path = endpoint && "/projects/" + encodeURIComponent(project.id) + endpoint
+    + (project.worktree_chat_id ? (endpoint.includes("?") ? "&" : "?") + "chat_id=" + encodeURIComponent(project.worktree_chat_id) : "");
   const [result, setResult] = useState<{ path: string; revision: number; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;
@@ -143,9 +145,8 @@ function FileBrowser({ project, initialPath, initialLine }: { project: Project; 
   useLayoutEffect(()=>{ if (position) position.files = {dir,file,raw}; },[position,dir,file,raw]);
   const markdown = /\.(md|markdown)$/i.test(file);
   const [revision, refresh] = useState(0);
-  const base = "/projects/" + encodeURIComponent(project.id);
-  const list = useRead<Listing>(base + "/files?path=" + encodeURIComponent(dir), revision);
-  const body = useRead<FileResult>(file ? base + "/file?path=" + encodeURIComponent(file) : null, revision);
+  const list = useRead<Listing>(project, "/files?path=" + encodeURIComponent(dir), revision);
+  const body = useRead<FileResult>(project, file ? "/file?path=" + encodeURIComponent(file) : null, revision);
   const components = dir.split("/").filter(Boolean);
   function openDir(path: string) { setFile(""); setDir(path); }
   return <section className="project-surface" aria-label="Project files">
@@ -249,16 +250,15 @@ function GitDiff({ project, initialPath, onDraft }: { project: Project; initialP
   const diffId = useId();
   const [baseRef, setBaseRef] = useState(position?.changes?.baseRef ?? "");
   useLayoutEffect(()=>{ if (position) position.changes = {selection,filter,baseRef}; },[position,selection,filter,baseRef]);
-  const base = "/projects/" + encodeURIComponent(project.id);
-  const working = useRead<Changes>(base + "/changes", revision);
-  const compared = useRead<Changes>(baseRef ? base + "/changes?base=" + encodeURIComponent(baseRef) : null, revision);
+  const working = useRead<Changes>(project, "/changes", revision);
+  const compared = useRead<Changes>(project, baseRef ? "/changes?base=" + encodeURIComponent(baseRef) : null, revision);
   const listing = baseRef ? compared : working;
   const changes = listing?.data;
   const entries = groups.flatMap(([scope]) => (changes?.groups[scope] || []).map(item => ({ ...item, scope })));
   const query = filter.trim().normalize("NFC").toLowerCase();
   const visible = query ? entries.filter(item => [item.path, item.previous_path].some(path => path && displayPath(path).normalize("NFC").toLowerCase().includes(query))) : entries;
   const active = entries.find(item => item.path === selection.path && (!selection.scope || item.scope === selection.scope));
-  const file = useRead<FileResult>(active ? base + "/diff?path=" + encodeURIComponent(active.path) + "&scope=" + active.scope
+  const file = useRead<FileResult>(project, active ? "/diff?path=" + encodeURIComponent(active.path) + "&scope=" + active.scope
     + (baseRef ? "&base=" + encodeURIComponent(baseRef) : "") : null, revision);
   const comparison = changes?.comparison;
   const outdated = comparison && file?.data?.comparison && (comparison.from_oid !== file.data.comparison.from_oid || comparison.to_oid !== file.data.comparison.to_oid);
@@ -292,6 +292,8 @@ function GitDiff({ project, initialPath, onDraft }: { project: Project; initialP
         <IconButton label="Refresh changes" icon={RotateCw} onClick={() => {setViewed({}); refresh(n => n + 1);}}/>
       </div>
     </header>
+    {project.worktree_chat_id && !comparison && working?.data?.branches?.head &&
+      <p className="meta">Chat branch <code>{working.data.branches.head}</code></p>}
     {comparison && <p className="meta">Committed changes on <code>{comparison.head || comparison.to_oid.slice(0, 10)}</code> since its common ancestor with <code>{comparison.base}</code> (<code>{comparison.from_oid.slice(0, 10)}</code>).</p>}
     {working?.data?.branches?.truncated && <p className="meta">Showing the first available branch references.</p>}
     {!changes ? <Loading error={listing?.error} /> : !changes.is_git ? <p className="meta">This project does not use Git.</p>
