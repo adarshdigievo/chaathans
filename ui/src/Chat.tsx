@@ -1666,8 +1666,7 @@ export function Composer({
   seed,
   initialDraft,
   initialContext,
-  busy: sending,
-  loadingChat,
+  busy,
   related,
   projects,
   projectId,
@@ -1712,7 +1711,6 @@ export function Composer({
   initialContext?: string[];
   seed: { key: number; text: string; context?: string[]; appendTo?: string; onlyIfEmpty?: boolean } | null;
   busy: boolean;
-  loadingChat: boolean;
   /** Other chats the user may attach as context for the next turn. */
   related: Chat[];
   projects: Project[];
@@ -1744,8 +1742,7 @@ export function Composer({
   }
   const fileInput = useRef<HTMLInputElement>(null);
   const draft = useDraftFiles(scope);
-  const restoring = loadingChat || !draft.ready;
-  const busy = sending || loadingChat;
+  const restoring = !draft.ready;
   async function saveSelection(chosen: string, value: AgentSelection, names: AgentSelection) {
     if (persistSelection) await persistSelection(chosen, value, names);
     else if (chosen !== provider && requested === "full") await changePermission("auto");
