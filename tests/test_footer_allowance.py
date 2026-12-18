@@ -1,6 +1,11 @@
 import asyncio
 import json
+import os
 import subprocess
+import sys
+from pathlib import Path
+
+import pytest
 
 from chaathans import acp_allowance, agent_runtime, antigravity_quota, copilot_adapter
 from chaathans.acp_allowance import copilot_event, copilot_subscription
@@ -205,3 +210,66 @@ def test_settings_snapshot_uses_discovered_identity_without_quota_calls(tmp_path
         runtime.account = "second"
         assert "claude" not in http.get("/api/state").json()["allowances"]
         assert runtime.reads == ["claude"]
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_native_usage_from_provider_list_to_footer(tmp_path, monkeypatch, provider):
+    # Exercise discovery, account binding and the real subprocess and HTTP paths
+    # without requiring a subscription or sending a model prompt.
+    auth = tmp_path / "auth.json"
+    auth.write_text("{}")
+    monkeypatch.setattr(agent_runtime, "ADAPTERS", {provider: agent_runtime.ADAPTERS[provider]})
+    monkeypatch.setattr(agent_runtime, "STATUS_CACHE", {})
+    monkeypatch.setattr(agent_runtime, "_CODEX_SIGNIN_CACHE", {})
+    monkeypatch.setattr(agent_runtime, "executable", lambda name: sys.executable)
+    monkeypatch.setattr(agent_runtime, "entry", lambda name: Path(__file__))
+    monkeypatch.setattr(agent_runtime, "agents_dir", lambda: tmp_path)
+    monkeypatch.setattr(agent_runtime, "codex_auth_file", lambda: auth)
+    run = subprocess.run
+    spawn = asyncio.create_subprocess_exec
+    probes = []
+
+    def status(argv, **kwargs):
+        if argv[1:] == ["login", "status"]:
+            output = b"Logged in using ChatGPT"
+        elif argv[1:] == ["auth", "status", "--json"]:
+            output = b'{"loggedIn":true,"authMethod":"claude.ai","accountUuid":"fixture"}'
+        else:
+            return run(argv, **kwargs)
+        return subprocess.CompletedProcess(argv, 0, output, b"")
+
+    async def probe(*argv, **kwargs):
+        directory = Path(kwargs["cwd"])
+        probes.append(directory)
+        if provider == "codex":
+            assert argv[1:] == ("app-server", "--listen", "stdio://")
+            assert Path(kwargs["env"]["CODEX_HOME"]) == directory
+            link = directory / "auth.json"
+            assert link.samefile(auth) and link.is_symlink() == (os.name != "nt")
+            script = """
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "initialized":
+        continue
+    result = {"initialize": {}, "account/read": {"account": {"type": "chatgpt"}},
+              "account/rateLimits/read": {"rateLimits": {"primary": {"usedPercent": 23}}}}[request["method"]]
+    print(json.dumps({"id": request["id"], "result": result}), flush=True)
+"""
+        else:
+            assert Path(argv[1]).name == "claude_usage.cjs"
+            assert kwargs["env"]["CLAUDE_CODE_SAFE_MODE"] == "1"
+            script = """print('{"five_hour":{"utilization":23}}')"""
+        return await spawn(sys.executable, "-I", "-c", script, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", status)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    with client(tmp_path / "host", agent_runtime) as http:
+        row, = http.get("/api/state").json()["providers"]
+        assert row["allowance_supported"] and row["allowance_account"]
+        result = http.get("/api/allowances/" + provider).json()
+        assert result["status"] == "fresh"
+        assert result["report"]["windows"][0]["remaining_percent"] == 77
+        assert http.get("/api/state").json()["allowances"][provider] == result["report"]
+        assert len(probes) == 1 and not probes[0].exists()
+        assert auth.read_text() == "{}"
