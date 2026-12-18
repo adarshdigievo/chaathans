@@ -37,6 +37,9 @@ jobs:
         with:
           version: '0.13.9'
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
+      - name: Test native command images with AppKit
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/test_browser_evidence.py
 
   test:
     name: Python ${{ matrix.python }}

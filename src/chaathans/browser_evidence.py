@@ -155,24 +155,38 @@ def prompt_blocks(text, images, image_capable):
     return blocks
 
 
+def _mac_command_image(status, output):
+    """Draw locally. Launching installed Chrome can trigger macOS App Management alerts."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    # The script is fixed. Command output goes only to stdin, never into code or process arguments.
+    script = Path(__file__).with_name("command_output.js")
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/osascript", "-l", "JavaScript", script],
+            input=json.dumps({"status": status, "output": output}).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError("Rendering the command output timed out.") from None
+    if proc.returncode or image_type(proc.stdout) != "image/png":
+        raise ValueError("Could not render the command output on this Mac.")
+    return proc.stdout
+
+
 def capture_output(result):
-    """Photograph a bounded, escaped command transcript with a fresh local browser profile."""
+    """Render a bounded, redacted transcript without capturing the user's screen."""
     import html
     import os
     import shutil
     import subprocess
+    import sys
     import tempfile
     from pathlib import Path
     from .acp_workspace import SECRET
 
-    candidates = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                  "/Applications/Chromium.app/Contents/MacOS/Chromium"]
-    if os.name == "nt":
-        candidates += [str(Path(os.environ[k]) / "Google/Chrome/Application/chrome.exe")
-                       for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if k in os.environ]
-    browser = next((item for item in candidates if Path(item).is_file()), None) or shutil.which("chromium") or shutil.which("google-chrome")
-    if not browser:
-        raise ValueError("Chrome or Chromium is required to capture command output on this host.")
     output = SECRET.sub("[redacted]", result.get("output", "")).strip()
     shown = "\n".join(line[:160] for line in output.splitlines()[:30])[:6000]
     status = "Timed out" if result.get("timed_out") else f"Exit {result.get('exit_code')}"
@@ -180,6 +194,16 @@ def capture_output(result):
         status += " · HTTP " + ", ".join(str(s) for s in statuses)
     if shown != output or result.get("truncated"):
         status += " · Output excerpt"
+    if sys.platform == "darwin":
+        return _mac_command_image(status, shown)
+
+    candidates = []
+    if os.name == "nt":
+        candidates = [str(Path(os.environ[k]) / "Google/Chrome/Application/chrome.exe")
+                      for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if k in os.environ]
+    browser = next((item for item in candidates if Path(item).is_file()), None) or shutil.which("chromium") or shutil.which("google-chrome")
+    if not browser:
+        raise ValueError("Chrome or Chromium is required to capture command output on this host.")
     with tempfile.TemporaryDirectory(prefix="chaathans-output-") as temp:
         root = Path(temp)
         document = root / "output.html"
