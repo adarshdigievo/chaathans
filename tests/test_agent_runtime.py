@@ -223,6 +223,30 @@ def native(tmp_path, monkeypatch):
     }
 
 
+def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    cleanup = runtime.tempfile.TemporaryDirectory.cleanup
+    attempts = []
+
+    def locked_once(directory):
+        if "chaathans-connection-" in directory.name:
+            attempts.append(directory.name)
+            if len(attempts) == 1:
+                error = PermissionError("Sharing violation")
+                error.winerror = 32
+                raise error
+        cleanup(directory)
+
+    monkeypatch.setattr(runtime.tempfile.TemporaryDirectory, "cleanup", locked_once)
+    assert asyncio.run(runtime.inspect_connection("claude"))["models"] == 1
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert not os.path.exists(attempts[0])
+    methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert methods.count("session/new") == 1
+
+
 def test_claude_connection_with_older_installed_cli(native, tmp_path):
     from test_core_api import Runtime, client
 

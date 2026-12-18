@@ -2698,13 +2698,30 @@ async def discover_options(provider, model="", review=False):
         await probe.close()
 
 
+@contextlib.asynccontextmanager
+async def connection_directory():
+    temp = tempfile.TemporaryDirectory(prefix="chaathans-connection-")
+    try:
+        yield Path(temp.name).resolve()
+    finally:
+        # On Windows an exiting CLI child can briefly hold the working directory.
+        # Retry only cleanup, without opening another session or repeating sign-in.
+        for delay in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                temp.cleanup()
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) != 32:
+                    raise
+                await asyncio.sleep(delay)
+
+
 async def inspect_connection(provider, registered=None, *, registry_agent=None, auth_method=None):
     """Open a new ACP session without sending a turn or loading project content."""
     async def discard(_event):
         pass
 
-    with tempfile.TemporaryDirectory(prefix="chaathans-connection-") as temp:
-        scratch = Path(temp).resolve()
+    async with connection_directory() as scratch:
         project = scratch / "empty"
         project.mkdir(mode=0o700)
         session = Session(provider, project, scratch, False, False, {"command_preview": True})
