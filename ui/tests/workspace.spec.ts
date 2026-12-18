@@ -491,6 +491,51 @@ test.describe("streamed chat chronology", () => {
 });
 test.describe("workspace recovery", () => {
   test.use({fixtureAgent: true});
+  test("opening a saved chat waits for its transcript before showing the composer", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const baseUrl = new URL("/api/", page.url()).href;
+    const chat = await (await page.request.post(baseUrl + "chats", {data:{title:"Saved conversation", provider:"test"}})).json();
+    const prompt = "A message from earlier";
+    expect((await page.request.post(baseUrl + "chats/" + chat.id + "/messages", {data:{content:prompt}})).ok()).toBeTruthy();
+    await page.reload();
+    const composer = page.getByRole("textbox", {name:"Message", exact:true});
+    await expect(composer).toBeEditable();
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/chats/" + chat.id, async route => {
+      await pending;
+      await route.continue();
+    });
+    const opening = page.getByText("Opening chat…", {exact:true});
+    try {
+      await page.getByRole("button", {name:"Saved conversation", exact:true}).click();
+      await expect(opening).toBeVisible();
+      await expect(composer).toBeHidden();
+    } finally {
+      release();
+    }
+    await expect(page.locator(".transcript .message.user").getByText(prompt, {exact:true})).toBeVisible();
+    await expect(opening).toBeHidden();
+    await expect(composer).toBeEditable();
+  });
+
+  test("restoring the last conversation skips the new chat screen", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const url = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(url, {data:{title:"Restore me", provider:"test"}})).json();
+    await page.addInitScript(id => {
+      localStorage.setItem("chaathans.lastRoute", "#/chat?id=" + id);
+      // Catch even a single render before the browser dispatches hashchange.
+      new MutationObserver(() => {
+        if (document.querySelector(".chat-view.fresh")) sessionStorage.setItem("saw-new-chat", "yes");
+      }).observe(document, {childList:true, subtree:true});
+    }, chat.id);
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp("#/chat\\?id=" + chat.id + "$"));
+    await expect(page.getByRole("textbox", {name:"Message", exact:true})).toBeEditable();
+    expect(await page.evaluate(() => sessionStorage.getItem("saw-new-chat"))).toBeNull();
+  });
   test("a failed refresh keeps the transcript and unsent draft through manual reconnect", async ({page, workspace}) => {
     await page.addInitScript(() => Object.defineProperty(window, "chaathansDesktop", {value: {
       platform: "darwin", reconnectWorkspace: async () => { sessionStorage.setItem("host-retried", "yes"); },

@@ -308,6 +308,8 @@ export function App() {
             d.chats.some((c) => saved.includes(c.id))
           ) {
             location.hash = saved;
+            // Restore the route with the first workspace snapshot, before hashchange fires.
+            setRoute(routeFromHash());
             return;
           }
         }
@@ -790,7 +792,8 @@ export function App() {
       : lostConnection(readError) ? "Connection to the workspace service was interrupted. Checking again automatically."
         : readError?.message;
   // A temporary read failure should leave a loaded conversation and its controls mounted.
-  const keepTranscript = detail?.id === route.id && detailError instanceof RequestError &&
+  const hasTranscript = detail !== null && detail.id === route.id;
+  const keepTranscript = hasTranscript && detailError instanceof RequestError &&
     (lostConnection(detailError) || detailError.status >= 500);
   const notice = workspaceNotice || (keepTranscript ? "This chat could not refresh. Showing its last update." : "");
   const retryButton = <button type="button" className="secondary" disabled={reconnecting} onClick={retryWorkspace}>
@@ -1213,7 +1216,7 @@ export function App() {
               <Empty icon={CircleAlert} title="Could not open chat">
                 {detailError.message}
               </Empty>
-            ) : detail?.id === route.id && detail ? (
+            ) : hasTranscript ? (
               <Transcript key={"transcript-" + detail.id} detail={detail} data={data} decision={route.decision} message={route.message} run={route.run} check={route.check} changed={actions.sync} report={setToast}
                 onQuote={chat && !chat.archived ? text => setSeed({key: Date.now(), text, appendTo: chat.id}) : undefined}
                 emptySetup={detail.suggestion_id ? <>
@@ -1221,10 +1224,13 @@ export function App() {
                   <SuggestionSources sources={detail.suggestion_sources || []} data={data} go={go} scope={detail.project_id}/>
                 </> : undefined} />
             ) : (
-              <div className="empty-line">Opening chat…</div>
+              <div className="chat-opening" role="status">
+                <LoaderCircle className="spin" size={16} aria-hidden="true" />
+                Opening chat…
+              </div>
             )}
             {chat && !chat.archived && <div className="terminal-notice" ref={setTerminalNotice}/>}
-            {route.view === "chat" && chat?.archived ? <div className="archived-chat-bar"><span>Archived chat</span>
+            {(route.view === "new" || hasTranscript) && (chat?.archived ? <div className="archived-chat-bar"><span>Archived chat</span>
               <ArchiveAction chat={chat} complete={()=>restoreChat(chat.id)}/></div> : <Composer
               footerRef={setComposerFooter}
               signInNotice={disabledAgent || allAgentsDisabled ? <p className="compose-session-notice">
@@ -1287,7 +1293,6 @@ export function App() {
               initialContext={suggestionDraft?.suggestion_sources?.filter(source => source.kind === "chat" &&
                 visibleChats.some(c => c.id === source.id && c.id !== suggestionDraft.id && c.project_id === suggestionDraft.project_id)).map(source => source.id)}
               busy={sending}
-              loadingChat={route.view === "chat" && detail?.id !== route.id}
               promptHistory={route.view === "chat" && detail?.id === route.id && data.preferences.next_prompt_suggestions !== false
                 && !disabledAgent && !allAgentsDisabled && !reconnect
                 && !data.approvals.some(item => item.chat_id === route.id && actionableApproval(item))
@@ -1296,7 +1301,7 @@ export function App() {
               related={visibleChats.filter((c) => c.id !== chat?.id)}
               projects={data.projects}
               projectId={activeProjectId || null}
-            />}
+            />)}
             {route.view === "new" && (
               <div className="starters">
                 {project ? (
