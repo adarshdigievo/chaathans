@@ -80,6 +80,7 @@ class SourceCheckout(Input):
 
 
 class ProjectEdit(Input):
+    chat_worktrees: bool = Field(default=True, strict=True)
     local_experiments: Literal["inherit", "on", "off"] = "inherit"
     github_role_watch: bool = Field(default=True, strict=True)
     sidebar_hidden: bool = Field(default=False, strict=True)

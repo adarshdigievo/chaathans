@@ -57,7 +57,7 @@ def open_side_chat(store, chat_id):
             (chat_id,),
         )
         settings = {k: parent[k] for k in ("provider", "model", "effort", "permission_mode",
-                                             "permission_provider") if k in parent}
+                                             "permission_provider", "worktree") if k in parent}
         return store.add("chat", title="New chat", origin="user", author="You", archived=False,
                          project_id=parent.get("project_id"), parent_chat_id=chat_id, **settings)
 

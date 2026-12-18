@@ -1,0 +1,140 @@
+"""Exercise chat routing via the HTTP API with real linked Git worktrees."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from chaathans import drafts
+from chaathans.native_extensions import record_proposal
+from chaathans.paths import digest
+from test_core_api import Runtime, client, eventually, post
+from test_git_actions import repo, run as git
+from test_github_followup_worktrees import completed
+
+
+def turn(http, chat, text="Read the checkout"):
+    return completed(http, post(http, f"/chats/{chat['id']}/messages", {
+        "content": text, "provider": "test",
+    })["run"])
+
+
+def test_new_chats_keep_their_own_branches_and_indexes_across_restart(repo, tmp_path):
+    (repo / "a.py").write_text("staged on main\n")
+    git(repo, "add", "a.py")
+    (repo / "a.py").write_text("local changes\n")
+    (repo / "other.py").write_text("untracked\n")
+    data = tmp_path / "store"
+    runtime = Runtime()
+    with client(data, runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(post, http, "/chats", {"project_id": project["id"]}) for _ in range(2)]
+            chats = [job.result() for job in jobs]
+        first = turn(http, chats[0], "write example")
+        turn(http, chats[1])
+        a, b = [Path(call["cwd"]) for call in runtime.calls]
+        assert len({repo, a, b}) == 3
+        assert (a / "example.py").is_file() and not (b / "example.py").exists()
+        for root, chat in zip((a, b), chats):
+            assert (root / "a.py").read_text() == "original\n"
+            assert not (root / "other.py").exists()
+            assert git(root, "branch", "--show-current") == chat["worktree"]["branch"]
+            assert git(root, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+        assert chats[0]["worktree"]["branch"] != chats[1]["worktree"]["branch"]
+        store = http.app.state.host.store
+        change = record_proposal(store, store.get("run", first["id"]), {
+            "tool": "draft_git_action", "arguments": {"action": "stage", "paths": ["example.py"]},
+        })
+        url = "/api/projects/" + project["id"]
+        params = {"chat_id": chats[0]["id"]}
+        assert Path(http.get(url, params=params).json()["path"]) == a
+        assert Path(http.get(url).json()["path"]) == repo
+        directory = tmp_path / "other"
+        directory.mkdir()
+        other = post(http, "/projects", {"path": str(directory)})
+        assert http.get("/api/projects/" + other["id"], params=params).status_code == 409
+        assert http.get(url + "/file", params={**params, "path": "example.py"}).is_success
+        assert http.get(url + "/file", params={"chat_id": chats[1]["id"], "path": "example.py"}).status_code == 404
+        assert "example.py" in http.get(url + "/changes", params=params).text
+        assert "value = 3" in http.get(url + "/diff", params={**params, "path": "example.py", "scope": "untracked"}).text
+    with client(data, runtime) as http:
+        post(http, "/approvals/" + change["approval_id"] + "/approve")
+        assert git(a, "show", ":example.py") == "value = 3"
+        assert not git(b, "status", "--porcelain")
+        git(a, "-c", "commit.gpgsign=false", "commit", "-m", "Chat edit")
+        turn(http, chats[0])
+        side = post(http, f"/chats/{chats[0]['id']}/side-chat")
+        turn(http, side)
+        assert all(Path(call["cwd"]) == a for call in runtime.calls[-2:])
+    assert git(repo, "branch", "--show-current") == "main"
+    assert git(repo, "show", ":a.py") == "staged on main"
+    assert (repo / "a.py").read_text() == "local changes\n"
+    assert not (repo / "example.py").exists()
+
+
+def test_wrong_branch_blocks_run_and_inspection_without_fallback(repo, tmp_path):
+    runtime = Runtime()
+    with client(tmp_path / "store", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        work = Path(chat["worktree"]["path"])
+        git(work, "switch", "-c", "other-task")
+        run = post(http, f"/chats/{chat['id']}/messages", {"content": "write example", "provider": "test"})["run"]
+        eventually(lambda: http.get("/api/runs/" + run["id"]).json()["status"] == "blocked")
+        assert not runtime.calls
+        assert not (repo / "example.py").exists()
+        assert http.get(f"/api/projects/{project['id']}/files", params={"chat_id": chat["id"]}).status_code == 409
+
+
+def test_opt_out_and_existing_chats_keep_their_folder(repo, tmp_path):
+    runtime = Runtime()
+    with client(tmp_path / "store", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        url = "/api/projects/" + project["id"]
+        http.patch(url, json={"chat_worktrees": False}).raise_for_status()
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        http.patch(url, json={"chat_worktrees": True}).raise_for_status()
+        turn(http, chat)
+        assert Path(runtime.calls[-1]["cwd"]) == repo
+        other = post(http, "/chats", {"project_id": project["id"]})
+        assert Path(other["worktree"]["path"]) != repo
+
+
+def test_approved_file_edit_targets_only_the_chat_checkout(repo, tmp_path):
+    with client(tmp_path / "store") as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        http.patch("/api/projects/" + project["id"], json={"file_edits": "review"}).raise_for_status()
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        store = http.app.state.host.store
+        writer = store.get("run", turn(http, chat)["id"])
+        work = Path(chat["worktree"]["path"])
+        event = {"path": "a.py", "content": "reviewed change\n", "base_sha256": digest((work / "a.py").read_bytes())}
+        proposal = drafts.create_draft(store, writer, event)
+        assert proposal["status"] == "pending"
+        applied = post(http, "/approvals/" + proposal["id"] + "/approve")
+        assert Path(applied["applied_checkout"]) == work
+        assert (work / "a.py").read_text().strip() == "reviewed change"
+        assert not git(repo, "status", "--porcelain")
+        assert (repo / "a.py").read_text().strip() == "original"
+
+
+def test_plain_and_unborn_repositories_and_failed_creation(tmp_path, monkeypatch):
+    from chaathans import github_worktrees
+    from chaathans.store import Problem
+
+    folder = tmp_path / "project"
+    folder.mkdir()
+    with client(tmp_path / "store") as http:
+        project = post(http, "/projects", {"path": str(folder)})
+        values = {"project_id": project["id"]}
+        assert not post(http, "/chats", values).get("worktree")
+        git(folder, "init", "-b", "main")
+        assert not post(http, "/chats", values).get("worktree")
+        git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "First commit")
+
+        def fail(*args):
+            raise Problem(409, "Git failed")
+
+        monkeypatch.setattr(github_worktrees, "add_worktree", fail)
+        response = http.post("/api/chats", json=values)
+        assert response.status_code == 409 and "worktree" in response.text
+        assert len(http.app.state.host.store.items("chat", project_id=project["id"])) == 2

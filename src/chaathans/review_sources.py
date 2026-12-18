@@ -74,7 +74,7 @@ def legacy_reference(store, writer):
         from .orchestration import verified_pr_fixture
         return save(store.directory, files, "Original captured source supplied to the background writer, before its changes.",
                     verified_pr=bool(verified_pr_fixture(store, writer)))
-    if writer.get("pr_followup"):
+    if writer.get("pr_followup") or writer.get("worktree"):
         # The local binding may have moved to another PR since that turn.
         return None
     if writer.get("project_id"):

@@ -170,9 +170,10 @@ def test_parallel_owner_followups_read_their_approved_checkouts_after_restart(re
             assert comment in call["prompt"]
             assert all(other not in call["prompt"] for i, other in cases if i != number)
         plain = completed(http, plain_run)
-        assert plain["summary"] == "unfinished main work"
+        assert plain["summary"] == "original"
         ordinary_call, = [call for call in reader.calls if call["session_key"] == plain["session_key"]]
-        assert ordinary_call["source"].resolve() == repo.resolve()
+        assert ordinary_call["source"].resolve() == Path(ordinary["worktree"]["path"])
+        assert ordinary_call["source"].resolve() != repo.resolve()
         assert all(comment not in ordinary_call["prompt"] for _, comment in cases)
         side = post(http, f"/chats/{chats[22]['id']}/side-chat")
         sidebar = completed(http, send(http, side, "What does the change in this PR do?"))

@@ -247,4 +247,12 @@ def register(app, db):
             if pair := await asyncio.to_thread(imported_pull_request, native):
                 return await exact(identity(*pair))
         project = store.get("project", chat["project_id"]) if chat.get("project_id") else None
+        if chat.get("worktree") and project:
+            from . import chat_worktrees
+            try:
+                project = await chat_worktrees.for_chat(store, project, identifier)
+            except Problem:
+                return await exact(None)
+            result = await branch(project)
+            return {**result, "chat_linked": bool(result["pull_request"])}
         return await branch(project, native)
