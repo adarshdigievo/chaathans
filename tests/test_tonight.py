@@ -58,7 +58,7 @@ def test_saved_background_limit_survives_restart_and_controls_dispatch(tmp_path)
 
 
 @pytest.mark.parametrize("chat_starts_first", [False, True])
-def test_interactive_chat_shares_a_full_background_pool(tmp_path, chat_starts_first):
+def test_interactive_chats_start_with_a_full_background_pool(tmp_path, chat_starts_first):
     with client(tmp_path, Research("wait")) as http:
         assert http.get("/api/state").json()["preferences"]["background_concurrency"] == 3
         first = post(http, "/chats", {})
@@ -85,22 +85,24 @@ def test_interactive_chat_shares_a_full_background_pool(tmp_path, chat_starts_fi
             front = send(first)
         eventually(lambda: status(front) == "running")
         next_front = send(second)
-        assert status(next_front) == "queued"
-        post(http, f"/runs/{front}/cancel")
         eventually(lambda: status(next_front) == "running")
+        assert status(front) == "running"
         assert sum(p["status"] == "running" for p in plans(http)) == 3
 
 
-@pytest.mark.parametrize("interactive,background", [(2, 2), (3, 1)])
-def test_background_work_can_fill_free_capacity_during_interactive_chats(tmp_path, interactive, background):
+@pytest.mark.parametrize("background", [1, 3])
+def test_interactive_chats_do_not_consume_background_capacity(tmp_path, background):
     with client(tmp_path, Research("wait")) as http:
-        for _ in range(interactive):
+        http.patch("/api/preferences", json={"background_concurrency": background}).raise_for_status()
+        for _ in range(4):
             chat = post(http, "/chats")
             run = post(http, f"/chats/{chat['id']}/messages", {"content": "Check this fixture"})["run"]
             eventually(lambda: http.get("/api/runs/" + run["id"]).json()["status"] == "running")
+        assert http.app.state.host.helper_has_capacity()
         for number in range(background + 1):
             post(http, "/tonight", {"instruction": f"Read fixture {number}", "ends_at": later(hours=1)})
         eventually(lambda: sorted(p["status"] for p in plans(http)) == ["queued"] + ["running"] * background)
+        assert not http.app.state.host.helper_has_capacity()
 
 
 @pytest.mark.parametrize("use_project", [False, True])
