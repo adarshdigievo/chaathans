@@ -1053,7 +1053,7 @@ class Host:
     def launch(self, run):
         identifier = run["id"]
         self.cancel_events[identifier] = asyncio.Event()
-        self.store.update("run", identifier, status="running", started_at=run.get("started_at") or now(),
+        self.store.update("run", identifier, status="running", steering=False, started_at=run.get("started_at") or now(),
                           **({"network_retry_at": None, "summary": ""} if run.get("network_retry_at") else {}),
                           **({"notebook_result": None} if run.get("notebook_target") else {}))
         task = asyncio.create_task(self.execute(identifier))
@@ -1559,6 +1559,7 @@ class Host:
                 raise Problem(
                     409,
                     "This run cannot accept a correction right now. Queue the message to send it next.",
+                    code="steering_unavailable",
                 )
             with store.transaction():
                 msg = store.add(
@@ -2476,7 +2477,6 @@ class Host:
                         session_id=event.get("session_id"),
                         **({"requested_effort": event["requested_effort"], "effort": event["applied_effort"]}
                            if "applied_effort" in event else {}),
-                        steering=bool(event.get("steering")),
                         options=event.get("options", []),
                         agent=event.get("agent", {}),
                         continuation=event.get("continuation"),
@@ -2493,6 +2493,8 @@ class Host:
                             return False
                         return await callback(text, **attachments)
                 self.steer_callbacks[identifier] = ordered_steer
+                # A session can advertise steering before it accepts a correction.
+                store.update("run", identifier, steering=True, touch=False)
 
             question_lock = asyncio.Lock()
 
