@@ -10,7 +10,7 @@ from . import watch_chats
 from . import artifacts, github_inbox, upstream
 from .orchestration import queue_watch, watch_enabled
 from .role_watches import scope_current
-from .paths import digest, project_file, read_file
+from .paths import digest, project_file, publish_new_file, read_file
 from .store import Problem, now
 
 
@@ -453,7 +453,6 @@ class Watches:
         if target.parent != root or root.resolve() != root:
             raise Problem(409, "The project folder has moved.")
         content = proposal["content"].encode()
-        # A same-filesystem hard link publishes the entire draft atomically and never replaces a file.
         with TemporaryDirectory(dir=root, prefix=".chaathans-") as temp:
             staged = Path(temp) / "draft"
             with staged.open("xb") as out:
@@ -461,7 +460,7 @@ class Watches:
                 out.flush()
                 os.fsync(out.fileno())
             try:
-                os.link(staged, target)
+                publish_new_file(staged, target)
             except FileExistsError:
                 if (
                     target.is_symlink()

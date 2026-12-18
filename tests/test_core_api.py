@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -309,7 +310,7 @@ def test_local_theme_and_extension(tmp_path):
         assert not http.patch("/api/extensions/" + new["id"], json={"enabled": False}).json()["enabled"]
 
 
-def test_watch_baseline_compare_validated_draft_and_idempotence(tmp_path):
+def test_watch_baseline_compare_validated_draft_and_idempotence(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
     with client(root) as http:
         p = project(http, tmp_path)
@@ -340,6 +341,15 @@ def test_watch_baseline_compare_validated_draft_and_idempotence(tmp_path):
         assert len(http.get("/api/state").json()["runs"]) == 2
     with client(root) as http:
         assert http.get("/api/state").json()["approvals"][0]["status"] == "pending"
+        if os.name == "nt":
+            def unavailable(*args, **kwargs):
+                raise PermissionError("Hard links unavailable")
+
+            monkeypatch.setattr(os, "link", unavailable)
+        target.write_text("owner edit")
+        assert http.post("/api/approvals/" + a["id"] + "/approve").status_code == 409
+        assert target.read_text() == "owner edit"
+        target.unlink()
         assert post(http, "/approvals/" + a["id"] + "/approve")["status"] == "approved"
         assert json.loads(target.read_text()) == {"name": "Test", "version": 2}
         assert post(http, "/approvals/" + a["id"] + "/approve")["status"] == "approved"
