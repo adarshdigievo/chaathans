@@ -1489,6 +1489,35 @@ test("large project trees remember folder choices and distinguish duplicate chec
   await expect(fold).toHaveAttribute("aria-expanded","true");
 });
 
+test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const project = await (await page.request.post(new URL("/api/projects",workspace.url).href,{data:{path:folder}})).json();
+  await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
+  // Chromium outside Electron has no native window buttons.
+  await page.evaluate(() => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width", "140px");
+  });
+  const toolbar = page.locator(".workbar");
+  const rightGap = () => toolbar.evaluate(el =>
+    el.closest(".work")!.getBoundingClientRect().right - el.getBoundingClientRect().right);
+  const open = page.getByRole("button",{name:"Workspace inspector"});
+  await expect(open).toBeVisible();
+  await expect.poll(rightGap).toBe(140);
+  await open.click();
+  const close = page.getByRole("button",{name:"Close inspector"});
+  await expect(close).toBeVisible();
+  await expect.poll(rightGap).toBe(0);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","0px");
+  await page.setViewportSize({width:880,height:800});
+  await expect.poll(rightGap).toBe(0);
+  expect(await close.evaluate(el => innerWidth - el.getBoundingClientRect().right)).toBeGreaterThanOrEqual(140);
+  await close.click();
+  await expect.poll(rightGap).toBe(140);
+});
+
 test("workspace switches inspector tools and keeps Settings navigable on mobile", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const sidebar = page.getByRole("complementary",{name:"Workspace navigation"});
