@@ -161,6 +161,28 @@ test("switching to reduced motion keeps keyboard focus in the play", async ({ pa
   }
 });
 
+test("changing motion preferences after scrolling away keeps the reading position", async ({ page }) => {
+  for (const height of [820, 480]) {
+    await page.setViewportSize({ width: 780, height });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const pause = page.locator("#motion");
+    await pause.focus();
+    await page.evaluate(() => document.fonts.ready);
+    const downloads = page.locator("#get");
+    await downloads.evaluate(section => section.scrollIntoView());
+    await expect(pause).toBeFocused();
+    await expect(pause).not.toBeInViewport();
+    const before = await page.evaluate(() => scrollY);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(pause).toBeHidden();
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    await expect(downloads).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#get .os a").first()).toBeFocused();
+  }
+});
+
 test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
   await page.goto(base);
   const cue = page.getByRole("button", { name: "A review comes in" });

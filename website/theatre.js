@@ -153,14 +153,17 @@
   cues.forEach((b, i) => b.onclick = () => goTo(i));
   // A scroll can carry the focused cue completely off screen. Resume tabbing
   // at the visible section instead of returning to controls above it.
+  function focusReadingPosition() {
+    const sections = ["get", "reasons", "needs"].map($);
+    if (!play.classList.contains("staged")) sections.push(...caps.slice().reverse());
+    const current = sections.find(section => section.getBoundingClientRect().top < innerHeight / 2);
+    if (!current) return false;
+    current.tabIndex = -1;
+    current.focus({ preventScroll: true });
+    return true;
+  }
   play.addEventListener("keydown", event => {
-    if (event.key !== "Tab" || play.getBoundingClientRect().bottom > 0) return;
-    const section = ["get", "reasons", "needs"].map($)
-      .find(element => element.getBoundingClientRect().top < innerHeight / 2);
-    if (section) {
-      section.tabIndex = -1;
-      section.focus({ preventScroll: true });
-    }
+    if (event.key === "Tab" && play.getBoundingClientRect().bottom <= 0) focusReadingPosition();
   });
   function setAct() {
     if (!play.classList.contains("staged")) return;
@@ -218,8 +221,11 @@
   function applyMotion() {
     calm = motion.matches || paused;
     if (motion.matches && document.activeElement === toggleMotion) {
-      const next = play.classList.contains("staged") ? cues[act] : caps[0].querySelector("a");
-      next.focus();
+      const offscreen = toggleMotion.getBoundingClientRect().bottom <= 0;
+      if (!offscreen || !focusReadingPosition()) {
+        const next = play.classList.contains("staged") ? cues[act] : caps[0].querySelector("a");
+        next.focus({ preventScroll: offscreen });
+      }
     }
     toggleMotion.hidden = motion.matches;
     toggleMotion.textContent = paused ? "Resume motion" : "Pause motion";
