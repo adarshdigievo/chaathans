@@ -5522,6 +5522,30 @@ test.describe("Independent feedback receipts", () => {
 
 test.describe("Side conversations", () => {
   test.use({fixtureAgent:true});
+  test("keeps the compact surface menu inside the side chat", async ({workspace,page}, info) => {
+    await page.emulateMedia({colorScheme:"dark"});
+    await page.goto(workspace.url);
+    const response = await page.request.post(new URL("/api/chats", page.url()).href, {data:{title:"Five-minute Chaathans tour on Windows",provider:"test"}});
+    const {id} = await response.json();
+    await page.goto(new URL("#/chat?id=" + id, page.url()).href);
+    await page.getByRole("button",{name:"Open side chat",exact:true}).click();
+    await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
+    await page.getByRole("separator",{name:"Inspector width"}).press("Home");
+    await expect(page.getByRole("heading",{name:"Side chat",exact:true})).toBeVisible();
+    const trigger = page.getByRole("button",{name:"Open a surface"});
+    await trigger.click();
+    const menu = page.getByRole("menu",{name:"Workspace surfaces"});
+    await expect(menu).toBeInViewport({ratio:1});
+    await page.locator(".inspector-side").screenshot({path:info.outputPath("side-chat-menu.png")});
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.setViewportSize({width:390,height:360});
+    await trigger.click();
+    await expect(menu).toBeInViewport({ratio:1});
+    await expect(menu.getByRole("menuitem",{name:"Side chat"})).toBeFocused();
+    await page.getByRole("menuitem",{name:"Activity"}).click();
+    await expect(page.getByRole("heading",{name:"Activity",exact:true})).toBeVisible();
+  });
   test("slash command opens and reuses the side chat without steering the running main task", async ({workspace,page}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
