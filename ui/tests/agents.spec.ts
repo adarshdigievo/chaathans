@@ -570,6 +570,11 @@ test("a concurrent check cannot erase instructions when an updater fails", async
   await expect(instructions.locator("code")).toHaveText("codex update");
   await expect(instructions.getByRole("button",{name:"Update Codex"})).toHaveCount(0);
   expect(checks).toBe(2);
+  const result=page.getByRole("region",{name:"Codex update",exact:true});
+  await result.getByRole("button",{name:"Dismiss update result"}).click();
+  await expect(result).toHaveCount(0);
+  await expect(instructions.locator("code")).toHaveText("codex update");
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toHaveCount(0);
   await page.getByRole("button",{name:"Check now",exact:true}).click();
   await expect(instructions.getByRole("button",{name:"Update Codex"})).toBeEnabled();
   expect(checks).toBe(3);

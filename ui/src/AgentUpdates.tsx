@@ -42,6 +42,8 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [jobs,setJobs] = useState<UpdateJob[]>([]);
+  // Recovery instructions outlive the terminal result, until a verified read.
+  const [recovery,setRecovery] = useState<AgentVersion[]>([]);
   const [expanded,setExpanded] = useState<number>();
   const sequence = useRef(0);
   const latest = useRef<UpdateReport | undefined>(undefined);
@@ -56,7 +58,13 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
     }
     setBusy(true); setError("");
     pending.current = api<UpdateReport>(refresh ? "/agents/updates/check" : "/agents/updates",refresh ? "POST" : "GET")
-      .then(value=>{ latest.current=value; setReport(value); return value; })
+      .then(value=>{
+        latest.current=value;
+        setReport(value);
+        setRecovery(rows=>rows.filter(row=>!value.agents.some(item=>
+          item.provider===row.provider && item.status!=="unknown")));
+        return value;
+      })
       .catch(err=>{ setError(asText(err)); return undefined; })
       .finally(()=>{ pending.current=null; setBusy(false); });
     return pending.current;
@@ -81,6 +89,10 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
           mark("checking");
           await load(true);
         }
+        setRecovery(rows=>[...rows.filter(row=>row.provider!==provider),{
+          ...agent,status:"unknown",installed_version:null,latest_version:null,
+          update_action:{...action,runnable:false},
+        }]);
         return mark(stopped ? "stopped" : "failed");
       }
       mark("checking");
@@ -93,24 +105,24 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
   // Keep the report stable across workspace polls so Settings only scrolls
   // to the focused summary when the update list actually changes.
   const visible = useMemo(() => {
-    if (!report || !jobs.length) return report;
+    if (!report || (!jobs.length && !recovery.length)) return report;
     const agents = [...report.agents];
-    for (const job of jobs) {
+    // Keep verified local details, even if the release registry was offline.
+    for (const fallback of recovery) {
+      const index = agents.findIndex(row=>row.provider===fallback.provider);
+      if (index<0) agents.push(fallback);
+      else if (agents[index].status==="unknown") {
+        agents[index]={...agents[index],update_action:fallback.update_action};
+      }
+    }
+    // A concurrent probe may see a missing executable during replacement.
+    for (const job of jobs) if (updating(job)) {
       const index = agents.findIndex(row=>row.provider===job.agent.provider);
-      const current = agents[index];
-      const failed = job.status==="failed" || job.status==="stopped";
-      if (!updating(job) && !(failed && (!current || current.status==="unknown"))) continue;
-      // While a job runs, keep its launch instructions. After a failure, show
-      // any local version we could read and keep unverified commands read-only.
-      const row:AgentVersion = updating(job) ? job.agent : {
-        ...(current ?? {...job.agent,installed_version:null,latest_version:null}),
-        status:"unknown", update_action:{...job.action,runnable:false},
-      };
-      if (index<0) agents.push(row);
-      else agents[index]=row;
+      if (index<0) agents.push(job.agent);
+      else agents[index]=job.agent;
     }
     return {...report,agents};
-  },[report,jobs]);
+  },[report,jobs,recovery]);
   return <Updates.Provider value={{report:visible,busy,error,load,active,start}}>
     {jobs.length>0 && <div className="agent-update-jobs">{jobs.map(job=>{
       const running = updating(job);
