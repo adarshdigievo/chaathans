@@ -1148,6 +1148,95 @@ test("Recent chats pages through similar project names at the narrowest sidebar 
   await nav.screenshot({path:info.outputPath("recent-sidebar-narrow.png")});
 });
 
+test("Recent chats folds automatic updates per project and PR while each conversation stays reachable", async ({page, workspace}, info) => {
+  await page.goto(workspace.url);
+  const api = new URL("/api/", page.url()).href;
+  async function create(resource:string, data:Record<string,unknown>) {
+    const response = await page.request.post(api + resource, {data});
+    expect(response.ok()).toBe(true);
+    return (await response.json()).id as string;
+  }
+  async function project(name:string) {
+    const path = join(workspace.dir, name);
+    await mkdir(path);
+    return create("projects", {path});
+  }
+  const sdk = await project("Search SDK");
+  const fork = await project("Other checkout");
+  const events = [
+    {project_id:sdk, repository:"org/sdk", reviewer:"reviewer[bot]", review_state:"inline", status:"completed"},
+    {project_id:sdk, repository:"other/sdk", reviewer:"sam", review_state:"comment", status:"completed"},
+    {project_id:sdk, repository:"org/sdk", reviewer:"alex", review_state:"COMMENTED", status:"waiting_input"},
+    {project_id:fork, repository:"org/sdk", reviewer:"lee", review_state:"comment", status:"completed"},
+    {project_id:sdk, repository:"org/sdk", reviewer:"pat", review_state:"comment", status:"failed"},
+    {project_id:sdk, repository:"org/sdk", reviewer:"jo", review_state:"comment", status:"completed", manual:true},
+  ];
+  const chats = await Promise.all(events.map(async event => {
+    const title = event.reviewer + " · Feedback on your PR · " + event.repository + "#10: Improve search results";
+    const id = await create("chats", {project_id:event.project_id, title:event.manual ? "My notes" : title});
+    return {...event, id, title};
+  }));
+  const experiment = await create("chats", {project_id:sdk, title:"Experiment · Search SDK"});
+  await page.request.patch(api + "preferences", {data:{sidebar_recent_chats:true, sidebar_chat_page_size:2, sidebar_width:362}});
+  const stamp = Date.now();
+  await page.route("**/api/state", async route => {
+    const data = await (await route.fetch({headers:{"if-none-match":""}})).json();
+    Object.assign(data.chats.find((item:{id:string}) => item.id === experiment), {
+      origin:"watch", watch_kind:"initiative", title_source:undefined, updated_at:new Date(stamp - 3600000).toISOString(),
+    });
+    chats.forEach(({id, reviewer, repository, review_state, status, title, manual}, index) => {
+      const chat = data.chats.find((item:{id:string}) => item.id === id);
+      const updated_at = new Date(stamp - (index+1)*60000).toISOString();
+      Object.assign(chat, {updated_at, origin:"watch", watch_kind:"github_notifications", title_source:manual ? "manual" : undefined});
+      if (!index) chat.latest_result_id = "writer-" + id;
+      const base = {chat_id:id, project_id:chat.project_id, title, created_at:updated_at, updated_at};
+      data.runs.push(
+        {...base, id:"writer-"+id, provider:"copilot", status, question: status === "waiting_input" ? {id:"q",message:"Confirm changes"} : null},
+        {...base, id:"inbox-"+id, provider:"github-inbox", status:"completed", github_work:"feedback_fix",
+          repository, subject_number:10, reviewer, review_state},
+      );
+    });
+    await route.fulfill({json:data});
+  });
+  await page.reload();
+  const recent = page.getByRole("region", {name:"Recent chats"});
+  const group = recent.getByRole("button", {name:/Improve search results.*Search SDK.*3 updates/});
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  await expect(group).toHaveAccessibleDescription(/Failed/);
+  await expect(group.locator('[data-state="waiting"]')).toBeVisible();
+  await expect(group.locator('[data-state="unread"]')).toBeVisible();
+  await expect(recent.getByRole("button", {name:/sam .*other\/sdk/})).toBeVisible();
+  await recent.getByRole("button", {name:"Show more chats (3)"}).click();
+  await expect(recent.getByRole("button", {name:/lee .*Other checkout/})).toBeVisible();
+  await expect(recent.getByRole("button", {name:"My notes · Search SDK"})).toBeVisible();
+  await recent.getByRole("button", {name:"Show more chats (1)"}).click();
+  const trial = recent.getByRole("button", {name:"Experiment · Search SDK", exact:true});
+  await expect(trial.getByText("Experiment", {exact:true})).toBeVisible();
+  await expect(trial.getByText("Search SDK", {exact:true})).toBeVisible();
+  await group.press("Enter");
+  const updates = recent.getByRole("group", {name:/Improve search results/});
+  const rows = updates.getByRole("button");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("reviewer");
+  await expect(rows.nth(1)).toContainText("alex");
+  await expect(rows.nth(2)).toContainText("Failed");
+  await rows.first().press("Shift+F10");
+  await expect(page.getByRole("menuitem", {name:"Pin to sidebar"})).toBeFocused();
+  await page.keyboard.press("Escape");
+  await rows.first().click();
+  await expect(page).toHaveURL(new RegExp("#/chat\\?id=" + chats[0].id));
+  await page.reload();
+  await expect(rows.first()).toHaveAttribute("aria-current","page");
+  await expect(group.locator('[data-state="unread"]')).toHaveCount(0);
+  await expect(group.locator('[data-state="waiting"]')).toBeVisible();
+  await page.getByRole("separator", {name:"Sidebar width"}).press("Home");
+  await expect.poll(() => recent.evaluate(el => el.clientWidth)).toBeLessThan(192);
+  expect(await recent.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await recent.screenshot({path:info.outputPath("recent-updates-narrow.png")});
+  await group.click();
+  await expect(updates).toBeHidden();
+});
+
 test("saved list order is shared by sidebar and project after reload", async ({ page, workspace }) => {
   await page.goto(workspace.url);
   const endpoint = (path: string) => new URL("/api/" + path, page.url()).href;

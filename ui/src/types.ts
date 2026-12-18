@@ -119,6 +119,7 @@ export function sameRegistryMode(a?: RegistryMode | null, b?: RegistryMode | nul
 }
 
 export interface Chat {
+  title_source?: string;
   native_options?: Record<string,string>;
   archive_reason?: string;
   parent_chat_id?: string;
@@ -231,6 +232,7 @@ export interface Run {
   repository?: string;
   subject_number?: number;
   reviewer?: string;
+  review_state?: string | null;
   watch_id?: string;
   watch_kind?: string;
   watch_name?: string;
