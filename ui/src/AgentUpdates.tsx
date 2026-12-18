@@ -89,7 +89,7 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
           <Icon aria-hidden="true" className={running ? "spin" : undefined}/>
           <span role="status">{progressMessage(job)}</span>
           <button type="button" aria-expanded={open} aria-controls={output} onClick={()=>setExpanded(open ? undefined : job.key)}>
-            {open ? "Hide output" : "Show output"}<ChevronDown aria-hidden="true"/>
+            <ChevronDown aria-hidden="true"/>{open ? "Hide output" : "Show output"}
           </button>
           {!running && <IconButton icon={X} label="Dismiss update result" onClick={()=>setJobs(current=>current.filter(item=>item.key!==job.key))}/>}
         </div>

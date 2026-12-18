@@ -126,6 +126,49 @@ def test_daily_report_is_async_batched_and_notice_is_claimed_once_across_restart
         assert not http.get("/api/state").json()["agent_update_notice"]
 
 
+def test_refresh_after_install_rechecks_versions_when_it_joins_a_daily_probe(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHAATHANS_AGENT_UPDATE_CHECKS", raising=False)
+    runtime = UpdateRuntime()
+    sampled = threading.Event()
+    release = threading.Event()
+    probe = runtime.inspect_agent_release
+
+    def daily_probe(provider):
+        row = probe(provider)
+        if provider == "codex":
+            if release.is_set():
+                return {**row, "installed_version": row["latest_version"], "status": "current"}
+            sampled.set()
+            assert release.wait(15)
+        return row
+
+    runtime.inspect_agent_release = daily_probe
+    monkeypatch.setattr(agent_updates.provider_commands, "command_info", lambda action: {"id": action})
+    with client(tmp_path, runtime) as http:
+        http.get("/api/state").raise_for_status()
+        assert sampled.wait(10)
+        updates = http.app.state.host.agent_updates
+        check = updates.check
+
+        def join(*, force=False):
+            task = check(force=force)
+            if force:
+                assert task is updates.task and not task.done()
+                release.set()
+            return task
+
+        monkeypatch.setattr(updates, "check", join)
+        try:
+            result = http.post("/api/agents/updates/check", json={}).json()
+        finally:
+            release.set()
+        codex = next(row for row in result["agents"] if row["provider"] == "codex")
+        assert runtime.probes.count("codex") == 2
+        assert codex in updates.report()["agents"]
+        assert (codex["installed_version"], codex["status"]) == ("1.0.1", "current")
+        assert "update_action" not in codex
+
+
 def test_manual_refresh_joins_daily_check_and_headless_can_claim_with_os_alerts_enabled(tmp_path, monkeypatch):
     monkeypatch.delenv("CHAATHANS_AGENT_UPDATE_CHECKS", raising=False)
     monkeypatch.delenv("CHAATHANS_DESKTOP_PROOF", raising=False)

@@ -143,6 +143,18 @@ class AgentUpdates:
         rows = await asyncio.gather(*(asyncio.to_thread(resolve, row) for row in report["agents"]))
         return {**report, "agents":[row for row in rows if row is not None]}
 
+    async def refresh(self):
+        # An updater can finish after an in-flight probe sampled the old CLI.
+        # Only a probe started after this request can refresh the saved notice too.
+        previous = self.task
+        task = self.check(force=True)
+        if task is not None and task is previous:
+            await asyncio.shield(task)
+            task = self.check(force=True)
+        if task is not None:
+            await asyncio.shield(task)
+        return await self.with_commands(fresh=task is not None)
+
     def check(self, *, force=False):
         if self.task and not self.task.done():
             return self.task

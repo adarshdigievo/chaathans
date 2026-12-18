@@ -13,7 +13,7 @@
 .agent-update-link > svg, .agent-update-bar > svg {width:16px; height:16px; flex:none; color:var(--accent)}
 .agent-update-link > [role=status], .agent-update-bar > [role=status] {flex:1; overflow-wrap:anywhere}
 .agent-update-link > span:last-child, .agent-update-bar > button:not(.icon) {color:var(--accent); font-size:inherit}
-.agent-update-bar > button svg {width:14px; height:14px}
+.agent-update-bar > button svg {width:16px; height:16px}
 .agent-update-bar > button[aria-expanded=true] svg {transform:rotate(180deg)}
 .agent-update-progress[data-status=completed] .agent-update-bar > svg {color:var(--ok)}
 .agent-update-progress[data-status=failed] .agent-update-bar > svg {color:var(--danger)}
