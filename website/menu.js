@@ -2,6 +2,8 @@
 (() => {
   const bar = document.querySelector(".bar");
   const button = bar.querySelector(".menu-btn");
+  // Leave the text links visible if the icon bundle failed to load.
+  if (!button.querySelector('[data-icon="menu"] svg')) return;
   const set = (open) => {
     bar.classList.toggle("open", open);
     button.setAttribute("aria-expanded", open);
@@ -11,6 +13,11 @@
   bar.querySelector("nav").addEventListener("click", (event) => {
     if (event.target.closest("a")) set(false);
   });
+  function closeOutside(event) {
+    if (bar.classList.contains("open") && !bar.contains(event.target)) set(false);
+  }
+  document.addEventListener("focusin", closeOutside);
+  document.addEventListener("pointerdown", closeOutside);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !bar.classList.contains("open")) return;
     set(false);

@@ -276,6 +276,29 @@ test("the phone menu opens, closes with Escape and stays out of the way on wide 
   await expect(bar.getByRole("link")).toHaveCount(4);
 });
 
+test("tabbing out of the phone menu reveals the focused play control", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 320, height: 600 });
+  await page.goto(base);
+  const menu = page.getByRole("button", { name: "Menu" });
+  await menu.press("Enter");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
+  const pause = page.getByRole("button", { name: "Pause motion" });
+  await expect(pause).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await pause.click({ trial: true });
+});
+
+test("phone navigation stays visible when only the icons fail", async ({ page }) => {
+  await page.route("**/icons.js", route => route.abort());
+  await page.setViewportSize({ width: 320, height: 600 });
+  for (const path of ["", "name/index.html"]) {
+    await page.goto(base + path);
+    await expect(page.locator(".menu-btn")).toBeHidden();
+    await checkHeader(page);
+  }
+});
+
 test("search engines and link previews get a title, description, image and canonical address", async ({ page }) => {
   for (const [path, title] of [["", "Chaathans | Proactive coding agent"], ["name/", "How Chaathans got its name | Chaathans"]]) {
     await page.goto(base + path + (path ? "index.html" : ""));
