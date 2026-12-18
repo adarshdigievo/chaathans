@@ -12,14 +12,14 @@ type AgentVersion = {provider:string; installed_version:string | null; latest_ve
 type UpdateReport = {checked_at:string | null; agents:AgentVersion[]};
 
 type UpdateJob = {
-  key:number; action:CommandAction; name:string;
+  key:number; action:CommandAction; agent:AgentVersion; name:string;
   status:"running" | "checking" | "completed" | "failed" | "stopped" | "available" | "unverified";
   finish:(code?:number | null, stopped?:boolean)=>void;
 };
 
 const Updates = createContext<{
   report?:UpdateReport; busy:boolean; error:string; load:(refresh:boolean)=>Promise<UpdateReport | undefined>;
-  active:UpdateJob[]; start:(action:CommandAction, provider:string, name:string)=>void;
+  active:UpdateJob[]; start:(action:CommandAction, agent:AgentVersion, name:string)=>void;
 } | null>(null);
 
 function updating(job:UpdateJob) {
@@ -44,6 +44,7 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
   const [jobs,setJobs] = useState<UpdateJob[]>([]);
   const [expanded,setExpanded] = useState<number>();
   const sequence = useRef(0);
+  const latest = useRef<UpdateReport | undefined>(undefined);
   const pending = useRef<Promise<UpdateReport | undefined> | null>(null);
   const load = useCallback(async (refresh:boolean) => {
     // Reopening Settings joins the current read. If another updater exits
@@ -55,13 +56,14 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
     }
     setBusy(true); setError("");
     pending.current = api<UpdateReport>(refresh ? "/agents/updates/check" : "/agents/updates",refresh ? "POST" : "GET")
-      .then(value=>{ setReport(value); return value; })
+      .then(value=>{ latest.current=value; setReport(value); return value; })
       .catch(err=>{ setError(asText(err)); return undefined; })
       .finally(()=>{ pending.current=null; setBusy(false); });
     return pending.current;
   },[]);
   const active = jobs.filter(updating);
-  function start(action:CommandAction, provider:string, name:string) {
+  function start(action:CommandAction, agent:AgentVersion, name:string) {
+    const {provider} = agent;
     if (active.some(job=>job.action.id===action.id)) return;
     const key = ++sequence.current;
     function mark(status:UpdateJob["status"]) {
@@ -70,15 +72,39 @@ export function AgentUpdateHost({children}:{children:ReactNode}) {
     // The terminal effect depends on this callback. Keep it stable for the
     // entire attempt, including while other updates start and finish.
     async function finish(code?:number | null, stopped?:boolean) {
-      if (stopped || code!==0) return mark(stopped ? "stopped" : "failed");
+      if (stopped || code!==0) {
+        // A concurrent check can see the executable missing during replacement.
+        // Wait for that check and verify again before offering a lost retry.
+        if (pending.current) await pending.current;
+        const row = latest.current?.agents.find(item=>item.provider===provider);
+        if (!row || row.status==="unknown") {
+          mark("checking");
+          await load(true);
+        }
+        return mark(stopped ? "stopped" : "failed");
+      }
       mark("checking");
       const checked = await load(true);
       const result = checked?.agents.find(agent=>agent.provider===provider);
       mark(result?.status==="current" ? "completed" : result?.status==="update_available" ? "available" : "unverified");
     }
-    setJobs(current=>[...current.filter(job=>job.action.id!==action.id), {action,name,key,status:"running",finish}]);
+    setJobs(current=>[...current.filter(job=>job.action.id!==action.id), {action,agent,name,key,status:"running",finish}]);
   }
-  return <Updates.Provider value={{report,busy,error,load,active,start}}>
+  // Keep the launch instructions visible during other jobs' checks. If a
+  // failed install still cannot be verified, keep the command read-only.
+  const visible = report && {...report,agents:[...report.agents]};
+  if (visible) for (const job of jobs) {
+    const index = visible.agents.findIndex(row=>row.provider===job.agent.provider);
+    const failed = job.status==="failed" || job.status==="stopped";
+    const uncertain = index<0 || visible.agents[index].status==="unknown";
+    if (!updating(job) && !(failed && uncertain)) continue;
+    const row:AgentVersion = updating(job) ? job.agent : {
+      ...job.agent, status:"unknown", installed_version:null, update_action:{...job.action,runnable:false},
+    };
+    if (index<0) visible.agents.push(row);
+    else visible.agents[index]=row;
+  }
+  return <Updates.Provider value={{report:visible,busy,error,load,active,start}}>
     {jobs.length>0 && <div className="agent-update-jobs">{jobs.map(job=>{
       const running = updating(job);
       const Icon = running ? LoaderCircle : job.status==="completed" ? CircleCheck : CircleAlert;
@@ -155,10 +181,10 @@ export function AgentUpdates({providers, initiallyOpen, onCloseLink}: {
               ? <a target="_blank" rel="noreferrer" href={agent.url} className="version-guide">{agent.update_action ? "Update guide" : "Update guide · "+agent.latest_version}<ArrowUpRight aria-hidden="true"/></a>
               : <span className="meta">{agent.status==="current" ? "Up to date" : "Latest version unavailable"}</span>}
           </div>
-          {agent.status==="update_available" && <CommandStep action={agent.update_action} launch={{
+          {agent.status!=="current" && <CommandStep action={agent.update_action} launch={{
             label:running ? "Updating "+name+"…" : "Update "+name,
             disabled:running || (busy && !active.some(job=>job.status==="checking")),
-            run:action=>start(action,agent.provider,name),
+            run:action=>start(action,agent,name),
           }}/>}
         </div>;
       })}

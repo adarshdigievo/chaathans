@@ -529,6 +529,43 @@ test("an unsuccessful CLI update keeps its instructions and never opens the sign
   expect(checks).toBe(0);
 });
 
+test("a concurrent check cannot erase instructions when an updater fails", async ({page,workspace})=>{
+  const agents=["claude","codex"].map(provider=>({provider,status:"update_available",installed_version:"1.0.0",
+    latest_version:"2.0.0",channel:"latest",url:"https://example.invalid",
+    update_action:{id:provider+".update",command:provider+" update",runnable:true}}));
+  let checks=0;
+  await page.route("**/api/agents/updates",route=>route.fulfill({json:{checked_at:stamp,agents}}));
+  await page.route("**/api/agents/updates/check",route=>{
+    const claude = {...agents[0],status:"current",installed_version:"2.0.0"};
+    // The first check runs while Codex is replacing its executable.
+    const rows = ++checks===1 ? [claude] : [claude, agents[1]];
+    return route.fulfill({json:{checked_at:stamp,agents:rows}});
+  });
+  await page.addInitScript(()=>{
+    const finish:Record<string,(code:number)=>void> = {};
+    (window as any).finishUpdates=finish;
+    (window as any).chaathansDesktop={
+      platform:"darwin", startActionTerminal:async(id:string)=>({id}),
+      readShell:(id:string)=>new Promise(resolve=>{
+        finish[id]=(exitCode:number)=>resolve({data:"",ended:true,exitCode});
+      }), writeShell:async()=>{}, closeShell:async()=>{},
+    };
+  });
+  await page.goto(workspace.url+"#/settings?id=agent-updates");
+  await page.getByRole("button",{name:"Update Codex"}).click();
+  await page.getByRole("button",{name:"Update Claude"}).click();
+  await expect.poll(()=>page.evaluate(()=>Object.keys((window as any).finishUpdates).length)).toBe(2);
+  await page.evaluate(()=>(window as any).finishUpdates["claude.update"](0));
+  await expect(page.getByText("Claude update completed")).toBeVisible();
+  const instructions=page.locator(".agent-version").filter({hasText:"Codex"});
+  await expect(instructions.locator("code")).toHaveText("codex update");
+  await expect(instructions.getByRole("button",{name:"Updating Codex"})).toBeDisabled();
+  await page.evaluate(()=>(window as any).finishUpdates["codex.update"](7));
+  await expect(page.getByText("Codex update failed")).toBeVisible();
+  await expect(instructions.getByRole("button",{name:"Update Codex"})).toBeEnabled();
+  expect(checks).toBe(2);
+});
+
 test("a second CLI can finish during verification and a zero exit alone does not confirm the update", async ({page,workspace})=>{
   const agents=["claude","codex"].map(provider=>({provider,status:"update_available",installed_version:"1.0.0",
     latest_version:"2.0.0",channel:"latest",url:"https://example.invalid",
