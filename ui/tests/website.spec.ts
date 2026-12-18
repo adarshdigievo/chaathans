@@ -342,6 +342,7 @@ test.describe("touch navigation in the hero", () => {
     await page.goto(base);
     const play = page.locator("#play");
     await expect(play).toHaveCSS("touch-action", "pinch-zoom");
+    await expect(play.locator(".house")).toHaveCSS("touch-action", "pinch-zoom");
     await swipe(page, 40);
     await expect(page.getByRole("button", { name: "A review comes in" })).toHaveAttribute("aria-current", "true");
     await page.getByRole("button", { name: "You decide" }).tap();
@@ -365,6 +366,27 @@ test.describe("touch navigation in the hero", () => {
     await page.setViewportSize({ width: 844, height: 390 });
     await expect(page.locator("#cues")).toBeHidden();
     await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("dragging down in the partly visible opening scene returns to the top", async ({ page }) => {
+    await page.goto(base);
+    await page.evaluate(() => scrollTo(0, 110));
+    await swipe(page, -160, true);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await expect(page.locator("#cues button").first()).toHaveAttribute("aria-current", "true");
+  });
+
+  test("the same item stays in view when rotating below the hero in either direction", async ({ page }) => {
+    await page.goto(base);
+    const item = page.locator("#needs .item").nth(2);
+    await item.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 90));
+    await expect(item).toBeInViewport();
+    for (const [width, height] of [[844, 390], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator("#cues")).toBeVisible({ visible: height >= 600 });
+      await expect(item).toBeInViewport();
+      await expect.poll(() => item.evaluate(el => Math.abs(el.getBoundingClientRect().top - 90))).toBeLessThan(3);
+    }
   });
 
   test("a native pan cannot snap a partly scrolled page to the hero", async ({ page }) => {
@@ -568,8 +590,10 @@ test("the smallest header, labels and name page work at the project path", async
   await checkHeader(page);
   await expect(page.locator("#grid article svg")).toHaveCount(8);
   await page.getByRole("link", { name: "The name", exact: true }).click();
-  await checkHeader(page);
+  await page.waitForURL(base + "name/index.html", { waitUntil: "domcontentloaded" });
   const menu = page.getByRole("banner").getByRole("button", { name: "Menu" });
+  await expect(menu).toBeVisible();
+  await checkHeader(page);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await page.getByRole("button", { name: "Play the story" }).click();

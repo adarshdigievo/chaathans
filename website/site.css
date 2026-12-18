@@ -222,7 +222,8 @@ button {
 }
 /* Reserve the drag before the browser starts panning. Taps and pinch zoom
    still work. The last scene, short layouts and zoomed pages pan normally. */
-.play.swipe {
+.play.swipe,
+.play.swipe .house {
   touch-action: pinch-zoom;
 }
 .staged .house {

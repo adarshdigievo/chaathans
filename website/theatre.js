@@ -161,7 +161,7 @@
     const progress = i ? (i + 0.5) / caps.length : 0;
     scrollTo({ top: play.offsetTop + (play.offsetHeight - innerHeight) * progress, behavior: calm ? "instant" : "smooth" });
   };
-  $("cues").innerHTML = names.map((n) => `<button aria-label="${n}" title="${n}"></button>`).join("");
+  $("cues").innerHTML = names.map((n) => `<button tabindex="0" aria-label="${n}" title="${n}"></button>`).join("");
   const cues = [...$("cues").children];
   cues.forEach((b, i) => b.onclick = () => goTo(i));
   // A scroll can carry the focused cue completely off screen. Resume tabbing
@@ -176,20 +176,30 @@
   play.addEventListener("keydown", event => {
     if (event.key === "Tab" && play.getBoundingClientRect().bottom <= 0) focusReadingPosition();
   });
-  // Remember the caption at the middle of a short screen before rotation
-  // changes its dimensions. A swipe, unlike a cue tap, need not move focus.
-  let readingScene = -1, viewingPlay = true;
+  // Save the reader’s place before a rotation changes the caption layout.
+  const blocks = [...document.querySelectorAll("#needs .t, #needs .item, #reasons h2, #grid article, #get h2, #get .own, #get .os a, #get .cli, #get footer")];
+  let readingScene = -1, readingBlock = null;
   function setAct() {
-    if (!play.classList.contains("staged")) {
-      if (touch.matches && !tall.matches) {
-        readingScene = caps.findIndex(caption => caption.getBoundingClientRect().bottom > innerHeight / 2);
+    const staged = play.classList.contains("staged");
+    if (touch.matches) {
+      if (staged !== tall.matches || zoomed()) return;
+      const middle = innerHeight / 2;
+      readingScene = -1;
+      readingBlock = null;
+      if (play.getBoundingClientRect().bottom <= middle) {
+        // Prefer a complete row near the top over a sliver of the previous one.
+        const edge = innerHeight / 10;
+        const block = blocks.find(node => {
+          const top = node.getBoundingClientRect().top;
+          return top >= edge && top <= middle;
+        }) || blocks.find(node => node.getBoundingClientRect().bottom > edge);
+        if (block) readingBlock = { block, top: block.getBoundingClientRect().top };
+      } else if (!staged) {
+        readingScene = caps.findIndex(caption => caption.getBoundingClientRect().bottom > middle);
       }
       return;
     }
-    if (touch.matches) {
-      if (tall.matches) viewingPlay = play.getBoundingClientRect().bottom > innerHeight / 2;
-      return;
-    }
+    if (!staged) return;
     const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
     showScene(Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length))));
   }
@@ -248,7 +258,7 @@
       else gesture.nativeExit = true;
       return;
     }
-    if (!gesture.captured && vertical && next < 0) {
+    if (!gesture.captured && vertical && next < 0 && scrollY <= 1) {
       gesture = null;
       return;
     }
@@ -278,6 +288,7 @@
   function layout() {
     gesture = null;
     const focusedCue = cues.indexOf(document.activeElement);
+    const anchor = touch.matches && !zoomed() ? readingBlock : null;
     const leavingStage = touch.matches && !zoomed() && play.classList.contains("staged");
     play.classList.toggle("staged", tall.matches);
     updateTouchAction();
@@ -290,21 +301,16 @@
         caption.focus({ preventScroll: true });
         if (!touch.matches) caption.scrollIntoView({ block: "center", behavior: "instant" });
       }
-      if (leavingStage && viewingPlay) {
-        caps[act].scrollIntoView({ block: "center", behavior: "instant" });
-      } else if (leavingStage && play.getBoundingClientRect().bottom > innerHeight / 2) {
-        // Expanding the captions must not push the next section out of view.
-        $("needs").scrollIntoView({ behavior: "instant" });
-      }
-      setAct();
+      if (leavingStage && !anchor) caps[act].scrollIntoView({ block: "center", behavior: "instant" });
     } else if (touch.matches) {
       if (readingScene >= 0) goTo(readingScene);
       else showScene(act);
-      readingScene = -1;
-      setAct();
-    } else {
-      setAct();
     }
+    if (anchor) {
+      const top = Math.min(anchor.top, innerHeight / 2);
+      scrollBy({ top: anchor.block.getBoundingClientRect().top - top, behavior: "instant" });
+    }
+    setAct();
     redraw();
   }
   const fit = () => {
