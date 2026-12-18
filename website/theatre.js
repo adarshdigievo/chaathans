@@ -151,6 +151,17 @@
   $("cues").innerHTML = names.map((n) => `<button aria-label="${n}" title="${n}"></button>`).join("");
   const cues = [...$("cues").children];
   cues.forEach((b, i) => b.onclick = () => goTo(i));
+  // A scroll can carry the focused cue completely off screen. Resume tabbing
+  // at the visible section instead of returning to controls above it.
+  play.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || play.getBoundingClientRect().bottom > 0) return;
+    const section = ["get", "reasons", "needs"].map($)
+      .find(element => element.getBoundingClientRect().top < innerHeight / 2);
+    if (section) {
+      section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+    }
+  });
   function setAct() {
     if (!play.classList.contains("staged")) return;
     const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
@@ -171,11 +182,17 @@
   // When the stage would crowd out the text, read all captions in normal page flow.
   const tall = matchMedia("(min-height: 600px)");
   function layout() {
+    const focusedCue = cues.indexOf(document.activeElement);
     play.classList.toggle("staged", tall.matches);
     if (!tall.matches) {
       act = 0;
       caps.forEach(caption => { caption.inert = false; });
       cues.forEach(cue => cue.removeAttribute("aria-current"));
+      if (focusedCue >= 0) {
+        const caption = caps[focusedCue];
+        caption.tabIndex = -1;
+        caption.focus();
+      }
     }
     setAct();
     redraw();
@@ -196,13 +213,24 @@
   tall.addEventListener("change", layout);
   addEventListener("resize", setAct);
   addEventListener("scroll", setAct, { passive: true });
-  motion.addEventListener("change", () => {
-    calm = motion.matches;
+  const toggleMotion = $("motion");
+  let paused = false;
+  function applyMotion() {
+    calm = motion.matches || paused;
+    toggleMotion.hidden = motion.matches;
+    toggleMotion.textContent = paused ? "Resume motion" : "Pause motion";
+    play.classList.toggle("paused", paused);
     if (calm) mx = my = 0;
     redraw();
-  });
+  }
+  toggleMotion.onclick = () => {
+    paused = !paused;
+    applyMotion();
+  };
+  motion.addEventListener("change", applyMotion);
+  applyMotion();
   addEventListener("pointermove", (e) => {
-    if (!motion.matches && e.pointerType === "mouse") {
+    if (!calm && e.pointerType === "mouse") {
       mx = e.clientX / innerWidth * 2 - 1;
       my = e.clientY / innerHeight * 2 - 1;
     }

@@ -98,6 +98,34 @@ test("scrolling a focused caption away keeps keyboard navigation in the play", a
   await expect(cues.nth(2)).toBeFocused();
 });
 
+test("Tab continues in Downloads after following the link or scrolling past the play", async ({ page }) => {
+  await page.goto(base);
+  const download = page.locator(".cap a").first();
+  const installer = page.locator("#get .os a").first();
+  await download.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(installer).toBeFocused();
+  await page.goto(base);
+  await download.focus();
+  await page.evaluate(() => window.scrollTo(0, innerHeight * 1.3));
+  await expect(page.getByRole("button", { name: "A review comes in" })).toBeFocused();
+  await page.locator("#get").evaluate(section => section.scrollIntoView());
+  await page.keyboard.press("Tab");
+  await expect(installer).toBeFocused();
+  await expect(installer).toBeInViewport();
+});
+
+test("a focused scene cue hands off to its caption in a short window", async ({ page }) => {
+  await page.goto(base);
+  await page.getByRole("button", { name: "A second check" }).click();
+  await page.setViewportSize({ width: 568, height: 320 });
+  const caption = page.locator(".cap").nth(4);
+  await expect(caption).toBeFocused();
+  await expect(caption).toBeInViewport();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#ok")).toBeFocused();
+});
+
 test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
   await page.goto(base);
   const cue = page.getByRole("button", { name: "A review comes in" });
@@ -117,6 +145,28 @@ test("reduced motion stops parallax, including when changed during the play", as
   await expect(far).not.toHaveAttribute("transform", "translate(0 0)");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(far).toHaveAttribute("transform", "translate(0 0)");
+});
+
+test("visitors can pause continuous movement and still change scenes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(base);
+  const animations = () => page.locator("#play").evaluate(play => play.getAnimations({ subtree: true }).length);
+  const pause = page.getByRole("button", { name: "Pause motion" });
+  await expect(pause).toBeInViewport();
+  await expect.poll(animations).toBeGreaterThan(0);
+  await pause.press("Space");
+  await expect.poll(animations).toBe(0);
+  await page.getByRole("button", { name: "A second check" }).click();
+  await expect(page.locator(".cap.on")).toContainText("Another agent");
+  const imp = page.locator("#imp");
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  const pose = await imp.getAttribute("transform");
+  await page.mouse.move(300, 250);
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await expect(imp).toHaveAttribute("transform", pose!);
+  await page.getByRole("button", { name: "Resume motion" }).click();
+  await expect.poll(animations).toBeGreaterThan(0);
 });
 
 test("short windows keep every caption reachable across rotation", async ({ page }) => {
