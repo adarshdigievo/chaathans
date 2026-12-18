@@ -27,7 +27,8 @@ import { HeaderActions, WorkspaceHeader } from "./WorkspaceHeader";
 import { SidebarPins, SidebarPinMenu, ItemContextRow, type PinMenuTarget } from "./SidebarPins";
 import { ProjectNavigation } from "./ProjectNavigation";
 import { ChatPullRequestIcon, PullRequestLink, usePullRequests } from "./PullRequestLink";
-import { HiddenProjectsDialog, RecentSidebarChats } from "./SidebarProjects";
+import { HiddenProjectsDialog } from "./SidebarProjects";
+import { RecentChatContent, RecentSidebarChats, sidebarPullRequests, type RecentRow } from "./RecentChats";
 import { useSavedPreference } from "./useSavedPreference";
 import { ProjectDiffSurface, ProjectFilesSurface } from "./ProjectSurfaces";
 import { ExtensionSettings, ExtensionView } from "./Extensions";
@@ -572,6 +573,7 @@ export function App() {
   const suggestionCount = data?.suggestions?.filter(s => s.status === "pending").length || 0;
   const attention = useMemo(() => data ? attentionItems(data) : [], [data]);
   const signalFor = useMemo(() => data ? chatSignals(data, attention, chat?.id) : null, [data, attention, chat?.id]);
+  const requestRows = useMemo(() => sidebarPullRequests(data?.chats ?? [], data?.runs ?? []), [data?.chats, data?.runs]);
   const chatSignal = chat && signalFor?.(chat.id);
   const folderSignal = useMemo(() => data ? foldedProjectSignals(data, attention, chat?.id) : null, [data, attention, chat?.id]);
   const latestResult = chat && detail?.id === chat.id && detail.latest_result_id !== detail.seen_result_id
@@ -745,10 +747,12 @@ export function App() {
       setSending(false);
     }
   }
-  function chatRow(c: Chat, projectLabel?: string) {
+  function chatRow(c: Chat, recent?: RecentRow) {
     const signal = signalFor!(c.id);
     const item={kind:"chat" as const,id:c.id,name:c.title,sidebar_pinned:c.sidebar_pinned,top_pinned:c.top_pinned};
-    const label = projectLabel ? c.title + " · " + projectLabel : c.title;
+    const pr = recent && requestRows.get(c.id);
+    const linked = pullRequests.forChat(c.id, c.project_id);
+    const label = [pr?.kind, pr?.problem, recent?.title ?? c.title, recent?.project].filter(Boolean).join(" · ");
     return (
       <ItemContextRow className="sidebar-pin-row" key={c.id} item={item} open={setPinMenu}><button
         className="side-row thread chat-tree-row"
@@ -761,18 +765,18 @@ export function App() {
         aria-description={c.watch_kind === "initiative" ? "Project experiment · " + signal.label : signal.label}
         onClick={() => go(chatRoute(c.id, c.watch_kind === "initiative" ? undefined : signal.pending[0]))}
       >
-        {c.watch_kind === "initiative" ? <FlaskConical aria-hidden="true"><title>Project experiment</title></FlaskConical> : !c.project_id && (c.origin === "watch" ? (
-          <Bot aria-label="Started by Chaathans" />
-        ) : (
-          <MessageSquare />
-        ))}
-        {projectLabel ? <span className="recent-chat-copy">
-          <span className="ellipsis">{c.title}</span><small>{projectLabel}</small>
-        </span> : <span className="ellipsis">{c.title}</span>}
-        <ChatPullRequestIcon pr={pullRequests.forChat(c.id, c.project_id)} />
-        {signal.status === "idle"
-          ? <ChatTime className="chat-tree-age" stamp={chatActivityAt(c)} compact/>
-          : <ChatSignal signal={signal}/>}
+        {recent ? <RecentChatContent chat={c} row={recent} pr={pr} linked={linked} signal={signal}/> : <>
+          {c.watch_kind === "initiative" ? <FlaskConical aria-hidden="true"><title>Project experiment</title></FlaskConical> : !c.project_id && (c.origin === "watch" ? (
+            <Bot aria-label="Started by Chaathans" />
+          ) : (
+            <MessageSquare />
+          ))}
+          <span className="ellipsis">{c.title}</span>
+          <ChatPullRequestIcon pr={linked} />
+          {signal.status === "idle"
+            ? <ChatTime className="chat-tree-age" stamp={chatActivityAt(c)} compact/>
+            : <ChatSignal signal={signal}/>}
+        </>}
       </button></ItemContextRow>
     );
   }
@@ -961,7 +965,7 @@ export function App() {
               />
             </ListHeading>
             {showRecent ? <RecentSidebarChats key={chatPageSize ?? "default"} pageSize={chatPageSize ?? 15} chats={visibleChats} projects={sidebarProjects}
-              qualifiers={pathQualifiers} renderChat={chatRow} /> : data.projects.length === 0 ? (
+              qualifiers={pathQualifiers} renderChat={chatRow} requests={requestRows} signalFor={signalFor!} current={chat?.id} /> : data.projects.length === 0 ? (
               <button className="side-row" onClick={newProject}>
                 <FolderOpen />
                 Open folder…<kbd>{MOD}O</kbd>

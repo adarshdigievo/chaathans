@@ -47,10 +47,30 @@
 .side-heading > .recent-chats-toggle + .icon { margin-inline-start:0; }
 .recent-chats-toggle[aria-pressed="true"] { color:var(--accent); background:var(--selected); }
 .recent-sidebar-chats { container-type:inline-size; }
-.recent-chat-copy { display:flex; align-items:baseline; gap:6px; min-width:0; flex:1; }
-.recent-chat-copy small { max-width:44%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:var(--text-small); font-weight:400; }
 .recent-sidebar-chats .sidebar-empty { margin:4px 6px; color:var(--muted); font-size:var(--text-small); }
+.recent-sidebar-chats .thread > svg, .recent-sidebar-chats .chat-signal[data-state="reviewable"] svg { flex:none; width:16px; height:16px; }
+.recent-sidebar-chats .chat-signal[data-state="reviewable"] { color:var(--accent); }
+.recent-chat-copy { display:grid; min-width:0; flex:1; gap:1px; line-height:1.35; text-align:start; }
+.recent-sidebar-chats small:empty { display:none; }
+.recent-sidebar-chats small {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-size:var(--text-small);
+  color:var(--muted);
+  font-weight:400;
+}
+.recent-sidebar-chats strong { color:var(--warning); font-size:var(--text-small); font-weight:500; }
+.recent-pr-group[aria-expanded="true"] > svg { transform:rotate(90deg); }
+.recent-group-meta { display:flex; align-items:center; gap:4px; }
+.recent-group-meta > span:first-child { overflow:hidden; text-overflow:ellipsis; }
+.recent-group-meta > span + span { flex:none; }
+.recent-pr-group .recent-group-meta svg { flex:none; color:var(--warning); }
+.recent-pr-events { border-inline-start:1px solid var(--border); margin-inline-start:13px; }
+.recent-pr-events .thread { padding-inline-start:14px; }
+.recent-event { display:grid; grid-template-columns:5em minmax(0,1fr); flex:1; align-items:baseline; gap:6px; min-width:0; }
 @container (max-width:230px) {
-  .recent-chat-copy { display:grid; gap:1px; }
-  .recent-chat-copy small { max-width:100%; }
+  .recent-detail { display:none; }
+  .recent-event { grid-template-columns:minmax(0,1fr); gap:1px; line-height:1.35; }
 }

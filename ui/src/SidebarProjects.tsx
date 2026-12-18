@@ -1,30 +1,9 @@
 import { Folder, Search } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Dialog, DisclosureSummary } from "./controls";
 import { folderQualifiers } from "./projectTree";
-import { api, asText, type Approval, type Chat, type Project, type SidebarProjectEntry } from "./types";
-import { chatSections } from "./ListOrder";
+import { api, asText, type Approval, type Project, type SidebarProjectEntry } from "./types";
 import "./sidebar-projects.css";
-
-export function RecentSidebarChats({chats, projects, qualifiers, renderChat, pageSize}: {
-  chats: Chat[]; projects: Project[]; qualifiers: Map<string, string>; pageSize: number;
-  renderChat: (chat: Chat, projectLabel?: string) => ReactNode;
-}) {
-  const [limit, setLimit] = useState(pageSize);
-  const labels = useMemo(() => new Map(projects.map(p =>
-    [p.id, [p.name, qualifiers.get(p.id)].filter(Boolean).join(" · ")])), [projects, qualifiers]);
-  const ordered = useMemo(() => {
-    const visible = chats.filter(chat => !chat.project_id || labels.has(chat.project_id));
-    return chatSections(visible, {group: "none", sort: "recent"})[0]?.items ?? [];
-  }, [chats, labels]);
-  return <section className="recent-sidebar-chats" aria-label="Recent chats">
-    {ordered.slice(0, limit).map(chat => renderChat(chat, chat.project_id ? labels.get(chat.project_id) : undefined))}
-    {!ordered.length && <p className="sidebar-empty">No recent chats.</p>}
-    {ordered.length > limit && <button className="side-row thread sidebar-more" onClick={() => setLimit(limit + pageSize)}>
-      Show more chats ({ordered.length - limit})
-    </button>}
-  </section>;
-}
 
 export function sidebarProjectPreview(approval: Approval) {
   const value = approval.value;
