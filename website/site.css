@@ -747,6 +747,12 @@ h1 {
   font-size: clamp(64px, 10.500vw, 176px);
   line-height: .9;
 }
+.own {
+  max-width: 34em;
+  margin-top: 22px;
+  font-size: clamp(18px, 1.5vw, 22px);
+  font-weight: 500;
+}
 .os {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -798,6 +804,13 @@ h1 {
     Consolas,
     monospace;
   overflow-x: auto;
+  align-self: start;
+  padding: 16px 22px 15px;
+  border: 2px solid var(--lit);
+  border-radius: 4px;
+  background: #1d0a07;
+  color: var(--lit);
+  box-shadow: 6px 6px 0 #7d1418;
 }
 footer {
   display: flex;

@@ -57,21 +57,19 @@
   <div class="band">
     <div class="cues" id="cues" role="group" aria-label="Scenes"></div>
     <section class="cap on"><h1>Proactive coding agent</h1>
-          <div><p>Chaathans watches your GitHub projects. When a review, issue or pull request comes in, it puts your coding agent on it. You check the result and decide.</p>
-          <p class="s">Use your existing Codex, Claude Code, GitHub Copilot or Google Antigravity subscription. Chaathans connects to your agent through ACP.</p>
+          <div><p>Chaathans watches your GitHub projects and puts your coding agent on new reviews, issues and pull requests. You approve the result.</p>
           <div class="cta"><a class="btn" href="#get"><i data-icon="download"></i>Download</a><a class="btn l" href="https://github.com/adarshdigievo/chaathans"><i data-icon="github"></i>GitHub</a></div></div></section>
     <section class="cap"><h2>Someone reviews your code.</h2>
-          <div><p>Chaathans checks GitHub every five minutes, so it sees the new review. If you maintain the project, it also sees new issues and pull requests from other people.</p>
+          <div><p>Chaathans spots it. If you maintain the project, it spots new issues and pull requests too.</p>
           </div></section>
     <section class="cap"><h2>Your agent works on a copy.</h2>
-          <div><p>It makes a separate copy of the project, finds the problem there, then writes a fix and a test. Your own files don’t change.</p>
+          <div><p>It finds the problem and writes a fix with a test. Your own files don’t change.</p>
           </div></section>
     <section class="cap"><h2>It tries ideas while you’re away.</h2>
-          <div><p>Say it finds a way to make your code faster. Chaathans runs your benchmark on the old code and the new code, and shows you both numbers.</p>
-          <p class="s">This part needs macOS or Linux.</p>
+          <div><p>It runs your benchmark on the old code and the new, and shows you both numbers.</p>
           </div></section>
     <section class="cap"><h2>Another agent checks the work.</h2>
-          <div><p>If you want, a second agent or model reviews the change before you see it.</p>
+          <div><p>A second agent or model can review the change before you see it.</p>
           </div></section>
     <section class="cap"><h2>Then you decide.</h2>
           <div><p id="line">A fix is ready. The app no longer crashes on empty files.</p>
@@ -81,31 +79,31 @@
 
 <section class="needs" id="needs" data-left="5"><div class="sec">
   <div class="t"><h2><span id="num">Five things<br>need you.</span></h2>
-    <p>When an agent finishes something, it goes on this list. Open it, read it, then say yes or no. These five are samples, so try them.</p>
-    <p>The built-in GitHub actions can’t merge or approve pull requests or force push. In a chat, an agent with full access can edit files and run Git commands directly.</p></div>
+    <p>Finished work waits here for your yes or no. These five are samples, so try them.</p>
+    <p>The built-in GitHub actions can’t merge, approve or force push. An agent you chat with can still edit files and run Git itself.</p></div>
   <div class="queue" role="group" aria-label="Sample Needs you list">
     <div id="sample-status" role="status"></div>
     <div class="qhead">Needs you <span class="count" id="count">5</span><small id="hint">Sample list</small><button class="reset" id="reset" hidden><i data-icon="rotate-ccw"></i> Start over</button></div>
     <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="file-diff"></i><span class="what">Fix double charges on retry</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">A reviewer on your pull request said a customer can be charged twice when a payment webhook is retried. The agent sent the same event twice in a copy, saw two charges, and wrote this fix.</p>
+      <div class="panel"><div><div class="in"><p class="why">A reviewer said a retried payment webhook can charge a customer twice. The agent reproduced it on a copy and wrote this fix.</p>
         <div class="code" tabindex="0" aria-label="The change"><div class="f">billing/webhooks.py</div><div> def handle(event):</div><div class="a">+    if already_handled(event.id):</div><div class="a">+        return</div><div>     charge = find_charge(event)</div></div>
-        <p class="ev">214 tests passed, including a new one that retries the same event. A second agent reviewed the fix and found no problems.</p>
+        <p class="ev">214 tests passed, including a new one for the retry. A second agent found no problems.</p>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the fix</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
     <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="message-square"></i><span class="what">Reply to an out-of-date review comment</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">Copilot asked you to close the export file when a download is cancelled. You already did that in your last commit, so the agent wrote a reply instead of a second fix.</p>
-        <div class="say">This is fixed in <code>3f2a91c</code>. The file is now closed in a <code>finally</code> block, at <code>export.py</code> line 61, and <code>test_cancelled_download</code> covers it.</div>
+      <div class="panel"><div><div class="in"><p class="why">Copilot asked you to close the export file on cancel. Your last commit already does, so the agent wrote a reply.</p>
+        <div class="say">Fixed in <code>3f2a91c</code>. The file is closed in a <code>finally</code> block, and <code>test_cancelled_download</code> covers it.</div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post the reply</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
     <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="git-pull-request"></i><span class="what">Review a pull request that adds single sign-on</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">Someone sent this pull request to a project you maintain. The agent read the code and ran the tests in a fresh Linux machine. 2 of 131 tests failed.</p>
-        <div class="say"><code>auth/callback.py</code>, line 48: the <code>state</code> value from the login link is never checked, so an old link can be used to sign in again. Both failing tests in <code>test_callback.py</code> are about this. Comparing it with the value saved in the session fixes them.</div>
+      <div class="panel"><div><div class="in"><p class="why">Someone sent this to a project you maintain. The agent ran the tests, and 2 of 131 failed.</p>
+        <div class="say"><code>auth/callback.py</code>, line 48: the <code>state</code> value from the login link is never checked, so an old link can sign in again. Both failing tests are about this.</div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
     <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="timer"></i><span class="what">Speed up search with a cache</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">You were away, so the agent tried an idea on a copy. Chaathans ran your benchmark on the old code and the new code. Search is faster, but it uses more memory.</p>
+      <div class="panel"><div><div class="in"><p class="why">While you were away, the agent tried a cache on a copy. Search is faster but uses more memory.</p>
         <table class="res"><tr><th></th><th>Old</th><th>New</th></tr><tr><td>Typical search</td><td>120 ms</td><td>74 ms</td></tr><tr><td>Slowest searches</td><td>480 ms</td><td>455 ms</td></tr><tr><td>Memory</td><td>210 MB</td><td>262 MB</td></tr><tr><td>Tests</td><td>Passed</td><td>Passed</td></tr></table>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply 2 files</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
     <div class="item" data-yes="Posted." data-no="Dismissed. Nothing was posted."><button class="row" disabled><i data-icon="circle-dot"></i><span class="what">Answer an issue: large exports time out</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">A user reported that exporting 10,000 orders times out. The agent reproduced it with sample data, found the cause and wrote this answer.</p>
-        <div class="say">Thanks for the report. I can reproduce it. The export runs one database query for every order, so 10,000 orders means 10,000 queries. Loading the orders 500 at a time cut the export from 94 seconds to 6 in my test. I’ll open a pull request with that change.</div>
+      <div class="panel"><div><div class="in"><p class="why">A user said exporting 10,000 orders times out. The agent reproduced it and wrote this answer.</p>
+        <div class="say">Thanks for the report. The export runs one database query per order. Loading 500 orders at a time cut it from 94 seconds to 6 in my test. I’ll open a pull request.</div>
         <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Dismiss</button></div></div></div></div></div>
   </div>
 </div></section>
@@ -113,21 +111,22 @@
 <section class="why8" id="reasons"><div class="sec">
   <h2>Eight reasons to try it</h2>
   <div class="grid" id="grid">
-          <article class="lbl"><h3>It watches GitHub for you</h3><p>It looks for new reviews, issues and pull requests every five minutes.</p></article>
-          <article class="lbl"><h3>It leaves your files alone</h3><p>Work it starts by itself happens in a copy. Your files change when you say yes.</p></article>
-          <article class="lbl"><h3>It times its own ideas</h3><p>You see your benchmark before and after the change, even if it got slower. Needs macOS or Linux.</p></article>
+          <article class="lbl"><h3>It watches GitHub for you</h3><p>It picks up new reviews, issues and pull requests without being asked.</p></article>
+          <article class="lbl"><h3>It leaves your files alone</h3><p>It works on a copy. Your files change when you say yes.</p></article>
+          <article class="lbl"><h3>It times its own ideas</h3><p>You see your benchmark before and after. Needs macOS or Linux.</p></article>
           <article class="lbl"><h3>Agents can check each other</h3><p>Let Claude Code review what Codex wrote, or the other way round.</p></article>
-          <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Run pull request tests in an isolated Linux VM or container, away from your files. You turn this on in Settings.</p></article>
+          <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Pull request tests can run in an isolated Linux VM or container.</p></article>
           <article class="lbl"><h3>You control the Git steps</h3><p>In the built-in Git controls, you approve staging, committing and pushing separately.</p></article>
-          <article class="lbl"><h3>It uses your subscriptions</h3><p>Sign in to Codex, Claude Code, GitHub Copilot or Google Antigravity. Chaathans only runs them, through ACP.</p></article>
-          <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list, or set a schedule. Keep Chaathans running and the computer awake.</p></article>
+          <article class="lbl"><h3>It uses your subscriptions</h3><p>Sign in with the coding agent you already pay for.</p></article>
+          <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list or set a schedule. Keep the computer awake.</p></article>
   </div>
 </div></section>
 
 <section class="get" id="get" tabindex="-1"><div class="sec">
   <h2>Download</h2>
+  <p class="own">Use your existing Codex, Claude Code, GitHub Copilot or Google Antigravity subscription. Chaathans connects to your agent through ACP.</p>
   <div class="os"><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>macOS</b>Apple Silicon or Intel</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Windows</b>64-bit, alpha</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Linux</b>.deb or AppImage, alpha</a></div>
-  <div class="cli"><p>Or run it in your browser. You’ll need Python 3.11+, Node.js 22+, npm and uv. Open the private sign-in link from your terminal on the same computer.</p><pre tabindex="0">uv tool install chaathans
+  <div class="cli"><p>Or run it in your browser with Python 3.11+, Node.js 22+, npm and uv. Open the private link it prints, on the same computer.</p><pre tabindex="0">uv tool install chaathans
 chaathans agents install
 chaathans serve</pre></div>
   <footer><span>Chaathans</span><a href="https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md">All features</a><a href="https://github.com/adarshdigievo/chaathans">GitHub</a><a href="name/index.html">The story behind the name</a></footer>
