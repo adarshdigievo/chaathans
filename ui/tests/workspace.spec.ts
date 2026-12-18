@@ -2619,8 +2619,9 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
   await page.keyboard.press("Control+k");
   await input.fill("Juniper release");
-  await expect(dialog.getByRole("option")).toHaveCount(1);
-  await expect(dialog.getByRole("option")).toHaveAccessibleName("Release review Juniper SDK");
+  // A project path may itself contain "release". Check the scoped chat matches.
+  await expect(options).toHaveCount(1);
+  await expect(options).toHaveAccessibleName("Release review Juniper SDK");
   await input.fill("unfindable-composer");
   await expect(dialog.getByRole("status")).toContainText("No matches");
   await input.press("Enter");
@@ -3231,7 +3232,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
     // Older persisted outcomes can lack a transcript message. Exercise real list, watch-target and receipt APIs.
     execFileSync(python,["-c",[
       "import sqlite3,sys,json",
-      "sensor,worker=json.load(sys.stdin)",
+      "sensor,worker=json.load(sys.stdin.buffer)",
       "with sqlite3.connect(sys.argv[1]) as db:",
       "    db.executemany(\"INSERT INTO objects(kind,id,data) VALUES('run',?,?)\", [(r['id'],json.dumps(r)) for r in (sensor,worker)])",
       "    db.execute(\"UPDATE objects SET data=json_set(data,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(worker['id'],worker['chat_id']))",
@@ -4333,7 +4334,7 @@ test("maintainer experiments link evidence to file decisions, save feedback and 
   execFileSync(python, ["-c",[
     "import json, sqlite3, sys",
     "with sqlite3.connect(sys.argv[1]) as db:",
-    "    for kind, row in json.load(sys.stdin):",
+    "    for kind, row in json.load(sys.stdin.buffer):",
     "        db.execute('INSERT INTO objects(kind,id,data) VALUES(?,?,?)',(kind,row['id'],json.dumps(row)))",
     "        if kind == 'run':",
     "            db.execute(\"UPDATE objects SET data=json_set(data,'$.origin','watch','$.watch_kind','initiative','$.experiment_run_id',?,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(row['id'],row['id'],row['chat_id']))",
