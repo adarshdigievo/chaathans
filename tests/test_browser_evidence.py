@@ -103,3 +103,8 @@ def test_native_command_images_render_the_actual_text_without_a_browser(monkeypa
     second = capture_output({"output":"Result B ✓", "exit_code":0})
     assert image_type(first) == image_type(second) == "image/png"
     assert first != second
+    multiline = capture_output({"output":"First line\nSecond line\nThird line", "exit_code":0})
+    assert image_type(multiline) == "image/png"
+    # IHDR stores the pixel width and height as two big-endian integers.
+    assert int.from_bytes(first[16:20], "big") == int.from_bytes(multiline[16:20], "big") == 1100
+    assert int.from_bytes(multiline[20:24], "big") > int.from_bytes(first[20:24], "big")
