@@ -1,0 +1,233 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from test_core_api import Runtime, client, eventually, post, project, recommend_review
+
+
+class LoopRuntime(Runtime):
+    def __init__(self, decisions):
+        super().__init__()
+        self.decisions = decisions
+        self.packets = []
+        self.writes = []
+
+    def providers(self):
+        return [{"id": name, "available": True} for name in ("codex", "claude", "copilot")]
+
+    async def run_agent(self, *, emit, **call):
+        self.calls.append(call)
+        session = {"session_id": call["session_key"]}
+        await emit({"type": "session", **session})
+        if call["review"]:
+            packet = json.loads(Path(call["cwd"], "review.json").read_text())
+            self.packets.append(packet)
+            assert Path(call["cwd"], "source", "draft.txt").read_text() == packet["answer"]
+            decision = self.decisions[len(self.packets) - 1]
+            if call["model"] == "slow":
+                await asyncio.sleep(0.1)
+            return {**session, "text": "Finding from " + call["model"], "review_outcome": "assessed",
+                    **({"review_changes_requested": decision} if decision is not None else {})}
+        self.writes.append(call)
+        await emit({"type": "evidence", "kind": "check", "title": "Parser test", "content": "Last line verified"})
+        answer = f"Draft {len(self.writes)}"
+        Path(call["cwd"], "draft.txt").write_text(answer)
+        return {**session, "text": recommend_review(call["prompt"], answer)}
+
+
+def setup_chat(http, tmp_path, *, policy=None, models=("peer",)):
+    profiles = [{"name": m, "provider": "claude", "model": m, "automatic": True} for m in models]
+    http.patch("/api/preferences", json={"reviewer_profiles": profiles, "review_loop": policy or {"enabled": True},
+                                        "provider": "codex", "model": "writer", "effort": "high"}).raise_for_status()
+    p = project(http, tmp_path)
+    chat = post(http, "/chats", {"project_id": p["id"]})
+    return "/chats/" + chat["id"], "/api/projects/" + p["id"]
+
+
+def settled(http, path):
+    def complete():
+        detail = http.get("/api" + path).json()
+        if all(r["status"] not in {"queued", "running", "waiting"} for r in detail["runs"]):
+            return detail
+    return eventually(complete)
+
+
+@pytest.mark.parametrize("decisions,limit,notice", [
+    ([False], None, "no changes"),
+    ([True, False], None, "no changes"),
+    ([True, True, True], None, "limit of 3"),
+    ([True, True], 2, "limit of 2"),
+    ([True], 1, "limit of 1"),
+    ([None], None, "incomplete"),
+])
+def test_feedback_stops_at_verdict_or_budget(tmp_path, decisions, limit, notice):
+    runtime = LoopRuntime(decisions)
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path, policy={"enabled": True, **({"limit": limit} if limit else {})})
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        detail = settled(http, path)
+        assert [m["content"] for m in detail["messages"] if m["role"] == "user"] == ["Fix the parser"]
+        assert notice in detail["messages"][-1]["content"].lower()
+        assert len(runtime.writes) == len(runtime.packets) == len(decisions)
+        for i, (call, packet) in enumerate(zip(runtime.writes, runtime.packets), 1):
+            assert (call["provider"], call["model"], call["effort"]) == ("codex", "writer", "high")
+            assert packet["request"] == "Fix the parser"
+            assert packet["answer"] == f"Draft {i}"
+            assert packet["writer_source"]["files"] >= 1
+            if i > 1:
+                assert "Finding from peer" in call["prompt"]
+                assert "Last line verified" in call["prompt"]
+                assert f"Draft {i - 1}" in call["prompt"]
+                assert "<request-review-" not in call["prompt"]
+
+
+def test_all_reviewers_share_one_revision_and_one_budget(tmp_path):
+    runtime = LoopRuntime([True, False, False, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path, models=("fast", "slow"))
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        settled(http, path)
+        assert len(runtime.writes) == 2 and len(runtime.packets) == 4
+        for name in ("fast", "slow"):
+            assert "Finding from " + name in runtime.writes[1]["prompt"]
+
+
+def test_project_override_and_validation(tmp_path):
+    runtime = LoopRuntime([True, True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        for limit in (0, 11, True, 1.5):
+            assert http.patch(project_path, json={"review_loop": {"enabled": True, "limit": limit}}).status_code == 422
+        http.patch(project_path, json={"review_loop": {"enabled": False}}).raise_for_status()
+        post(http, path + "/messages", {"content": "First"})
+        settled(http, path)
+        assert len(runtime.writes) == 1
+        http.patch(project_path, json={"review_loop": None}).raise_for_status()
+        post(http, path + "/messages", {"content": "Second"})
+        settled(http, path)
+        assert len(runtime.writes) == 3
+
+
+def test_revision_pins_resolved_model_and_cannot_request_extra_review(tmp_path):
+    class Defaults(LoopRuntime):
+        async def run_agent(self, *, emit, **call):
+            if self.writes and not call["review"]:
+                reply = await emit({"type": "workspace_proposal", "proposal": {
+                    "tool": "request_independent_review", "arguments": {"reason": "Check again"}}})
+                self.refused = "error" in reply
+
+            async def options(event):
+                if event["type"] == "session":
+                    event["options"] = [{"category": "model", "currentValue": "resolved-writer"}]
+                return await emit(event)
+
+            return await super().run_agent(emit=options, **call)
+
+    runtime = Defaults([True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        http.patch("/api/preferences", json={"model": None}).raise_for_status()
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        settled(http, path)
+        assert [c["model"] for c in runtime.writes] == [None, "resolved-writer"]
+        assert runtime.refused and len(runtime.packets) == 2
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude", "copilot"])
+@pytest.mark.parametrize("edits", ["native", "review"])
+def test_revision_preserves_writer_edit_scope(tmp_path, provider, edits):
+    runtime = LoopRuntime([True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        http.patch(project_path, json={"file_edits": edits}).raise_for_status()
+        post(http, path + "/messages", {"content": "Fix the parser", "provider": provider})
+        settled(http, path)
+        writer, revision = runtime.writes
+        assert writer["provider"] == revision["provider"] == provider
+        tools = revision["extensions"]
+        assert tools["native_web_search"] and tools["task_workspace"]
+        assert bool(tools.get("native_owner_tools")) == (edits == "native")
+        assert bool(tools.get("review_edits")) == (edits == "review")
+        assert not tools.get("workspace_terminal") and not tools.get("project_automation")
+
+
+@pytest.mark.parametrize("change", ["disable", "newer", "stop", "unavailable"])
+def test_interrupted_round_never_restarts_writer(tmp_path, change):
+    class Paused(LoopRuntime):
+        async def run_agent(self, *, emit, **call):
+            if call["review"]:
+                self.waiting = True
+                while not self.release and not call["cancel"].is_set():
+                    await asyncio.sleep(0.01)
+                if change == "unavailable":
+                    return {"text": "Unavailable", "review_outcome": "unavailable", "session_id": call["session_key"]}
+            if not call["review"] and self.writes:
+                self.writes.append(call)
+                return {"text": "New answer", "session_id": call["session_key"]}
+            return await super().run_agent(emit=emit, **call)
+
+    runtime = Paused([True])
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        post(http, path + "/messages", {"content": "First"})
+        try:
+            eventually(lambda: getattr(runtime, "waiting", False))
+            if change == "disable":
+                http.patch(project_path, json={"review_loop": {"enabled": False}}).raise_for_status()
+            if change == "newer":
+                post(http, path + "/messages", {"content": "Newer", "mode": "queue"})
+            if change == "stop":
+                peer = next(r for r in http.get("/api" + path).json()["runs"] if r.get("review_of"))
+                post(http, "/runs/" + peer["id"] + "/cancel")
+        finally:
+            runtime.release = True
+        result = settled(http, path)
+        assert not any(r.get("review_parent_id") for r in result["runs"])
+        assert len(runtime.writes) == (2 if change == "newer" else 1)
+
+
+def test_manual_review_and_default_settings_do_not_start_loop(tmp_path):
+    runtime = LoopRuntime([True, True])
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        http.patch("/api/preferences", json={"review_loop": None}).raise_for_status()
+        writer = post(http, path + "/messages", {"content": "First"})["run"]
+        settled(http, path)
+        http.patch(project_path, json={"review_loop": {"enabled": True}}).raise_for_status()
+        post(http, "/runs/" + writer["id"] + "/review", {"provider": "claude", "model": "manual"})
+        settled(http, path)
+        assert len(runtime.writes) == 1 and len(runtime.packets) == 2
+
+
+@pytest.mark.parametrize("permission,expected", [("full", "auto"), ("ask", "ask")])
+def test_revisions_respect_permission_boundaries(tmp_path, permission, expected):
+    runtime = LoopRuntime([True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        http.patch("/api" + path, json={"provider": "codex"}).raise_for_status()
+        http.patch("/api" + path, json={"permission_mode": permission}).raise_for_status()
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        settled(http, path)
+        writer, revision = runtime.writes
+        assert writer["extensions"]["permission_mode"] == permission
+        assert revision["extensions"].get("permission_mode", "auto") == expected
+        assert not revision["resume_id"]
+
+
+def test_queued_revision_rechecks_settings_after_budget_pause(tmp_path):
+    runtime = LoopRuntime([True])
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        http.patch("/api/preferences", json={"background_daily_limit": 1}).raise_for_status()
+        post(http, path + "/messages", {"content": "First"})
+
+        def revision():
+            return next((r for r in http.get("/api" + path).json()["runs"] if r.get("review_parent_id")), None)
+
+        assert eventually(revision)["status"] == "queued"
+        http.patch(project_path, json={"review_loop": {"enabled": False}}).raise_for_status()
+        http.patch("/api/preferences", json={"background_daily_limit": 0}).raise_for_status()
+        settled(http, path)
+        assert revision()["status"] == "cancelled" and len(runtime.writes) == 1

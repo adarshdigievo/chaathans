@@ -402,7 +402,7 @@ def session_binding(store, run, extensions=None):
             mode,
             # A private owner snapshot persists for the life of its native
             # session. Start a fresh one to pick up edits applied between turns.
-            run["id"] if mode == "review" or run.get("revision_of") or run.get("experiment") or run.get("github_work") or private_followup else None,
+            run["id"] if mode == "review" or run.get("review_parent_id") or run.get("revision_of") or run.get("experiment") or run.get("github_work") or private_followup else None,
             *([run["review_digest"]] if mode == "review" and not run.get("helper_of") else []),
             *([run["pr_followup"]["target"]] if run.get("pr_followup") else []),
             extensions,
@@ -450,6 +450,11 @@ def review_input(store, writer):
         for m in messages
         if m["role"] == "user" and m["id"] != writer.get("message_id") and m.get("mode") in {"steer", "answer"}
     ]
+    if writer.get("review_parent_id"):
+        parent = store.get("run", writer["review_parent_id"])
+        original = json.loads(artifacts.read(store.directory, parent["review_digest"]))
+        request = original["request"]
+        updates = original.get("user_updates", []) + updates
     payload = {
         "writer_run_id": writer["id"],
         "writer_provider": writer.get("provider"),
