@@ -5349,6 +5349,11 @@ test("a rejected steer keeps the draft and offers queue next without resending",
   await expect(message).toHaveValue("");
   await expect(page.getByText(/Your draft is unsent/)).toHaveCount(0);
   expect(requests).toEqual([requests[0], requests[0], {...requests[0], mode:"queue"}]);
+  await message.fill("One more follow-up");
+  await expect(action).toHaveValue("queue");
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer", "queue", "queue"]);
 });
 
 test("an agent falling back to its own effort can still receive steering",async({page,workspace})=>{

@@ -1990,7 +1990,9 @@ export function Composer({
         attached.map((c) => c.id),
         draft.files, selection, permission, nativeCommand, registryMode,
       );
-      if (delivery?.rejectedAt !== undefined) setDelivery(undefined);
+      if (delivery?.rejectedAt !== undefined) {
+        setDelivery(current => current === delivery ? {runId:current.runId, mode:current.mode} : current);
+      }
       if (version === editVersion.current) {update(""); selectNative(null);}
       else if (blocks.length) {
         const sentBlocks = new Set(blocks.map(block => block.raw));
