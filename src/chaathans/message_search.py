@@ -6,6 +6,7 @@ import sqlite3
 import unicodedata
 
 from . import elicitation, portable_search
+from .acp_workspace import SECRET
 
 
 def has_fts5(db):
@@ -85,18 +86,25 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
                json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
                AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
-               CASE WHEN length(message_index.body) <= 320 THEN message_index.body
+               CASE WHEN ? OR length(message_index.body) <= 320 THEN message_index.body
                     ELSE snippet(message_index,0,'','',' … ',20) END
         FROM message_index
         JOIN objects m ON m.seq=message_index.rowid
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
     """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
-        (match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+        (bool(agent_chat), match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
     prefixes = tuple(portable_search.normalized(token) for token in tokens)
+    # Agent results need the original body. Neither FTS snippet() nor the
+    # display window may split a credential before its label is recognized.
+    def excerpt(body):
+        if agent_chat:
+            body = SECRET.sub("[redacted]", body)
+        return " ".join(portable_search.excerpt(body, prefixes, query).split())
+
     return [
         dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
-             snippet=" ".join(portable_search.excerpt(snippet, prefixes).split()))
+             snippet=excerpt(snippet))
         for m, c, role, title, project, answer, snippet in rows
         if not answer or not elicitation.answer_restriction(json.loads(answer))
     ]

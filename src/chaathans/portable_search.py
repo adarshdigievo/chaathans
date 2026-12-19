@@ -60,12 +60,36 @@ def rows(db, tokens, scope="", scope_values=()):
     """, (*params, *scope_values))
 
 
-def excerpt(body, prefixes):
+def excerpt(body, prefixes, query):
     # FTS5 limits snippets by token count. One token can exceed the display budget.
     if len(body) <= 320:
         return body
     body = unicodedata.normalize("NFC", body)
-    start = next((m.start() for m in re.finditer(r"[^\W_]+", body)
-                  if normalized(m[0]).startswith(prefixes)), 0)
-    lo = max(0, start - 60)
+    # Prefer the phrase the palette will highlight. Otherwise keep the latest
+    # occurrence of each query prefix until they fit together in one window.
+    phrase = re.search(re.escape(query.strip()), body, re.IGNORECASE)
+    if phrase:
+        start, end = phrase.span()
+    else:
+        terms = set(prefixes)
+        latest = {}
+        start = end = None
+        for match in re.finditer(r"[^\W_]+", body):
+            word = normalized(match[0])
+            if not word.startswith(prefixes):
+                continue
+            if start is None:
+                start = end = match.start()
+            for term in terms:
+                if word.startswith(term):
+                    latest[term] = match.start()
+            if len(latest) == len(terms):
+                first = min(latest.values())
+                last = min(match.end(), match.start() + len(query))
+                if last - first <= 270:
+                    start, end = first, last
+                    break
+        if start is None:
+            start = end = 0
+    lo = max(0, start - 60, min(start, end - 270))
     return ("… " if lo else "") + body[lo:lo+270] + (" …" if lo+270 < len(body) else "")
