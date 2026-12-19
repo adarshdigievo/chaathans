@@ -30,6 +30,12 @@ def test_agent_search_scopes_other_chats_and_optional_same_chat_reviews(tmp_path
         assert orchestration.search_project_chats(db, run | {"provider": "copilot"}, {"query": "mint"})["matches"] == [hit]
         assert (hit["chat_id"], hit["message_id"]) == (neighbor["id"], message["id"])
         assert "[redacted]" in hit["snippet"] and "private-example" not in hit["snippet"]
+        secret = "A" * 400
+        db.add("message", chat_id=neighbor["id"], role="user", content=f"password={secret} deployment passed")
+        owner, = search(db, "deployment")
+        assert "A" * 10 in owner["snippet"]
+        safe, = orchestration.search_project_chats(db, run, {"query": "deployment"})["matches"]
+        assert safe["snippet"] == "[redacted] deployment passed"
         reviewer = db.add("run", chat_id=current["id"], review_of="original-writer",
                           reviewer_name="Evidence", status="completed")
         answer = db.add("message", chat_id=current["id"], role="assistant", run_id=reviewer["id"],
@@ -146,3 +152,56 @@ def test_move_between_fts5_and_portable_index(tmp_path, monkeypatch):
         assert search(restored,"amber")[0]["message_id"] == added["id"]
     finally:
         restored.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_search_with_combining_accents(tmp_path, monkeypatch, portable):
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        msg = db.add("message", chat_id=chat["id"], role="user", content="Check the résumé before sending")
+        hits = search(db, "re\u0301sume\u0301")
+        assert [hit["message_id"] for hit in hits] == [msg["id"]]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+@pytest.mark.parametrize("word, query", [("deployment", "deployment"), ("re\u0301sume\u0301", "résumé")])
+def test_search_keeps_matching_word_after_long_identifier(tmp_path, monkeypatch, portable, word, query):
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        db.add("message", chat_id=chat["id"], role="assistant", content="x" * 400 + f" {word} passed")
+        hit, = search(db, query)
+        assert query in hit["snippet"]
+        assert len(hit["snippet"]) <= 320
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_excerpt_keeps_multiword_matches_together(tmp_path, monkeypatch, portable):
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        content = "alpha " + "x" * 270 + " alpha beta " + "y" * 60
+        db.add("message", chat_id=chat["id"], role="user", content=content)
+        phrase, = search(db, "alpha beta")
+        assert "alpha beta" in phrase["snippet"]
+        partial, = search(db, "bet alp")
+        assert "alpha beta" in partial["snippet"]
+    finally:
+        db.close()

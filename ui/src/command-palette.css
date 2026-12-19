@@ -27,3 +27,13 @@
 @media(forced-colors: active) { .palette-results [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; } }
 
 .palette-results mark {background:color-mix(in srgb,var(--accent) 20%,transparent);color:inherit;border-radius:2px}
+/* Keep the text nearest the first match when a message exceeds the row width. */
+.palette-results .match-context {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 35%;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+}

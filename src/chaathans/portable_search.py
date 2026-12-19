@@ -46,11 +46,10 @@ def install(db):
 
 def rows(db, tokens, scope="", scope_values=()):
     terms = list(dict.fromkeys(normalized(t) for t in tokens))
-    prefixes = tuple(terms)
     selection = "SELECT DISTINCT message FROM message_terms WHERE term >= ? AND term < ?"
     candidates = " INTERSECT ".join(selection for _ in terms)
     params = [bound for term in terms for bound in (term,term+"\U0010ffff")]
-    hits = db.execute(f"""
+    return db.execute(f"""
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
             json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
             AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
@@ -59,10 +58,38 @@ def rows(db, tokens, scope="", scope_values=()):
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE coalesce(json_extract(c.data,'$.archived'),0)=0 {scope} ORDER BY m.seq DESC LIMIT 12
     """, (*params, *scope_values))
-    for *fields, body in hits:
-        if len(body) <= 320:
-            yield (*fields, body)
-            continue
-        start = next((m.start() for m in re.finditer(r"[^\W_]+",body) if normalized(m[0]).startswith(prefixes)), 0)
-        lo = max(0,start-60)
-        yield (*fields, ("… " if lo else "") + body[lo:lo+270] + (" …" if lo+270 < len(body) else ""))
+
+
+def excerpt(body, prefixes, query):
+    # FTS5 limits snippets by token count. One token can exceed the display budget.
+    if len(body) <= 320:
+        return body
+    body = unicodedata.normalize("NFC", body)
+    # Prefer the phrase the palette will highlight. Otherwise keep the latest
+    # occurrence of each query prefix until they fit together in one window.
+    phrase = re.search(re.escape(query.strip()), body, re.IGNORECASE)
+    if phrase:
+        start, end = phrase.span()
+    else:
+        terms = set(prefixes)
+        latest = {}
+        start = end = None
+        for match in re.finditer(r"[^\W_]+", body):
+            word = normalized(match[0])
+            if not word.startswith(prefixes):
+                continue
+            if start is None:
+                start = end = match.start()
+            for term in terms:
+                if word.startswith(term):
+                    latest[term] = match.start()
+            if len(latest) == len(terms):
+                first = min(latest.values())
+                last = min(match.end(), match.start() + len(query))
+                if last - first <= 270:
+                    start, end = first, last
+                    break
+        if start is None:
+            start = end = 0
+    lo = max(0, start - 60, min(start, end - 270))
+    return ("… " if lo else "") + body[lo:lo+270] + (" …" if lo+270 < len(body) else "")
