@@ -782,6 +782,7 @@ export class RequestError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: string,
   ) {
     super(message);
   }
@@ -842,7 +843,7 @@ async function decodeResponse<T>(response: Response): Promise<T> {
         : Array.isArray(detail)
           ? detail.map((x: { msg?: string } | null) => x?.msg).filter(Boolean).join(". ") || "The request was invalid."
           : "Could not complete this request (" + response.status + ").";
-    throw new RequestError(message, response.status);
+    throw new RequestError(message, response.status, body?.code);
   }
   return body as T;
 }

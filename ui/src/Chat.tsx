@@ -1887,9 +1887,9 @@ export function Composer({
     (selection.model && selection.model !== running.model && selection.model !== runModel(running)) ||
     (selection.effort && selection.effort !== running.requested_effort && selection.effort !== runEffort(running))));
   const changedPermission = !!running && (permission !== (running.permission_mode ?? "auto") || !sameRegistryMode(registryMode, running.registry_mode));
-  const queueOnly = !!running && (changedAgent || changedPermission || explicitNative || (!hostCommand && agentCommand) || running.steering === false ||
+  const queueOnly = !!running && (changedAgent || changedPermission || explicitNative || (!hostCommand && agentCommand) || running.steering !== true ||
     ["queued", "starting", "cancelling"].includes(running.status));
-  const [delivery, setDelivery] = useState<{runId:string; mode:"steer"|"queue"}>();
+  const [delivery, setDelivery] = useState<{runId:string; mode:"steer"|"queue"; rejectedAt?:number}>();
   const queueSelected = queueOnly || (!!running && delivery?.runId === running.id && delivery.mode === "queue");
   const steeringRun = running && !queueSelected && running.provider === provider ? running : undefined;
   const steeringModel = steeringRun ? runModel(steeringRun) || undefined : undefined;
@@ -1990,6 +1990,9 @@ export function Composer({
         attached.map((c) => c.id),
         draft.files, selection, permission, nativeCommand, registryMode,
       );
+      if (delivery?.rejectedAt !== undefined) {
+        setDelivery(current => current === delivery ? {runId:current.runId, mode:current.mode} : current);
+      }
       if (version === editVersion.current) {update(""); selectNative(null);}
       else if (blocks.length) {
         const sentBlocks = new Set(blocks.map(block => block.raw));
@@ -2000,7 +2003,9 @@ export function Composer({
       if (draft.files.length) await draft.replace([]);
       if (currentContext.current === context) updateContext([]);
     } catch (e) {
-      setError(asText(e));
+      if (running && !queue && e instanceof RequestError && e.status === 409 && e.code === "steering_unavailable") {
+        setDelivery({runId:running.id, mode:"queue", rejectedAt:version});
+      } else setError(asText(e));
     } finally {
       setPosting(false);
     }
@@ -2149,6 +2154,9 @@ export function Composer({
         </div>
       </div>
       {draft.storageError && <p role="status" className="meta">{draft.storageError}</p>}
+      {delivery?.rejectedAt === editVersion.current && delivery.runId === running?.id && !error && (
+        <p role="status" className="meta">The agent couldn’t accept a correction. Your draft is unsent. Send again to queue it.</p>
+      )}
       {error && (
         <p role="alert" className="inline-error">
           {error}

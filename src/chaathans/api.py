@@ -174,7 +174,10 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.exception_handler(Problem)
     async def problem(request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+        body = {"detail": str(exc)}
+        if exc.code:
+            body["code"] = exc.code
+        return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(OSError)
     async def filesystem_error(request, exc):
