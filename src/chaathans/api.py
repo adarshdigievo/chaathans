@@ -751,7 +751,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return host().chat(identifier)
 
     @app.get("/api/chats/{identifier}/task-files")
-    async def task_file(identifier: str, path: str = Query(max_length=1000)):
+    async def task_file(identifier: str, path: str = Query(max_length=1000), preview: bool = False):
         from urllib.parse import quote
         from . import project_inspect
         store = db()
@@ -760,6 +760,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         if root.resolve() != root or not root.is_dir():
             raise Problem(404, "This chat has no available task files.")
         try:
+            if preview:
+                data, mime = await asyncio.to_thread(project_inspect.read_image, root, path)
+                return Response(data, media_type=mime)
             with project_inspect.open_project_file(root, path) as (stream, info):
                 if info.st_size > 8 * 1024**2:
                     raise Problem(413, "Open this larger file in the local task folder.")

@@ -1048,7 +1048,9 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
         remarkPlugins={[remarkGfm]}
         components={{
           ...(copyCode && {pre: ResponseCodeBlock}),
-          img: ({ alt, src }) => typeof src === "string" && projectId ? <PreviewLink href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink> : <em>{alt || "Image attachment"}</em>,
+          img: ({ alt, src }) => typeof src === "string" && (chatId || projectId)
+            ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
+            : <em>{alt || "Image attachment"}</em>,
           a: ({ href, children }) => <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{children}</PreviewLink>,
         }}
       >

@@ -1,4 +1,5 @@
 import { WorkspaceBrowser } from "./WorkspaceBrowser";
+import { AttachmentPreview, ShowImagePreviews } from "./AttachmentPreview";
 import type { CaptureDestination } from "./Appshot";
 import { assetPath, browserReport, RunBrowserEvidence } from "./RunBrowserEvidence";
 import type { Run } from "./types";
@@ -278,13 +279,21 @@ export function PatchFiles({ text, path }: { text: string; path?: string }) {
   </div>;
 }
 
-export function PreviewLink({ href, children, run, chatId, projectId, messageId }: {
-  href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string;
+export function PreviewLink({ href, children, run, chatId, projectId, messageId, image }: {
+  href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string; image?:boolean;
 }) {
   const url = href && evidenceURL(href);
-  const path = href && assetPath(href);
+  let path = href && assetPath(href);
+  if (image && path) {
+    try { path = assetPath(decodeURIComponent(path)); } catch { path = undefined; }
+  }
   const inspector = useInspectorSource(url ? url.host : path || "Preview");
   const context = useContext(Inspector);
+  const previews = useContext(ShowImagePreviews);
+  function withImage(src: string, filename: string, link: ReactNode) {
+    const title = typeof children === "string" && children.trim() ? children : filename;
+    return <span className="inline-image"><AttachmentPreview src={src} title={title}/>{link}</span>;
+  }
   if (chatId && href) {
     const marker = "/task-workspaces/" + chatId + "/workspace/";
     const relative = href.startsWith("task-files/") ? href.slice("task-files/".length)
@@ -292,15 +301,23 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId 
     if (relative) {
       let file: string;
       try { file = decodeURIComponent(relative); } catch { return <span>{children}</span>; }
-      return <a download={file.split("/").at(-1)} href={"/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file)}>{children}</a>;
+      const name = file.split("/").at(-1) || file;
+      const download = "/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file);
+      const link = <a download={name} href={download}>{children}</a>;
+      return previews && assetPath(file) ? withImage(download + "&preview=true", name, link) : link;
     }
   }
   if ((!url && !path) || !context) return <span>{children}</span>;
   const report = browserReport(undefined,[],url ? [url.href] : []);
   if (path) report.images.push({path,title:path});
-  return <><button className="inspector-text-link" onClick={e => inspector.open(e.currentTarget)}>
+  const link = <><button className="inspector-text-link" onClick={e => inspector.open(e.currentTarget)}>
     {children}<ExternalLink size={12} aria-hidden="true" />
   </button>{inspector.panel(<InspectorTabs tabs={[{label:"Previews", content:
     <RunBrowserEvidence report={report} run={run} chatId={chatId} projectId={projectId} messageId={messageId} close={inspector.close} />
   }]} />)}</>;
+  if (previews && image && chatId && projectId && path) {
+    const src = "/api/projects/" + encodeURIComponent(projectId) + "/screenshot?path=" + encodeURIComponent(path);
+    return withImage(src, path, link);
+  }
+  return link;
 }
