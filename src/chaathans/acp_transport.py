@@ -58,8 +58,14 @@ def connection_error(error):
     if not isinstance(error, dict):
         return None
     data = error.get("data")
-    if error.get("code") == -32603 and isinstance(data, dict) and data.get("category") == "connection":
-        return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+    if error.get("code") == -32603 and isinstance(data, dict):
+        if data.get("category") == "connection":
+            return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+        # The adapter wraps SDK startup failures as "Internal error". Never
+        # forward raw details, which can contain private configuration.
+        details = data.get("details")
+        if isinstance(details, str) and "too old to read MCP servers" in details:
+            return AgentError("Update Claude Code to load MCP servers securely, then retry.", code=-32603)
     return AgentAuthenticationRequired.from_error(error)
 
 
@@ -187,6 +193,9 @@ class Connection:
         try:
             while line := await self.process.stdout.readline():
                 msg = json.loads(line)
+                # A configured value can overlap diagnostic text. Classify it before
+                # scrubbing, retaining only a fixed, locally defined exception.
+                known_error = connection_error(msg.get("error")) if isinstance(msg, dict) else None
                 # Adapters can include fragments of a rejected request in errors or notices.
                 # Scrub before handing either RPC direction to the persistent host timeline.
                 for secret in self.credentials:
@@ -213,7 +222,7 @@ class Connection:
                 if "error" in msg:
                     err = msg["error"]
                     detail = err.get("message", "Unknown error")
-                    result.set_exception(connection_error(err) or
+                    result.set_exception(known_error or
                                          AgentError(safe_message(detail), code=err.get("code")))
                 else:
                     if result is self._prompt_response:

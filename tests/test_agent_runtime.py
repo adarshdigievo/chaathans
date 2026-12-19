@@ -43,6 +43,14 @@ for line in sys.stdin:
             continue
         send(id=ident,result={})
     elif method in ("session/new","session/load","session/resume"):
+        if (root/"legacy-claude").exists():
+            assert any(server["name"]=="chaathans-workspace" for server in p["mcpServers"])
+            options=p["_meta"]["claudeCode"]["options"]
+            if options.get("mcpServersDelivery", "argv")=="initialize":
+                delivery=(root/"legacy-claude").read_text() or "from the initialize request"
+                details=f"This Claude Code is too old to read MCP servers {delivery}. Private diagnostic."
+                send(id=ident,error={"code":-32603,"message":"Internal error","data":{"details":details}})
+                continue
         if restore.exists():
             with (root/"lifecycle").open("a") as log:print(method,file=log)
             code=json.loads(restore.read_text()).get("error")
@@ -213,6 +221,81 @@ def native(tmp_path, monkeypatch):
         "session_key": "main",
         "session_dir": store,
     }
+
+
+def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    cleanup = runtime.tempfile.TemporaryDirectory.cleanup
+    attempts = []
+
+    def locked_once(directory):
+        if "chaathans-connection-" in directory.name:
+            attempts.append(directory.name)
+            if len(attempts) == 1:
+                error = PermissionError("Sharing violation")
+                error.winerror = 32
+                raise error
+        cleanup(directory)
+
+    monkeypatch.setattr(runtime.tempfile.TemporaryDirectory, "cleanup", locked_once)
+    assert asyncio.run(runtime.inspect_connection("claude"))["models"] == 1
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert not os.path.exists(attempts[0])
+    methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert methods.count("session/new") == 1
+
+
+def test_claude_connection_with_older_installed_cli(native, tmp_path):
+    from test_core_api import Runtime, client
+
+    class Claude(Runtime):
+        def providers(self):
+            return [{"id": "claude", "name": "Claude", "available": True, "status": "ready"}]
+
+        inspect_connection = staticmethod(runtime.inspect_connection)
+
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "legacy-claude").touch()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    with client(tmp_path / "app", Claude()) as http:
+        response = http.post("/api/providers/claude/test-connection")
+        assert response.is_success, response.text
+        assert response.json()["models"] == 1
+    methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert methods == ["initialize", "session/new", "session/set_config_option"]
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("credential", ["fixture-value", "read"])
+@pytest.mark.parametrize("delivery", ["from the initialize request", "over stdin"])
+def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, scheduled, credential, delivery):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "legacy-claude").write_text(delivery)
+    plugin = runtime.serpapi_plugin
+    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: credential)
+    server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
+              "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
+    extensions = ({"scheduled_research": True, "scheduled_serpapi": server} if scheduled
+                  else {"mcp_servers": [server]})
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", native["cwd"], root, scheduled, False, extensions)
+        try:
+            with pytest.raises(AgentError, match="Update Claude Code") as error:
+                await session.open(None, emit)
+            assert "Private diagnostic" not in str(error.value)
+            assert credential not in str(error.value)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(("with_history", "missing_selector"), [(False, False), (True, False), (False, True)])
