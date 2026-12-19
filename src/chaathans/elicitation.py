@@ -9,6 +9,25 @@ from referencing.jsonschema import DRAFT202012
 from .store import Problem
 
 
+def form_question(provider, params):
+    schema = params["requestedSchema"]
+    form = {"kind": "elicitation", "message": params.get("message", ""), "requestedSchema": schema}
+    # For asynchronous Codex requests the message describes delivery. The field titles
+    # are the questions to show in the inbox and save with the answer.
+    match provider, params:
+        case "codex", {"_meta": {"codex": {"delivery": "async"}}, "message": str(note)} if note:
+            titles = []
+            for field in schema.get("properties", {}).values():
+                match field:
+                    case {"_meta": {"codex": {"role": "user_note"}}}:
+                        continue
+                    case {"title": str(title)} if title.strip():
+                        titles.append(title)
+            if titles:
+                form.update(message="\n".join(titles), delivery_note=note)
+    return form
+
+
 def form_restriction(schema):
     """Only inspect schema keywords. Defaults, examples and extension metadata are data."""
     pending = [schema]
