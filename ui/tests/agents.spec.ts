@@ -3063,6 +3063,34 @@ test("Browser opens the live workspace browser from a command-only run without s
   }
 });
 
+test("a chat opened ahead of the workspace snapshot waits for its project inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const launcher = page.getByRole("button", {name:"Workspace inspector"});
+  await expect(launcher).toBeVisible();
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/api/state", async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    const folder = join(workspace.dir, "New project");
+    await mkdir(folder);
+    const project = await post(page, "/api/projects", {path:folder});
+    const chat = await post(page, "/api/chats", {title:"Inspect this", project_id:project.id});
+    await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+    await expect(page.locator(".chat-view:not(.fresh)")).toBeVisible();
+    expect(await launcher.isVisible()).toBe(false);
+  } finally {
+    resume();
+  }
+  await launcher.click();
+  const tools = page.getByRole("group", {name:"Workspace tools"});
+  await expect(tools.getByRole("button", {name:"Files", exact:true})).toBeEnabled();
+  await tools.getByRole("button", {name:"Terminal", exact:true}).click();
+  await expect(tools.getByRole("button", {name:"Terminal", exact:true})).toHaveAttribute("aria-pressed", "true");
+});
+
 test("the surface menu opens scoped tools, preserves files under reviews and across a resize", async ({ page, workspace }) => {
   await page.goto(workspace.url);
   const globalMenu = page.getByRole("button", {name:"Open a surface"});
