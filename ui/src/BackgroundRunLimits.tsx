@@ -3,9 +3,10 @@ import { useId, useRef, useState } from "react";
 export const MAX_BACKGROUND_RUNS = 100;
 const concurrencyOptions = Array.from({length: MAX_BACKGROUND_RUNS}, (_, i) => i + 1);
 
-export function BackgroundRunLimits({concurrency, daily, busy, save}: {
-  concurrency: number; daily: number; busy: boolean;
-  save: (values: {background_concurrency?: number; background_daily_limit?: number}, onSaved?: () => void) => Promise<void>;
+export function BackgroundRunLimits({concurrency, daily, unlimitedExperiments, busy, save}: {
+  concurrency: number; daily: number; unlimitedExperiments?: boolean; busy: boolean;
+  save: (values: {background_concurrency?: number; background_daily_limit?: number;
+    unlimited_concurrent_experiments?: boolean}, onSaved?: () => void) => Promise<void>;
 }) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
@@ -63,6 +64,13 @@ export function BackgroundRunLimits({concurrency, daily, busy, save}: {
             <button type="button" disabled={busy} onClick={closeEditor}>Cancel</button></div>
         </form>}
       </div>
+    </div>
+    <div className="experiment-concurrency">
+      <label><input type="checkbox" checked={!!unlimitedExperiments} disabled={busy}
+        aria-describedby={id + "-experiments"}
+        onChange={e => void save({unlimited_concurrent_experiments:e.target.checked})}/>
+        Unlimited concurrent experiments</label>
+      <p id={id + "-experiments"}>Run one experiment per eligible project at the same time, outside the “At once” limit. The daily limit still applies.</p>
     </div>
   </section>;
 }

@@ -165,6 +165,8 @@ Chaathans can run up to 100 interactive turns across different chats and up to 1
 
 To change the background limit, open **Settings → Workspace → Background run limits → At once** and choose 1–100. Existing workspaces keep their saved limit. Lower it if your computer or provider cannot handle that many simultaneous runs. Your availability controls notifications.
 
+Turn on **Unlimited concurrent experiments** in the same section to let every eligible project run an experiment at once. These experiments use no shared slots and still count toward **Per day**. Each project runs one experiment at a time. Running many agents can increase memory use and consume provider quota. Turning this option off restores normal scheduling without stopping active work.
+
 ### Sleep
 
 In **Settings → Workspace**, turn on **Keep awake during my tasks** to prevent idle sleep while a chat you started on this desktop is running. The screen can turn off. Chaathans releases its sleep request when the chat finishes or needs your answer. The setting starts off. After the computer wakes, missed cron intervals produce one catch-up run per due schedule.

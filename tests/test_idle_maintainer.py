@@ -9,6 +9,45 @@ from chaathans.watches import Watches
 from test_core_api import mark_project_idle, Runtime, client, eventually, post
 
 
+def test_unlimited_experiments_share_daily_budget_but_not_turn_slots(tmp_path, monkeypatch):
+    class HoldingRuntime(Runtime):
+        async def run_agent(self, *, prompt, **kwargs):
+            return await super().run_agent(prompt=prompt + " wait here", **kwargs)
+
+    monkeypatch.setattr("chaathans.host.MAX_ACTIVE_TURNS", 3)
+    with client(tmp_path / "profile", HoldingRuntime()) as http:
+        host = http.app.state.host
+
+        def configure(**settings):
+            http.patch("/api/preferences", json=settings).raise_for_status()
+
+        def statuses():
+            return sorted(r["status"] for r in http.get("/api/state").json()["runs"] if r.get("experiment"))
+
+        configure(initiative="high", background_concurrency=2, background_daily_limit=5,
+                  auto_suggestions=False, research_releases=False)
+        for i in range(6):
+            folder = tmp_path / f"project-{i}"
+            folder.mkdir()
+            (folder / "eval.py").write_text("assert True\n")
+            project = post(http, "/projects", {"path": str(folder), "role": "Maintainer"})
+            http.portal.call(mark_project_idle, host.store, project["id"])
+
+        eventually(lambda: statuses() == ["queued"] * 4 + ["running"] * 2)
+        chat = post(http, "/chats")
+        front = post(http, f"/chats/{chat['id']}/messages", {"content": "Hold"})["run"]
+        eventually(lambda: host.store.get("run", front["id"])["status"] == "running")
+        configure(unlimited_concurrent_experiments=True)
+        eventually(lambda: statuses() == ["queued"] + ["running"] * 5)
+        assert not host.helper_has_capacity()
+        configure(background_daily_limit=0)
+        eventually(lambda: statuses() == ["running"] * 6)
+        assert host.helper_has_capacity()
+        configure(unlimited_concurrent_experiments=False)
+        assert not host.helper_has_capacity()
+        assert statuses() == ["running"] * 6
+
+
 def test_idle_projects_start_experiments_without_a_chat_and_respect_daily_cap(tmp_path):
     native = Runtime()
     profile = tmp_path / "profile"

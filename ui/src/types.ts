@@ -17,6 +17,7 @@ export interface Typography {
 export interface Preferences {
   disabled_providers?: string[];
   background_concurrency?: number | null;
+  unlimited_concurrent_experiments?: boolean;
   background_daily_limit?: number | null;
   chat_image_previews?: boolean;
   dynamic_chat_ui?: boolean;

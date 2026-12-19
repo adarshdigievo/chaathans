@@ -791,8 +791,9 @@ export function Settings({
                 save={(id,local_experiments)=>act(()=>api("/projects/"+encodeURIComponent(id),"PATCH",{local_experiments}))}
                 openWatches={id=>a.go({view:"watches",project:id})}/>
               <BackgroundRunLimits concurrency={pref.background_concurrency ?? MAX_BACKGROUND_RUNS} daily={pref.background_daily_limit ?? 0}
+                unlimitedExperiments={pref.unlimited_concurrent_experiments}
                 busy={busy} save={save}/>
-              <Row title="Use allowance before reset" detail="On High, use an expiring allowance for an extra experiment." hint="Your provider must report a recent balance and reset time. The background run limits still apply."><input type="checkbox" role="switch" aria-label="Use allowance before reset" checked={Boolean(pref.use_expiring_allowance)} onChange={e=>save({use_expiring_allowance:e.target.checked})}/></Row>
+              <Row title="Use allowance before reset" detail="On High, use an expiring allowance for an extra experiment." hint="Your provider must report a recent balance and reset time. The daily limit still applies."><input type="checkbox" role="switch" aria-label="Use allowance before reset" checked={Boolean(pref.use_expiring_allowance)} onChange={e=>save({use_expiring_allowance:e.target.checked})}/></Row>
               {!!Object.keys(data.allowances || {}).length && <details className="settings-group allowance-reports">
                 <DisclosureSummary>Reported agent allowances</DisclosureSummary>
                 {Object.entries(data.allowances || {}).map(([id,report])=><ReportedAllowance key={id} report={report} provider={id}

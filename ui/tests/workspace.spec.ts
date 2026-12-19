@@ -4813,12 +4813,17 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   const limits = page.getByRole("region", {name:"Background run limits"});
   const concurrent = limits.getByRole("combobox", {name:"At once"});
+  const experiments = limits.getByRole("checkbox", {name:"Unlimited concurrent experiments"});
   const daily = limits.getByRole("combobox", {name:"Per day"});
   const editor = limits.getByRole("spinbutton", {name:"Per day"});
   const saved = async () => (await (await page.request.get(new URL("/api/state",page.url()).href)).json()).preferences;
   await expect(concurrent.locator("option:checked")).toHaveText("100 runs");
   await expect(daily.locator("option:checked")).toHaveText("No limit");
   await limits.screenshot({path:info.outputPath("limits-desktop.png")});
+  await expect(experiments).not.toBeChecked();
+  await experiments.click();
+  await expect(experiments).toBeChecked();
+  await expect.poll(async () => (await saved()).unlimited_concurrent_experiments).toBe(true);
   await concurrent.selectOption("2");
   await expect.poll(async () => (await saved()).background_concurrency).toBe(2);
   await daily.selectOption("custom");
@@ -4830,6 +4835,7 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   await expect(daily).toHaveValue("7");
   await expect(concurrent).toHaveValue("2");
+  await expect(experiments).toBeChecked();
   await concurrent.selectOption("100");
   await expect.poll(async () => (await saved()).background_concurrency).toBe(100);
   await page.setViewportSize({width:360,height:780});
@@ -4850,6 +4856,9 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await limits.getByRole("button", {name:"Save"}).click();
   await expect(daily.locator("option:checked")).toHaveText("1000 runs");
   await limits.screenshot({path:info.outputPath("limits-narrow.png")});
+  await experiments.click();
+  await expect(experiments).not.toBeChecked();
+  await expect.poll(async () => (await saved()).unlimited_concurrent_experiments).toBe(false);
   expect(await limits.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
   await daily.selectOption("0");
   await expect(daily.locator("option:checked")).toHaveText("No limit");

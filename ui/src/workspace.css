@@ -940,6 +940,10 @@ pre.source,
   margin-block:12px; padding:16px; border-radius:var(--panel-radius); background:var(--surface);
 }
 .run-limit-heading { flex:1 1 13rem; }
+.experiment-concurrency { flex-basis:100%; }
+.experiment-concurrency label { display:flex; gap:8px; align-items:center; font-size:var(--text-small); font-weight:600; }
+.experiment-concurrency input { flex:none; width:16px; height:16px; margin:0; accent-color:var(--accent); }
+.experiment-concurrency p { margin:4px 0 0 24px; color:var(--muted); font-size:var(--text-small); }
 .run-limit-heading h4 { margin:0; font-size:var(--text-body); }
 .run-limit-heading p { margin:4px 0 0; color:var(--muted); font-size:var(--text-small); }
 .run-limit-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width:min(100%,19rem); }

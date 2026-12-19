@@ -183,10 +183,11 @@ export function Onboarding({data, refresh, leave, openChat}: {
       {(pendingInitiative ?? pref.initiative) === "high" &&
         <details className="setup-limits">
           <summary><ChevronRight className="disclosure-mark" aria-hidden="true"/>
-            <span>{pref.background_concurrency ?? MAX_BACKGROUND_RUNS} at once · {pref.background_daily_limit ? pref.background_daily_limit + " per day" : "No daily limit"}</span>
+            <span>{pref.background_concurrency ?? MAX_BACKGROUND_RUNS} at once · {pref.background_daily_limit ? pref.background_daily_limit + " per day" : "No daily limit"}{pref.unlimited_concurrent_experiments && " · Unlimited concurrent experiments"}</span>
             <span className="setup-limit-link">Change limits</span>
           </summary>
           <BackgroundRunLimits concurrency={pref.background_concurrency ?? MAX_BACKGROUND_RUNS} daily={pref.background_daily_limit ?? 0}
+            unlimitedExperiments={pref.unlimited_concurrent_experiments}
             busy={busy} save={(values, saved) => perform(async () => {
               await api("/preferences","PATCH",values);
               await refresh();

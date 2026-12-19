@@ -282,6 +282,7 @@ class Preferences(Input):
     reviewer_model: str | None = Field(default=None, max_length=240)
     reviewer_effort: str | None = Field(default=None, max_length=240)
     background_concurrency: int = Field(default=MAX_TURNS_PER_KIND, ge=1, le=MAX_TURNS_PER_KIND)
+    unlimited_concurrent_experiments: bool = Field(default=False, strict=True)
     background_daily_limit: int | None = Field(default=None, ge=0, le=1000)
     theme: Literal["system", "light", "dark", "custom"] | None = None
     show_top_tabs: bool = True
