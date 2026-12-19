@@ -16,6 +16,16 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def publish_new_file(staged, target):
+    """Publish a complete staged file on the same volume without replacing an existing path."""
+    if os.name == "nt":
+        # Windows rename fails if the target exists, even on volumes without hard links.
+        os.rename(staged, target)
+    else:
+        # POSIX rename could overwrite a file created since the last check.
+        os.link(staged, target)
+
+
 def file_patch(before, after, before_path, after_path):
     lines = difflib.unified_diff(StringIO(before).readlines(), StringIO(after).readlines(),
                                  fromfile=before_path, tofile=after_path)
