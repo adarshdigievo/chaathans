@@ -47,8 +47,8 @@ for line in sys.stdin:
             assert any(server["name"]=="chaathans-workspace" for server in p["mcpServers"])
             options=p["_meta"]["claudeCode"]["options"]
             if options.get("mcpServersDelivery", "argv")=="initialize":
-                details=("This Claude Code (version 2.1.325) is too old to read MCP servers "
-                         "from the initialize request. Private diagnostic.")
+                delivery=(root/"legacy-claude").read_text() or "from the initialize request"
+                details=f"This Claude Code is too old to read MCP servers {delivery}. Private diagnostic."
                 send(id=ident,error={"code":-32603,"message":"Internal error","data":{"details":details}})
                 continue
         if restore.exists():
@@ -269,12 +269,14 @@ def test_claude_connection_with_older_installed_cli(native, tmp_path):
 
 
 @pytest.mark.parametrize("scheduled", [False, True])
-def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, scheduled):
+@pytest.mark.parametrize("credential", ["fixture-value", "read"])
+@pytest.mark.parametrize("delivery", ["from the initialize request", "over stdin"])
+def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, scheduled, credential, delivery):
     root = native["session_dir"]
     root.mkdir()
-    (root / "legacy-claude").touch()
+    (root / "legacy-claude").write_text(delivery)
     plugin = runtime.serpapi_plugin
-    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: "fixture-value")
+    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: credential)
     server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
               "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
     extensions = ({"scheduled_research": True, "scheduled_serpapi": server} if scheduled
@@ -289,7 +291,7 @@ def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, schedu
             with pytest.raises(AgentError, match="Update Claude Code") as error:
                 await session.open(None, emit)
             assert "Private diagnostic" not in str(error.value)
-            assert "fixture-value" not in str(error.value)
+            assert credential not in str(error.value)
         finally:
             await session.close()
 
