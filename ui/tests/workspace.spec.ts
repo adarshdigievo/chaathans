@@ -2643,7 +2643,7 @@ test.describe("Message search", () => {
     await page.setViewportSize({width: 375, height: 740});
     await page.goto(workspace.url);
     const api = new URL("/api/chats", page.url()).href;
-    const chat = await (await page.request.post(api, {data: {title: "Release notes"}})).json();
+    const chat = await (await page.request.post(api, {data: {title: "Cafe\u0301 notes"}})).json();
     const content = "x".repeat(400) + " deployment passed. Check the résumé.";
     const response = await page.request.post(api + "/" + chat.id + "/messages", {data: {content}});
     expect(response.ok()).toBeTruthy();
@@ -2652,6 +2652,8 @@ test.describe("Message search", () => {
     await page.getByRole("button",{name:/^Search/}).first().click();
     const dialog = page.getByRole("dialog", {name:"Search workspace"});
     const input = dialog.getByRole("combobox");
+    await input.fill("Cafe\u0301");
+    await expect(dialog.getByRole("group",{name:"Chats"}).locator("mark")).toHaveText("Café");
     await input.fill("re\u0301sume\u0301");
     const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option");
     await expect(option.locator("mark")).toHaveText("résumé");

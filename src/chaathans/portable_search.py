@@ -64,6 +64,7 @@ def excerpt(body, prefixes):
     # FTS5 limits snippets by token count. One token can exceed the display budget.
     if len(body) <= 320:
         return body
+    body = unicodedata.normalize("NFC", body)
     start = next((m.start() for m in re.finditer(r"[^\W_]+", body)
                   if normalized(m[0]).startswith(prefixes)), 0)
     lo = max(0, start - 60)

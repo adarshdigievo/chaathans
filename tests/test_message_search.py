@@ -165,7 +165,8 @@ def test_search_with_combining_accents(tmp_path, monkeypatch, portable):
 
 
 @pytest.mark.parametrize("portable", [True, False])
-def test_search_keeps_matching_word_after_long_identifier(tmp_path, monkeypatch, portable):
+@pytest.mark.parametrize("word, query", [("deployment", "deployment"), ("re\u0301sume\u0301", "résumé")])
+def test_search_keeps_matching_word_after_long_identifier(tmp_path, monkeypatch, portable, word, query):
     from chaathans import message_search
 
     if portable:
@@ -173,9 +174,9 @@ def test_search_keeps_matching_word_after_long_identifier(tmp_path, monkeypatch,
     db = Store(tmp_path)
     try:
         chat = db.add("chat", title="Notes")
-        db.add("message", chat_id=chat["id"], role="assistant", content="x" * 400 + " deployment passed")
-        hit, = search(db, "deployment")
-        assert "deployment" in hit["snippet"]
+        db.add("message", chat_id=chat["id"], role="assistant", content="x" * 400 + f" {word} passed")
+        hit, = search(db, query)
+        assert query in hit["snippet"]
         assert len(hit["snippet"]) <= 320
     finally:
         db.close()

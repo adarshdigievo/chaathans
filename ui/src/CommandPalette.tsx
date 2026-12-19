@@ -66,7 +66,7 @@ function results(groups: Group[], query: string): Group[] {
 
 function highlight(value: string, query: string, message = false) {
   const needle = query.trim().normalize("NFC");
-  if (message) value = value.normalize("NFC");
+  value = value.normalize("NFC");
   if (!needle) return value;
   // Match against the original string. Lowercasing can change UTF-16 offsets.
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
