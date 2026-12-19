@@ -448,16 +448,17 @@ def test_deep_review_alias_checks_binding(tmp_path):
     directory = root / ("a" * 64)
     if padding > 46:
         existing = tmp_path / ("b" * (padding - 46) + "\U0001f4c2") / directory.name
-        assert _windows_review_directory(existing).name == "a" * 32
         existing.mkdir(parents=True)
         assert _windows_review_directory(existing) == existing
+        # Frozen Codex reviews launch in experiment-agent, seven units longer.
+        assert _windows_review_directory(existing, frozen_codex=True).name == "a" * 32
     alias = _windows_review_directory(directory)
     assert alias.parent == root
     assert _windows_review_directory(directory) == alias
     with pytest.raises(Problem, match="does not match"):
         _windows_review_directory(root / ("a" * 63 + "b"))
     with pytest.raises(Problem, match="too long"):
-        _windows_review_directory(root / "nested" / directory.name)
+        _windows_review_directory(root / "too-deep-for-launch" / directory.name)
 
 
 def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, tmp_path):

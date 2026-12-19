@@ -355,15 +355,17 @@ def verified_pr_fixture(store, run):
     return None
 
 
-def _windows_review_directory(directory):
+def _windows_review_directory(directory, *, frozen_codex=False):
     # CreateProcess needs space for a trailing separator and NUL. Account for
     # the runtime's nested session and longest working directory in UTF-16.
-    def fits(path, leaf="experiment-agent"):
+    leaf = "experiment-agent" if frozen_codex else "workspace"
+
+    def fits(path):
         launcher = path / ("0" * 24) / leaf
         return len(str(launcher).encode("utf-16-le")) <= 258 * 2
 
     # Keep a usable existing review workspace at its original path.
-    if fits(directory) or (fits(directory, "workspace") and directory.is_dir()):
+    if fits(directory):
         return directory
     key = directory.name
     compact = directory.with_name(key[:32])
@@ -443,7 +445,8 @@ def session_binding(store, run, extensions=None):
     )
     directory = store.directory / "sessions" / chat / key
     if mode == "review" and os.name == "nt":
-        directory = _windows_review_directory(directory)
+        frozen_codex = run["provider"] == "codex" and (extensions or {}).get("frozen_review")
+        directory = _windows_review_directory(directory, frozen_codex=frozen_codex)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if mode == "review" and not run.get("helper_of"):
         cwd = review_sources.prepare(store.directory, directory, run["review_digest"])
