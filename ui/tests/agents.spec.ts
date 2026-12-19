@@ -6592,6 +6592,28 @@ test("single-choice permissions send the selected ID in one click while forms re
     expect(sent).toHaveLength(3);
 });
 
+test("Needs you keeps every async prompt visible with a JSON answer", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Test configuration"});
+  const first = "Which suite?";
+  const second = "How should it run?";
+  const question = {id:"async-json", kind:"elicitation", message:first+"\n"+second,
+    delivery_note:"Codex keeps working while you answer.", requestedSchema:{
+      type:"object", properties:{
+        suite:{type:"string", title:first},
+        options:{type:"object", title:second},
+      },
+    }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which suite/}).click();
+  const form = page.getByRole("form",{name:first});
+  await expect(form.getByLabel("Response JSON")).toBeVisible();
+  await expect(form.locator(".question-prompt")).toContainText(second);
+  await expect(form.locator("details")).not.toHaveAttribute("open");
+});
+
 test("Codex delivery guidance follows the answer controls in chat and Needs you", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const chat = await post(page, "/api/chats", {title:"Choose a test suite"});

@@ -160,7 +160,7 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
 
   const title = question.message.split("\n")[0];
   // Async forms already show each prompt as a field label. The inbox names the first one above the form.
-  const promptsInFields = !!question.delivery_note && supported;
+  const promptsInFields = !!question.delivery_note && supported && !restriction;
   const firstTitleInHeading = promptsInFields && !!labelledBy && fields[0]?.[1].title === title;
   return <form className="question" data-decision-key={questionKey(run)} data-decision-title={title}
     onChange={() => { if (invalidField) { setError(""); setInvalidField(undefined); } }}
@@ -181,7 +181,7 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
       {permission ? <ShieldQuestionMark aria-hidden="true"/> : <MessageSquare aria-hidden="true"/>}
       {permission ? "Native permission request" : "Question"}{agentName && " · " + agentName}
     </div>
-    {!labelledBy && !promptsInFields && <p className="question-prompt">{permission && question.tool?.input ? title : question.message}</p>}
+    {!promptsInFields && (!labelledBy || question.delivery_note) && <p className="question-prompt">{permission && question.tool?.input ? title : question.message}</p>}
     {permission && question.tool?.input && <PermissionInput tool={question.tool}/>}
     {restriction ? <p role="alert" className="inline-error">{restriction}</p>
       : direct ? <fieldset className="question-choices question-decisions" disabled={sending}>
