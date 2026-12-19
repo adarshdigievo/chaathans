@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import os
 import re
 from collections import OrderedDict
 from pathlib import Path
@@ -354,6 +355,40 @@ def verified_pr_fixture(store, run):
     return None
 
 
+def _windows_review_directory(directory, *, frozen_codex=False):
+    # CreateProcess needs space for a trailing separator and NUL. Account for
+    # the runtime's nested session and longest working directory in UTF-16.
+    leaf = "experiment-agent" if frozen_codex else "workspace"
+
+    def fits(path):
+        launcher = path / ("0" * 24) / leaf
+        return len(str(launcher).encode("utf-16-le")) <= 258 * 2
+
+    # Keep a usable existing review workspace at its original path.
+    if fits(directory):
+        return directory
+    key = directory.name
+    compact = directory.with_name(key[:32])
+    if fits(compact):
+        return compact
+
+    # Very deep roots need a shorter alias. Verify ownership before reusing
+    # its immutable review inputs, even when two keys share the same prefix.
+    alias = directory.with_name(key[:12])
+    if not fits(alias):
+        raise Problem(409, "The Windows review path is too long. Use a shorter Chaathans data folder.")
+    binding = alias / "binding"
+    try:
+        alias.mkdir(parents=True, mode=0o700)
+    except FileExistsError:
+        if (alias.resolve() != alias or binding.is_symlink() or not binding.is_file()
+                or binding.read_bytes() != key.encode("ascii")):
+            raise Problem(409, "The review folder does not match this session.") from None
+    else:
+        binding.write_bytes(key.encode("ascii"))
+    return alias
+
+
 def session_binding(store, run, extensions=None):
     chat = run["chat_id"]
     mode = (
@@ -409,6 +444,9 @@ def session_binding(store, run, extensions=None):
         ]
     )
     directory = store.directory / "sessions" / chat / key
+    if mode == "review" and os.name == "nt":
+        frozen_codex = run["provider"] == "codex" and (extensions or {}).get("frozen_review")
+        directory = _windows_review_directory(directory, frozen_codex=frozen_codex)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if mode == "review" and not run.get("helper_of"):
         cwd = review_sources.prepare(store.directory, directory, run["review_digest"])
