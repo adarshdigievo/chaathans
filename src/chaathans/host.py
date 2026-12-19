@@ -12,7 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import acp_workspace, artifacts, browser_evidence, continuity, custom_adapters, elicitation, orchestration, return_digest, review_sources, reviewers
+from . import acp_workspace, artifacts, browser_evidence, continuity, custom_adapters, elicitation, orchestration, return_digest, review_loop, review_sources, reviewers
 from .account_usage import AccountUsage, BOUND_PROVIDERS as ALLOWANCE_PROVIDERS, FRESH_SECONDS
 from .agent_updates import AgentUpdates
 from .desktop_browser import DesktopBrowser
@@ -1175,6 +1175,8 @@ class Host:
                     else ""
                 )
             )
+        elif run.get("review_parent_id"):
+            parts.append(review_loop.prompt(self.store, run))
         elif run.get("revision_of"):
             parts.append(reviewers.revision_prompt(self.store, run))
         elif run.get("source_run_id"):
@@ -1282,7 +1284,7 @@ class Host:
         return True
 
     def requested_review(self, run, args):
-        if run.get("review_of") or run.get("revision_of"):
+        if run.get("review_of") or run.get("revision_of") or run.get("review_parent_id"):
             return {"error": "This turn cannot request another reviewer."}
         reason = args.get("reason") or ""
         if not isinstance(reason, str) or len(reason) > 1200:
@@ -1308,21 +1310,30 @@ class Host:
     def schedule_reviews(self, writer):
         if writer.get("revision_of"):
             return
+        if writer.get("review_parent_id"):
+            parent = self.store.get("run", writer["review_parent_id"])
+            if reason := review_loop.stop_reason(self, parent):
+                review_loop.notice(self.store, parent, f"Revised work was not reviewed again. {reason}")
+                return
         requested = writer.get("requested_reviewers") or {}
         profiles = self.reviewer_profiles(writer)
         scheduled = reviewers.scheduled_profiles(self.store, writer, profiles)
+        peers = []
         for profile in profiles:
             name = profile["name"]
             if profile["provider"] in self.disabled_providers() and not writer.get("github_work"):
                 continue
             if profile in scheduled or name in requested:
-                self.request_review(
+                peer = self.request_review(
                     writer,
                     snapshot=profile,
                     automatic=True,
                     requester="writer" if name in requested else "configuration",
                     reason=requested.get(name, ""),
                 )
+                if profile in scheduled:
+                    peers.append(peer)
+        review_loop.start(self.store, writer, peers)
 
     def refresh_github_reviews(self, project_id=None):
         held = self.store.items("approval", status="preparing", **({"project_id": project_id} if project_id else {}))
@@ -1811,6 +1822,7 @@ class Host:
                     self.schedule_reviews(finished)
             writer = store.get("run", finished["review_of"]) if finished.get("review_of") else finished
             if finished.get("review_of") and finished.get("auto_review") and not finished.get("helper_of"):
+                review_loop.settle(self, writer)
                 if reviewers.queue_watch_revision(store, writer):
                     self.wake.set()
             if writer.get("github_work"):
@@ -1874,6 +1886,11 @@ class Host:
             # Settings can change while the native client catalog is loading.
             if run.get("review_requester") == "configuration" and self.cancel_superseded_review(store.get("run", identifier)):
                 return
+            if run.get("review_parent_id"):
+                parent = store.get("run", run["review_parent_id"])
+                if reason := review_loop.stop_reason(self, parent):
+                    self.finish(run, "cancelled", reason, started_at=None)
+                    return
             if pending := run.get("pending_model_defaults"):
                 inherited = orchestration.bind_model_defaults(pending["workspace"], providers)
                 chosen = orchestration.model_selection(inherited, pending["project"], pending.get("chat", {}))
@@ -1967,12 +1984,18 @@ class Host:
             if registry_agent and run["provider"] in self.registry_changes:
                 self.finish(run, "blocked", "The agent connection is changing. Retry in a moment.")
                 return
-            if run["provider"] == "antigravity" and not owner_turn and not authority:
+            revision = bool(run.get("review_parent_id"))
+            if run["provider"] == "antigravity" and not owner_turn and not authority and not revision:
                 self.finish(run, "blocked", "Choose Antigravity for a chat, a project watch, or an independent review.")
                 return
             mode = run.get("permission_mode", "auto")
+            if revision:
+                # Recheck Ask at dispatch. Automatic corrections never inherit Full access.
+                mode = permission_modes.for_retry(store.get("chat", run["chat_id"]), run)
+                if mode != run.get("permission_mode"):
+                    run = store.update("run", identifier, permission_mode=mode, touch=False)
             if mode != "auto":
-                if not owner_turn:
+                if not owner_turn and not revision:
                     self.finish(run, "blocked", "Only turns sent by the chat owner can use this permission setting.")
                     return
                 try:
@@ -2025,11 +2048,13 @@ class Host:
             if mode != "auto":
                 extensions["permission_mode"] = mode
             scheduled_task = authority == "background" and not run.get("github_work") and not run.get("experiment")
-            if (owner_turn or scheduled_task) and mode != "ask" and run["provider"] in {"claude", "codex", "copilot"}:
+            if (owner_turn or revision or scheduled_task) and mode != "ask" and run["provider"] in {"claude", "codex", "copilot"}:
                 extensions["task_workspace"] = True
-            if owner_turn and run["provider"] in {"claude", "codex", "copilot"}:
+            # Revisions need the same native editing and search capabilities. Keep
+            # desktop controls and owner-only proposals tied to the actual owner turn.
+            if (owner_turn or revision) and run["provider"] in {"claude", "codex", "copilot"}:
                 extensions["native_web_search"] = True
-            if owner_turn and not review_edits and (registry_agent or run["provider"] in {"claude", "codex", "copilot", "antigravity"}):
+            if (owner_turn or revision) and not review_edits and (registry_agent or run["provider"] in {"claude", "codex", "copilot", "antigravity"}):
                 extensions["native_owner_tools"] = True
             if owner_turn and run.get("started_on_desktop") and (extensions.get("native_owner_tools") or
                     run["provider"] in {"claude", "codex"}):
@@ -2104,7 +2129,7 @@ class Host:
                     store.event(identifier, {"type": "notice", "text": "The original native session is unavailable. Continuing from the imported transcript."})
             handoff = None
             review_decision = None
-            if (not run.get("review_of") and not run.get("revision_of") and not run.get("helper_of") and not run.get("native_command")
+            if (not revision and not run.get("review_of") and not run.get("revision_of") and not run.get("helper_of") and not run.get("native_command")
                     and any(p.get("automatic") and p["provider"] not in self.disabled_providers()
                             for p in self.reviewer_profiles(run))):
                 review_decision = reviewers.ReviewDecision(identifier)
@@ -2200,7 +2225,7 @@ class Host:
                     if not extensions.get("task_workspace") or stop.is_set() or store.get("run", identifier)["status"] != "running":
                         return {"error":"This task workspace is inactive."}
                     lock = self.task_workspace_locks.setdefault(chat["id"], asyncio.Lock())
-                    online = bool(owner_turn or extensions.get("scheduled_research"))
+                    online = bool(owner_turn or revision or extensions.get("scheduled_research"))
                     from . import task_connections
                     try:
                         builtin = serpapi_plugin.server(store) if (extensions.get("scheduled_serpapi") or
@@ -2668,7 +2693,7 @@ class Host:
                     reply["content"] = answer
                     store.update("message", reply["id"], content=answer)
             if not run.get("review_of"):
-                answer_source["auto_review_recommended"] = bool(recommended or store.get("run", identifier).get("structured_review_reason"))
+                answer_source["auto_review_recommended"] = bool(revision or recommended or store.get("run", identifier).get("structured_review_reason"))
             if run.get("experiment") and not answer.strip():
                 answer = experiment_results.recorded_summary(store.get("run", identifier))
                 answer_source["answer_source"] = "recorded_checks"
@@ -2680,15 +2705,18 @@ class Host:
                 store.set_setting("native:" + binding, {
                     "session_id": session_id, "context_hash": None if run.get("native_command") else context_hash,
                 })
+            elif revision:
+                self.finish(run, "failed", "The writer returned no session for the next review.")
+                return
             elif run.get("github_work"):
                 session_id = store.get("run", identifier).get("session_id")
                 if not session_id and reviewers.scheduled_profiles(store, {**run, **answer_source}, self.reviewer_profiles(run)):
                     self.finish(run, "failed", "The writer returned no session for the configured review. Retry the assessment.")
                     return
-            if (run.get("watch_kind") == "schedule" or run.get("revision_of")) and not answer.strip():
+            if (revision or run.get("watch_kind") == "schedule" or run.get("revision_of")) and not answer.strip():
                 if reply and not streamed.strip():
                     store.remove("message", reply["id"])
-                reason = ("The writer ended its turn without returning a revised result." if run.get("revision_of") else
+                reason = ("The writer ended its turn without returning a revised result." if revision or run.get("revision_of") else
                           "The agent ended its turn without returning the scheduled report.")
                 self.finish(run, "failed", reason,
                             session_id=session_id, stop_reason=result.get("stop_reason"),

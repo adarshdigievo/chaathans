@@ -5,6 +5,10 @@ export interface ThemeColors {
   background: string;
   accent: string;
 }
+export interface ReviewLoop {
+  enabled: boolean;
+  limit?: number;
+}
 export interface ReviewerProfile {
   name: string; provider: string; model?: string | null; effort?: string | null; automatic: boolean;
 }
@@ -15,6 +19,7 @@ export interface Typography {
   ui_size: number; chat_size: number; code_size: number;
 }
 export interface Preferences {
+  review_loop?: ReviewLoop | null;
   disabled_providers?: string[];
   background_concurrency?: number | null;
   background_daily_limit?: number | null;
@@ -71,6 +76,7 @@ export type AgentField =
   | "reviewer_model"
   | "reviewer_effort";
 export interface Project {
+  review_loop?: ReviewLoop | null;
   local_experiments?: "inherit" | "on" | "off";
   experiments_enabled?: boolean;
   github_role_watch?: boolean;

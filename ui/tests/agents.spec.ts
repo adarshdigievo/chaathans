@@ -1528,6 +1528,14 @@ test("agent settings list the host's agents and save writer, reviewer and projec
     {name:"Quality",provider:"claude",model:"fixture-sonnet",automatic:true}]});
   await expect(page.locator(".settings-row",{hasText:"Quality"})).toContainText("Automatic");
   await expect.poll(async()=>(await hostState(page)).preferences.reviewer_profiles[0].name).toBe("Quality");
+  const feedback = page.getByLabel("Send feedback to the original writer");
+  const rounds = page.getByLabel("Maximum review rounds");
+  await expect(feedback).not.toBeChecked();
+  await feedback.click();
+  await expect(feedback).toBeChecked();
+  await expect(rounds).toHaveValue("3");
+  await rounds.selectOption("2");
+  await expect.poll(async () => (await hostState(page)).preferences.review_loop).toEqual({enabled:true, limit:2});
   await mkdir(join(workspace.dir, "First project"));
   const project = await post(page, "/api/projects", {
     path: join(workspace.dir, "First project"),
@@ -1551,6 +1559,12 @@ test("agent settings list the host's agents and save writer, reviewer and projec
   await projectAgent.selectOption("claude");
   expect((await request).postDataJSON()).toEqual({ provider: "claude", model: null, effort: null });
   await expect(page.getByText("Using workspace reviewers",{exact:true})).toBeVisible();
+  await expect(rounds).toHaveValue("2");
+  await feedback.click();
+  await expect(feedback).not.toBeChecked();
+  await expect(rounds).toHaveCount(0);
+  await page.getByRole("button", {name:"Use workspace feedback settings"}).click();
+  await expect(rounds).toHaveValue("2");
   await page.getByRole("button",{name:"Add reviewer"}).click();
   await page.getByLabel("Reviewer name").fill("Second opinion");
   await page.getByLabel("Review agent").selectOption("codex");

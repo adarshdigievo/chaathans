@@ -118,6 +118,10 @@ Claude and Codex offer Ask. Copilot starts with Auto and adds Ask and Full acces
 
 Give reviewers names in **Settings → Agents**. Each profile has a provider, model, effort and automatic or on-request mode. At the end of a turn the writer decides whether the work needs a second opinion. Substantial code changes, complex PR reviews, and consequential decisions can go to all automatic reviewers. Routine replies and simple edits usually skip review. Projects can override the list. Ask a writer to send two independent questions to named reviewers in parallel. Each helper gets its own session and the project excerpts selected for its question. You can also request a review of the finished turn using its recorded evidence.
 
+Turn on **Send feedback to the original writer** under **Settings → Agents → Independent reviewers** for automatic reviews of chat turns. Projects can override this setting independently of the reviewer list. The first review counts as round one. The default limit of three allows two writer revisions and three reviews. Choose a limit from 1 to 10. A limit of one reports the first review without another writer turn.
+
+Chaathans waits for every automatic reviewer in the round. If any requests a change, the original writer gets the reports together with the request, previous answer and recorded evidence in a fresh session. Each revision uses additional agent turns and keeps approval requirements. Full access does not carry over. The loop stops when all reviewers request no further changes or the chat reports the limit and any outstanding requests. Incomplete reviews, a newer turn or file edits awaiting approval also stop automatic revisions. Manual reviews, watches and goals keep their existing behavior.
+
 ### Git
 
 Review the actual paths, message, commit or destination before an approved Git action. You can save a project rule for commit trailers. GitHub replies show their exact text and PR reviews recheck the head revision before posting.
