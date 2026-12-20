@@ -101,6 +101,11 @@ def settle(host, writer):
         model=model, effort=writer.get("effort") or selection.get("thought_level"),
         permission_mode="ask" if writer.get("permission_mode") == "ask" else "auto",
         review_input_id=writer.get("review_input_id") or writer.get("message_id"),
+        review_update_ids=[*writer.get("review_update_ids", []), *(
+            m["id"] for m in store.items("message", run_id=writer["id"])
+            if m["role"] == "user" and m.get("mode") == "steer" and m["id"] != writer.get("message_id")
+            and m["chat_id"] == writer["chat_id"] and (m.get("attachments") or m.get("image_refs"))
+        )],
         review_parent_id=writer["id"], review_round=writer["review_round"] + 1,
         review_limit=min(writer["review_limit"], limit(store, writer)),
     )

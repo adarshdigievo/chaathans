@@ -1853,12 +1853,19 @@ class Host:
             input_id = run.get("review_input_id") or run.get("message_id")
             if input_id and not run.get("github_feedback_approval_id"):
                 message = store.get("message", input_id)
-                refs = browser_evidence.image_references(message["content"]) if message.get("image_refs") else []
-                if refs and message["role"] == "user" and message["chat_id"] == chat["id"] and run["origin"] == "user":
-                    images = browser_evidence.resolve_images(store, chat["id"], refs, load=True)
-                if message.get("attachments") and message["role"] == "user" and message["chat_id"] == chat["id"] and run["origin"] == "user":
-                    files = chat_files.selected(store, chat["id"], [f["id"] for f in message["attachments"]],
-                                                screenshots=[{"size":len(i["data"])} for i in images], load=True)
+                refs = []
+                inputs = [message, *(store.get("message", key) for key in run.get("review_update_ids", []))]
+                if run["origin"] == "user" and all(m["role"] == "user" and m["chat_id"] == chat["id"] for m in inputs):
+                    # Apply screenshot and file limits to the combined revision input.
+                    refs = browser_evidence.image_references("\n".join(
+                        m["content"] for m in inputs if m.get("image_refs")
+                    ))
+                    if refs:
+                        images = browser_evidence.resolve_images(store, chat["id"], refs, load=True)
+                    ids = list(dict.fromkeys(f["id"] for m in inputs for f in (m.get("attachments") or [])))
+                    if ids:
+                        files = chat_files.selected(store, chat["id"], ids,
+                                                    screenshots=[{"size":len(i["data"])} for i in images], load=True)
                 # Revisions reload the original inputs without replaying owner commands.
                 if not run.get("review_parent_id"):
                     rule = None if refs or files else requested_rule(

@@ -286,3 +286,56 @@ def test_superseded_file_draft_does_not_block_an_approved_replacement(tmp_path):
         assert "not all approved" in review_loop.stop_reason(host, writer)
         host.store.update("approval", current["id"], status="approved")
         assert review_loop.stop_reason(host, writer) is None
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_revisions_keep_accepted_steering_inputs_and_original_guidance(tmp_path, monkeypatch, over_limit):
+    from chaathans.memory import task_context
+    from test_chat_files import upload
+    from test_core_image_prompts import PNG
+
+    class SteeringRuntime(LoopRuntime):
+        ready = False
+        accepted = False
+
+        async def run_agent(self, **call):
+            if not self.writes and not call["review"]:
+                async def accept(text, **inputs):
+                    self.accepted = True
+                    return True
+                await call["on_steer_ready"](accept)
+                self.ready = True
+                while not self.accepted and not call["cancel"].is_set():
+                    await asyncio.sleep(0.02)
+            return await super().run_agent(**call)
+
+    runtime = SteeringRuntime([True, True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        attachment = upload(http, path.split("/")[-1], "new.csv", b"8,42\n").json()
+        image = http.post("/api" + path + "/attachments", content=PNG, headers={"Content-Type": "image/png"})
+        image.raise_for_status()
+        request = "Please investigate " + "the failing tests " * 20 + "parser rule"
+        initial = []
+        if over_limit:
+            monkeypatch.setattr("chaathans.chat_files.MAX_FILES", 1)
+            initial.append(upload(http, path.split("/")[-1], "initial.csv", b"original").json()["id"])
+        post(http, path + "/messages", {"content": request, "attachment_ids": initial})
+        eventually(lambda: runtime.ready)
+        post(http, path + "/messages", {"content": "Use " + image.json()["marker"], "mode": "steer",
+                                      "attachment_ids": [attachment["id"]]})
+        detail = settled(http, path)
+        if over_limit:
+            assert len(runtime.writes) == 1
+            revision, = [r for r in detail["runs"] if r.get("review_parent_id")]
+            assert revision["status"] in {"blocked", "failed"}
+            return
+        assert len(runtime.writes) == 3
+        for call in runtime.writes[1:]:
+            assert call["files"][0]["data"] == b"8,42\n"
+            assert call["images"][0]["data"] == PNG
+        store = http.app.state.host.store
+        chat = store.get("chat", detail["id"])
+        for run in detail["runs"]:
+            if run.get("review_parent_id") or run.get("review_of"):
+                assert "parser rule" in task_context(store, run, chat)[1]
