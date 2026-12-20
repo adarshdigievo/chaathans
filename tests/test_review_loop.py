@@ -339,3 +339,36 @@ def test_revisions_keep_accepted_steering_inputs_and_original_guidance(tmp_path,
         for run in detail["runs"]:
             if run.get("review_parent_id") or run.get("review_of"):
                 assert "parser rule" in task_context(store, run, chat)[1]
+
+
+@pytest.mark.parametrize("change", ["disable", "newer"])
+def test_revision_rechecks_freshness_after_snapshot(tmp_path, monkeypatch, change):
+    from threading import Event
+    from chaathans import acp_workspace
+
+    runtime = LoopRuntime([True, False])
+    entered, release = Event(), Event()
+    snapshot = acp_workspace.snapshot
+
+    def paused(*args, **kwargs):
+        if runtime.packets and not kwargs.get("review") and not entered.is_set():
+            entered.set()
+            assert release.wait(15)
+        return snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(acp_workspace, "snapshot", paused)
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        post(http, path + "/messages", {"content": "First"})
+        try:
+            assert entered.wait(10)
+            if change == "disable":
+                http.patch(project_path, json={"review_loop": {"enabled": False}}).raise_for_status()
+            else:
+                post(http, path + "/messages", {"content": "Newer", "mode": "queue"})
+        finally:
+            release.set()
+        detail = settled(http, path)
+        revision, = [r for r in detail["runs"] if r.get("review_parent_id")]
+        assert revision["status"] == "cancelled"
+        assert len(runtime.writes) == (2 if change == "newer" else 1)

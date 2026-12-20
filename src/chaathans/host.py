@@ -2625,6 +2625,11 @@ class Host:
                         await emit(fragment)
                 return await emit(event)
 
+            # Snapshotting yields to the owner. A new turn or policy change can
+            # supersede this correction while the project is being read.
+            if revision and (reason := review_loop.stop_reason(self, parent)):
+                self.finish(run, "cancelled", reason, started_at=None)
+                return
             try:
                 result = await dispatch(
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
