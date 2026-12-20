@@ -283,10 +283,7 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId,
   href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string; image?:boolean;
 }) {
   const url = href && evidenceURL(href);
-  let path = href && assetPath(href);
-  if (image && path) {
-    try { path = assetPath(decodeURIComponent(path)); } catch { path = undefined; }
-  }
+  const path = href && assetPath(href, {decode: image});
   const inspector = useInspectorSource(url ? url.host : path || "Preview");
   const context = useContext(Inspector);
   const previews = useContext(ShowImagePreviews);
@@ -304,7 +301,8 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId,
       const name = file.split("/").at(-1) || file;
       const download = "/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file);
       const link = <a download={name} href={download}>{children}</a>;
-      return previews && assetPath(file) ? withImage(download + "&preview=true", name, link) : link;
+      return previews && assetPath(relative, {decode:true})
+        ? withImage(download + "&preview=true", name, link) : link;
     }
   }
   if ((!url && !path) || !context) return <span>{children}</span>;

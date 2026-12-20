@@ -6,9 +6,14 @@ type Frame = {source:string; line:number; column:number; mapped:boolean; functio
 export type PageReport = { url: string; source: string; traces?:Frame[][] };
 export type Screenshot = { path?: string; id?: string; title: string };
 export type BrowserReport = { pages: PageReport[]; images: Screenshot[] };
-export const assetPath = (text: string) => {
+export const assetPath = (text: string, {decode = false} = {}) => {
+  // Only raw URL delimiters are special. Encoded ones belong to the filename.
+  if (/[?#]/.test(text)) return;
+  if (decode) {
+    try { text = decodeURIComponent(text); } catch { return; }
+  }
   const name = text.trim().replace(/^\.\//, "");
-  if (name.length > 800 || !/\.(png|jpe?g|webp)$/i.test(name) || /[:?#\\\0]/.test(name) ||
+  if (name.length > 800 || !/\.(png|jpe?g|webp)$/i.test(name) || /[:\\\0]/.test(name) ||
       name.split("/").some(part => !part || part.startsWith("."))) return;
   return name;
 };

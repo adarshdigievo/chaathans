@@ -1667,10 +1667,12 @@ test("agent images preview inline without changing task downloads", async ({page
   }),"base64");
   await writeFile(join(files,"before.png"),png);
   await writeFile(join(files,"shots","after image.png"),png);
+  await writeFile(join(files,"shots","after#2.png"),png);
   await writeFile(join(files,"invalid.png"),"<svg></svg>");
   await writeFile(join(files,"notes.txt"),"Notes");
   const content = [
     "[Before](task-files/before.png) · ![After](task-files/shots/after%20image.png)",
+    "![Version](task-files/shots/after%232.png) ![Fragment](task-files/unused#fragment.png)",
     "[Notes](task-files/notes.txt) [Invalid](task-files/invalid.png)",
     "![External](https://example.org/pixel.png)",
   ].join("\n\n");
@@ -1682,7 +1684,8 @@ test("agent images preview inline without changing task downloads", async ({page
   const reply = page.locator(".markdown").filter({hasText:"Before"});
   await expect(reply.getByLabel("Preview unavailable")).toBeVisible();
   await expect.poll(() => reply.locator("img").evaluateAll(images =>
-    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([1200,1200]);
+    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([1200,1200,1200]);
+  await expect(reply.getByRole("link",{name:"Version"})).toHaveAttribute("download","after#2.png");
   await expect(reply.getByRole("link",{name:"Notes"})).toHaveAttribute("download","notes.txt");
   await reply.getByRole("button",{name:"Preview After"}).click();
   await expect(page.getByRole("dialog").getByRole("img",{name:"After"})).toBeVisible();
@@ -1706,17 +1709,23 @@ test("agent images in project Markdown preview only local embeds", async ({page,
     {data:{title:"Diagram",project_id:project.id}})).json();
   const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
   await writeFile(join(folder,"flow chart.png"),Buffer.from(png,"base64"));
-  const content = "![Chart](flow%20chart.png) [Link only](chart.png) ![Remote](https://example.org/pixel.png)";
+  await writeFile(join(folder,"flow#2.png"),Buffer.from(png,"base64"));
+  await writeFile(join(folder,"flow.png"),Buffer.from(png,"base64"));
+  const content = [
+    "![Chart](flow%20chart.png) [Link only](chart.png) ![Remote](https://example.org/pixel.png)",
+    "![Version](flow%232.png) ![Encoded](flow%2Epng)",
+    "![Query](flow?other.png) ![Fragment](flow#2.png) ![Parent](%2E%2E%2Fflow.png) ![Absolute](%2Fflow.png)",
+  ].join("\n\n");
   await page.route("**/api/chats/"+chat.id, route => route.fulfill({json:{...chat,runs:[],messages:[
     {id:"reply",role:"assistant",created_at:chat.created_at,content},
   ]}}));
   await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
   await page.reload();
   const reply = page.locator(".markdown").filter({hasText:"Link only"});
-  await expect(reply.locator("img")).toHaveCount(1);
-  await expect.poll(() => reply.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(300);
-  await reply.getByRole("button",{name:"Chart",exact:true}).click();
-  await expect(page.getByRole("complementary",{name:"Inspector"}).getByRole("img",{name:"flow chart.png"})).toBeVisible();
+  await expect.poll(() => reply.locator("img").evaluateAll(images =>
+    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([300,300,300]);
+  await reply.getByRole("button",{name:"Version",exact:true}).click();
+  await expect(page.getByRole("complementary",{name:"Inspector"}).getByRole("img",{name:"flow#2.png"})).toBeVisible();
 });
 
 test("Appshot attaches a reviewed image to an unsent draft without creating a chat", async ({page, workspace}) => {
