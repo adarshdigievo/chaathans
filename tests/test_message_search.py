@@ -255,3 +255,20 @@ def test_search_keeps_prefixes_that_fit_across_many_short_words(tmp_path, monkey
         assert len(hit["snippet"]) <= 320
     finally:
         db.close()
+
+
+def test_portable_search_maps_combining_and_expanding_prefixes_to_the_source(tmp_path, monkeypatch):
+    from chaathans import message_search
+
+    monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        for word, query in [("test\u0332ing", "testing"), ("Straße", "strasse")]:
+            body = "ß" * 400 + f" {word} finished"
+            db.add("message", chat_id=chat["id"], role="user", content=body)
+            hit, = search(db, query)
+            assert f"{word} finished" in hit["snippet"]
+            assert len(hit["snippet"]) <= 320
+    finally:
+        db.close()

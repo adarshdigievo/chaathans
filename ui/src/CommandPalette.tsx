@@ -65,16 +65,17 @@ function results(groups: Group[], query: string): Group[] {
 }
 
 function messagePrefixes(value: string, needle: string) {
-  const terms = (needle.match(/[\p{L}\p{N}]+/gu) ?? []).map(fold).filter(Boolean).sort((a,b) => b.length-a.length);
+  const foldWord = (text:string) => fold(text).replace(/ß/g, "ss");
+  const terms = (needle.match(/[\p{L}\p{N}]+/gu) ?? []).map(foldWord).filter(Boolean).sort((a,b) => b.length-a.length);
   const hits: {index: number; 0: string}[] = [];
   for (const word of value.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
-    const folded = fold(word[0]);
+    const folded = foldWord(word[0]);
     const term = terms.find(t => folded.startsWith(t));
     if (!term) continue;
     // Decomposition and case conversion can change the number of UTF-16 units.
     let count = 0, end = word.index;
     for (const point of word[0]) {
-      count += fold(point).length;
+      count += foldWord(point).length;
       end += point.length;
       if (count >= term.length) break;
     }
@@ -90,7 +91,7 @@ function highlight(value: string, query: string, message = false): React.ReactNo
   // Match against the original string. Lowercasing can change UTF-16 offsets.
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Message search matches word prefixes. Other destinations allow substrings.
-  const boundary = message ? "(?<![\\p{L}\\p{N}])" : "";
+  const boundary = message ? "(?<![\\p{L}\\p{N}\\p{M}])" : "";
   const literalHits = Array.from(value.matchAll(new RegExp(boundary + literal, "giu")));
   const hits = message && !literalHits.length ? messagePrefixes(value,needle) : literalHits;
   const first = message && hits[0]?.index ? hits.shift() : undefined;

@@ -1,5 +1,6 @@
 """SQLite word index for runtimes built without FTS5."""
 
+from array import array
 import json
 import re
 import unicodedata
@@ -76,29 +77,37 @@ def excerpt(body, prefixes, query):
     if len(body) <= 320:
         return body
     body = unicodedata.normalize("NFC", body)
+    # Match the same folded words as the index. Track source positions because
+    # case folding and decomposition can expand or remove individual characters.
+    if body.isascii():
+        folded = body.lower()
+        positions = range(len(body))
+    else:
+        folded = normalized(body)
+        positions = array("I", (i for i, char in enumerate(body) for _ in normalized(char)))
     # Prefer the phrase the palette will highlight. Otherwise keep the latest
     # occurrence of each query prefix until they fit together in one window.
-    phrase = re.search(r"(?<![^\W_])" + re.escape(query.strip()), body, re.IGNORECASE)
+    phrase = re.search(r"(?<![^\W_])" + re.escape(normalized(query.strip())), folded)
     if phrase:
-        start, end = phrase.span()
+        start, end = positions[phrase.start()], positions[phrase.end()-1] + 1
     else:
         terms = set(prefixes)
         latest = {}
         start = end = None
-        for match in re.finditer(r"[^\W_]+", body):
-            word = normalized(match[0])
+        for match in re.finditer(r"[^\W_]+", folded):
+            word = match[0]
             if not word.startswith(prefixes):
                 continue
             if start is None:
-                start = end = match.start()
+                start = end = positions[match.start()]
             length = 0
             for term in terms:
                 if word.startswith(term):
-                    latest[term] = match.start()
+                    latest[term] = positions[match.start()]
                     length = max(length, len(term))
             if len(latest) == len(terms):
                 first = min(latest.values())
-                last = min(match.end(), match.start() + length)
+                last = positions[match.start()+length-1] + 1
                 if last - first <= 270:
                     start, end = first, last
                     break

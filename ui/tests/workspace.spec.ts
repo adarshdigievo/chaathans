@@ -2699,6 +2699,17 @@ test.describe("Message search", () => {
     await expect(option.locator("mark")).toHaveText(["alp","bet"]);
     await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
     await expect(option.locator("mark").last()).toBeInViewport({ratio:1});
+    // A portable index can return folded matches the platform FTS tokenizer cannot.
+    await page.route("**/api/search/messages*", route => route.fulfill({json:[{
+      message_id:"unicode",chat_id:chat.id,chat_title:"Release checklist",role:"user",
+      snippet:"x".repeat(150)+" Straße test\u0332ing",
+    }]}));
+    await input.fill("strasse");
+    await expect(option.locator("mark")).toHaveText("Straße");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("testing");
+    await expect(option.locator("mark")).toHaveText("test\u0332ing");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
   });
 
   test("message search drops stale results and keyboard selection focuses the matching passage", async ({page,workspace}) => {
