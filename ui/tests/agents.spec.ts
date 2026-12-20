@@ -5318,6 +5318,29 @@ test("the composer offers queue next until steering is ready", async ({page, wor
   await expect(page.getByLabel("Follow-up action")).toHaveValue("steer");
 });
 
+test("a rejected steer explains queue next even after an in-flight edit", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  let attempts = 0;
+  await page.route("**/api/chats/*/messages", async route => {
+    attempts++;
+    await message.fill("Edited while waiting");
+    await route.fulfill({status:409, json:{code:"steering_unavailable", detail:"Steering unavailable"}});
+  });
+  await message.fill("Original instruction");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Edited while waiting");
+  expect(attempts).toBe(1);
+});
+
 test("a rejected steer keeps the draft and offers queue next without resending", async ({page, workspace}) => {
   await page.goto(workspace.url);
   const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});

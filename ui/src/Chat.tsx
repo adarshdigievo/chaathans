@@ -2004,7 +2004,8 @@ export function Composer({
       if (currentContext.current === context) updateContext([]);
     } catch (e) {
       if (running && !queue && e instanceof RequestError && e.status === 409 && e.code === "steering_unavailable") {
-        setDelivery({runId:running.id, mode:"queue", rejectedAt:version});
+        // Explain the change even if the draft was edited while the request was pending.
+        setDelivery({runId:running.id, mode:"queue", rejectedAt:editVersion.current});
       } else setError(asText(e));
     } finally {
       setPosting(false);
