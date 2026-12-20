@@ -228,6 +228,7 @@ export interface Run {
   review_summary?: string;
   review_changes_requested?: boolean;
   revision_of?: string;
+  review_parent_id?: string;
   revision_run_id?: string;
   review_source_coverage?: "packet_only" | "partial" | "source_read";
   memory_count?: number;

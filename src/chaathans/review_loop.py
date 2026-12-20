@@ -58,7 +58,7 @@ def stop_reason(host, writer):
               if p.get("automatic") and p["provider"] not in disabled}
     if active != {store.get("run", member)["reviewer_key"] for member in writer["review_members"]}:
         return "The automatic reviewer selection changed."
-    if any(a["kind"] == "file_edit" and a["status"] != "approved"
+    if any(a["kind"] == "file_edit" and a["status"] not in {"approved", "superseded"}
            for a in store.items("approval", run_id=writer["id"])):
         return "Automatic revisions stopped because the writer’s file edits were not all approved."
     return None
@@ -100,6 +100,7 @@ def settle(host, writer):
         started_at=None, finished_at=None, summary="", evidence=[],
         model=model, effort=writer.get("effort") or selection.get("thought_level"),
         permission_mode="ask" if writer.get("permission_mode") == "ask" else "auto",
+        review_input_id=writer.get("review_input_id") or writer.get("message_id"),
         review_parent_id=writer["id"], review_round=writer["review_round"] + 1,
         review_limit=min(writer["review_limit"], limit(store, writer)),
     )

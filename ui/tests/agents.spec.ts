@@ -1460,6 +1460,22 @@ test("SerpApi settings preserve the working connection after an invalid key and 
   await expect(card.getByRole("button", {name:"Connect SerpApi"})).toBeVisible();
 });
 
+test("automatic review revisions do not offer unsupported retry", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Review correction"});
+  const runs = [run({id:"writer", chat_id:chat.id, provider:"codex"}),
+    run({id:"revision", chat_id:chat.id, provider:"codex", status:"failed", auto_review:true,
+      title:"Resolve independent review", review_parent_id:"writer", summary:"Writer stopped"})];
+  await overlay(page, state => {state.runs = runs;});
+  await page.route("**/api/chats/"+chat.id, route=>route.fulfill({json:{...chat, runs, messages:[]}}));
+  await page.route("**/api/runs/*/events?*", route=>route.fulfill({json:[]}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const failed = page.locator('.run[data-run-state="failed"]');
+  await failed.locator(".run-toggle").click();
+  await expect(failed.getByText("Writer stopped",{exact:true})).toBeVisible();
+  await expect(failed.getByRole("button",{name:"Retry turn"})).toHaveCount(0);
+});
+
 test("agent settings list the host's agents and save writer, reviewer and project choices", async ({
   page,
   workspace,

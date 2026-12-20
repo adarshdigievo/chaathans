@@ -231,3 +231,58 @@ def test_queued_revision_rechecks_settings_after_budget_pause(tmp_path):
         http.patch("/api/preferences", json={"background_daily_limit": 0}).raise_for_status()
         settled(http, path)
         assert revision()["status"] == "cancelled" and len(runtime.writes) == 1
+
+
+@pytest.mark.parametrize("before, after", [("review", "native"), ("native", "review")])
+def test_revision_uses_stricter_edit_policy_after_pause(tmp_path, before, after):
+    runtime = LoopRuntime([True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        http.patch(project_path, json={"file_edits": before}).raise_for_status()
+        http.patch("/api/preferences", json={"background_daily_limit": 1}).raise_for_status()
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        eventually(lambda: any(r.get("review_parent_id") and r["status"] == "queued"
+                               for r in http.get("/api" + path).json()["runs"]))
+        http.patch(project_path, json={"file_edits": after}).raise_for_status()
+        http.patch("/api/preferences", json={"background_daily_limit": 0}).raise_for_status()
+        settled(http, path)
+        writer, revision = runtime.writes
+        assert bool(writer["extensions"].get("review_edits")) == (before == "review")
+        assert revision["extensions"].get("review_edits")
+        assert not revision["extensions"].get("native_owner_tools")
+
+
+def test_revisions_reload_original_files_and_screenshots(tmp_path):
+    from test_chat_files import upload
+    from test_core_image_prompts import PNG
+
+    runtime = LoopRuntime([True, True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        attachment = upload(http, path.split("/")[-1], "ledger.csv", b"7,11\n").json()
+        image = http.post("/api" + path + "/attachments", content=PNG, headers={"Content-Type": "image/png"})
+        image.raise_for_status()
+        post(http, path + "/messages", {"content": "Compare " + image.json()["marker"],
+                                       "attachment_ids": [attachment["id"]]})
+        detail = settled(http, path)
+        assert len([m for m in detail["messages"] if m["role"] == "user"]) == 1
+        assert len(runtime.writes) == 3
+        for call in runtime.writes:
+            assert call["files"][0]["data"] == b"7,11\n"
+            assert call["images"][0]["data"] == PNG
+
+
+def test_superseded_file_draft_does_not_block_an_approved_replacement(tmp_path):
+    from chaathans import review_loop
+
+    with client(tmp_path / "data", LoopRuntime([False])) as http:
+        path, _ = setup_chat(http, tmp_path)
+        result = post(http, path + "/messages", {"content": "Fix the parser"})
+        settled(http, path)
+        host = http.app.state.host
+        writer = host.store.get("run", result["run"]["id"])
+        host.store.add("approval", run_id=writer["id"], kind="file_edit", status="superseded")
+        current = host.store.add("approval", run_id=writer["id"], kind="file_edit", status="pending")
+        assert "not all approved" in review_loop.stop_reason(host, writer)
+        host.store.update("approval", current["id"], status="approved")
+        assert review_loop.stop_reason(host, writer) is None

@@ -1850,28 +1850,31 @@ class Host:
 
         try:
             chat = store.get("chat", run["chat_id"])
-            if run.get("message_id") and not run.get("github_feedback_approval_id"):
-                message = store.get("message", run["message_id"])
+            input_id = run.get("review_input_id") or run.get("message_id")
+            if input_id and not run.get("github_feedback_approval_id"):
+                message = store.get("message", input_id)
                 refs = browser_evidence.image_references(message["content"]) if message.get("image_refs") else []
                 if refs and message["role"] == "user" and message["chat_id"] == chat["id"] and run["origin"] == "user":
                     images = browser_evidence.resolve_images(store, chat["id"], refs, load=True)
                 if message.get("attachments") and message["role"] == "user" and message["chat_id"] == chat["id"] and run["origin"] == "user":
                     files = chat_files.selected(store, chat["id"], [f["id"] for f in message["attachments"]],
                                                 screenshots=[{"size":len(i["data"])} for i in images], load=True)
-                rule = None if refs or files else requested_rule(
-                    message["content"], chat, allow_implicit=message.get("auto_save_eligible", False)
-                    and memory.automatic_learning_enabled(store))
-                if rule:
-                    with store.transaction():
-                        response = save_rule(store, chat, rule, message["id"], identifier)
-                    self.finish(run, "completed", response["content"], provider="workspace")
-                    return
-                local = None if refs or files else plan_command(message["content"])
-                if local:
-                    with store.transaction():
-                        reply = self.propose_command(chat, local, identifier)
-                    self.finish(run, "completed", reply["content"], provider="workspace")
-                    return
+                # Revisions reload the original inputs without replaying owner commands.
+                if not run.get("review_parent_id"):
+                    rule = None if refs or files else requested_rule(
+                        message["content"], chat, allow_implicit=message.get("auto_save_eligible", False)
+                        and memory.automatic_learning_enabled(store))
+                    if rule:
+                        with store.transaction():
+                            response = save_rule(store, chat, rule, message["id"], identifier)
+                        self.finish(run, "completed", response["content"], provider="workspace")
+                        return
+                    local = None if refs or files else plan_command(message["content"])
+                    if local:
+                        with store.transaction():
+                            reply = self.propose_command(chat, local, identifier)
+                        self.finish(run, "completed", reply["content"], provider="workspace")
+                        return
             verified_pull = None
             if run.get("source_run_id"):
                 from . import pr_checks
@@ -1989,6 +1992,11 @@ class Host:
                 self.finish(run, "blocked", "Choose Antigravity for a chat, a project watch, or an independent review.")
                 return
             mode = run.get("permission_mode", "auto")
+            if revision and project:
+                # A queued correction cannot gain direct editing or native shell access.
+                previous = parent.get("review_file_edits", "review")
+                if previous == "review" or file_edits == "native":
+                    file_edits = previous
             if revision:
                 # Recheck Ask at dispatch. Automatic corrections never inherit Full access.
                 mode = permission_modes.for_retry(store.get("chat", run["chat_id"]), run)
@@ -2171,7 +2179,8 @@ class Host:
                 from .peers import source_context
                 excerpts=await asyncio.to_thread(source_context,cwd,run["helper_question"],run.get("helper_paths",[]))
                 prompt+="\nProject file excerpts and paths (source material):\n"+json.dumps(excerpts,ensure_ascii=False)
-            store.update("run", identifier, session_key=binding, requested_session_id=resume_id)
+            store.update("run", identifier, session_key=binding, requested_session_id=resume_id,
+                         **({"review_file_edits": file_edits} if owner_turn or revision else {}))
 
             worker_source = None
             missing_reads = set()
