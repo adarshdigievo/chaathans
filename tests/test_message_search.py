@@ -36,6 +36,13 @@ def test_agent_search_scopes_other_chats_and_optional_same_chat_reviews(tmp_path
         assert "A" * 10 in owner["snippet"]
         safe, = orchestration.search_project_chats(db, run, {"query": "deployment"})["matches"]
         assert safe["snippet"] == "[redacted] deployment passed"
+        # Dot boundaries in large identifiers must not restart a label scan at
+        # every character. Keep checking the full label and the whole value.
+        line = "x." * 10000 + " deployment service.secret-key=" + secret
+        db.add("message", chat_id=neighbor["id"], role="user", content=line)
+        first = orchestration.search_project_chats(db, run, {"query": "deployment"})["matches"][0]
+        assert first["snippet"].endswith("deployment [redacted]")
+        assert "A" * 10 not in first["snippet"]
         reviewer = db.add("run", chat_id=current["id"], review_of="original-writer",
                           reviewer_name="Evidence", status="completed")
         answer = db.add("message", chat_id=current["id"], role="assistant", run_id=reviewer["id"],
@@ -224,6 +231,10 @@ def test_search_matches_decomposed_filenames_and_long_prefixes(tmp_path, monkeyp
                 if len(query) <= 160:
                     assert [h["message_id"] for h in search(db, query)] == [msg["id"]]
         assert not search(db, "작" * 60 + "표")
+        for i in range(12):
+            db.add("message", chat_id=chat["id"], role="user", content=f"カ イト{i}")
+        hit, = search(db, "ガイド")
+        assert hit["snippet"].endswith(".txt")
     finally:
         db.close()
 

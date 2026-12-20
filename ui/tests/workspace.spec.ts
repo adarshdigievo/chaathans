@@ -2658,8 +2658,11 @@ test.describe("Message search", () => {
     const input = dialog.getByRole("combobox");
     await input.fill("Cafe\u0301");
     await expect(dialog.getByRole("group",{name:"Chats"}).locator("mark")).toHaveText("Café");
-    await input.fill("re\u0301sume\u0301");
+    await input.fill("resume");
     const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option");
+    await expect(option.locator("mark")).toHaveText("résumé");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("re\u0301sume\u0301");
     await expect(option.locator("mark")).toHaveText("résumé");
     await page.setViewportSize({width:1180, height:800});
     await input.fill("flightcheck");

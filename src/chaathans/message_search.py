@@ -24,6 +24,7 @@ def install(db):
     if not has_fts5(db):
         portable_search.install(db)
         return False
+    db.create_function("chaathans_has_prefix", 2, portable_search.has_prefix, deterministic=True)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='index_message_insert'").fetchone():
         return True
     try:
@@ -90,6 +91,13 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
         # Side questions are private to their conversation unless the owner explicitly attaches them.
         scope += " AND (json_extract(c.data,'$.parent_chat_id') IS NULL OR c.id=?)"
         scope_values += (agent_chat,)
+    # unicode61 can split a decomposed kana at its combining mark. Reject
+    # spurious multi-word hits before they displace genuine results.
+    if store.uses_fts5:
+        for term in dict.fromkeys(tokens):
+            if unicodedata.normalize("NFD", term) != term:
+                scope += " AND chaathans_has_prefix(json_extract(m.data,'$.content'),?)"
+                scope_values += (portable_search.normalized(term),)
     rows = store.db.execute("""
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
                json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'

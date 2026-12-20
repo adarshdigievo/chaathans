@@ -64,6 +64,25 @@ function results(groups: Group[], query: string): Group[] {
   }).filter(group => group.items.length).sort((a, b) => b.score - a.score);
 }
 
+function messagePrefixes(value: string, needle: string) {
+  const terms = (needle.match(/[\p{L}\p{N}]+/gu) ?? []).map(fold).filter(Boolean).sort((a,b) => b.length-a.length);
+  const hits: {index: number; 0: string}[] = [];
+  for (const word of value.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+    const folded = fold(word[0]);
+    const term = terms.find(t => folded.startsWith(t));
+    if (!term) continue;
+    // Decomposition and case conversion can change the number of UTF-16 units.
+    let count = 0, end = word.index;
+    for (const point of word[0]) {
+      count += fold(point).length;
+      end += point.length;
+      if (count >= term.length) break;
+    }
+    hits.push({index: word.index, 0: value.slice(word.index, end)});
+  }
+  return hits;
+}
+
 function highlight(value: string, query: string, message = false): React.ReactNode {
   const needle = query.trim().normalize("NFC");
   value = value.normalize("NFC");
@@ -72,11 +91,8 @@ function highlight(value: string, query: string, message = false): React.ReactNo
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Message search matches word prefixes. Other destinations allow substrings.
   const boundary = message ? "(?<![\\p{L}\\p{N}])" : "";
-  let hits = Array.from(value.matchAll(new RegExp(boundary + literal, "giu")));
-  if (message && !hits.length) {
-    const words = needle.match(/[\p{L}\p{N}]+/gu);
-    if (words?.length) hits = Array.from(value.matchAll(new RegExp(boundary + "(?:" + words.join("|") + ")", "giu")));
-  }
+  const literalHits = Array.from(value.matchAll(new RegExp(boundary + literal, "giu")));
+  const hits = message && !literalHits.length ? messagePrefixes(value,needle) : literalHits;
   const first = message && hits[0]?.index ? hits.shift() : undefined;
   const parts = [];
   let offset = first ? first.index + first[0].length : 0;
