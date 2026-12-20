@@ -636,6 +636,23 @@ test("the workspace header opens the matching PR and clears it when the active c
 
 test.describe("project sidebar visibility", () => {
   test.use({sidebarFixture: true, fixtureAgent: true});
+  test("duplicate project tabs include their folder qualifiers", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const tabs = page.getByRole("tablist",{name:"Open tabs"});
+    for (const parent of ["main","work"]) {
+      await page.getByRole("button",{name:"New chat in Juniper · " + parent,exact:true}).click();
+    }
+    for (const parent of ["main","work"]) {
+      const label = "Juniper · " + parent;
+      const tab = tabs.getByRole("tab",{name:label,exact:true});
+      await expect(tab).toHaveText(label);
+      await expect(tab).toHaveAttribute("title",label);
+      await expect(page.getByRole("button",{name:"Close tab for " + label})).toBeVisible();
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected","true");
+    }
+  });
+
   test("an approved chat customization reorders and pages sidebar chat lists", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const api = new URL("/api/",page.url()).href;
@@ -846,8 +863,8 @@ test("sidebar project actions have separate hit targets beside a two-line label"
     await folder.getByRole("button",{name:"New chat in " + name}).tap();
     await expect(mobile).toHaveURL(/#\/new\?project=/);
     const tabs = mobile.getByRole("tablist",{name:"Open tabs"});
-    const tab = tabs.getByRole("tab",{name:"juniper-python",exact:true});
-    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for juniper-python"}));
+    const tab = tabs.getByRole("tab",{name,exact:true});
+    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for " + name, exact:true}));
     await mobile.keyboard.press("Escape");
     await expect(tab).toBeFocused();
   } finally { await phone.close(); }
