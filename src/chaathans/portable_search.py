@@ -14,8 +14,13 @@ def index_words(body):
     return json.dumps(sorted({word[:160] for word in re.findall(r"[^\W_]+", normalized(body or ""))}))
 
 
+def has_prefix(body, term):
+    return any(word.startswith(term) for word in re.findall(r"[^\W_]+", normalized(body or "")))
+
+
 def install(db):
     db.create_function("chaathans_words", 1, index_words, deterministic=True)
+    db.create_function("chaathans_has_prefix", 2, has_prefix, deterministic=True)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='message_terms'").fetchone():
         return
     db.executescript("""
@@ -48,7 +53,14 @@ def rows(db, tokens, scope="", scope_values=()):
     terms = list(dict.fromkeys(normalized(t) for t in tokens))
     selection = "SELECT DISTINCT message FROM message_terms WHERE term >= ? AND term < ?"
     candidates = " INTERSECT ".join(selection for _ in terms)
-    params = [bound for term in terms for bound in (term,term+"\U0010ffff")]
+    # Case folding and decomposition can expand a valid 160-character query
+    # beyond the stored prefix. Verify the full term before limiting results.
+    indexed = [term[:160] for term in terms]
+    params = [bound for term in indexed for bound in (term,term+"\U0010ffff")]
+    for term in terms:
+        if len(term) > 160:
+            scope += " AND chaathans_has_prefix(json_extract(m.data,'$.content'),?)"
+            scope_values += (term,)
     return db.execute(f"""
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
             json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
@@ -61,7 +73,6 @@ def rows(db, tokens, scope="", scope_values=()):
 
 
 def excerpt(body, prefixes, query):
-    # FTS5 limits snippets by token count. One token can exceed the display budget.
     if len(body) <= 320:
         return body
     body = unicodedata.normalize("NFC", body)
@@ -80,12 +91,14 @@ def excerpt(body, prefixes, query):
                 continue
             if start is None:
                 start = end = match.start()
+            length = 0
             for term in terms:
                 if word.startswith(term):
                     latest[term] = match.start()
+                    length = max(length, len(term))
             if len(latest) == len(terms):
                 first = min(latest.values())
-                last = min(match.end(), match.start() + len(query))
+                last = min(match.end(), match.start() + length)
                 if last - first <= 270:
                     start, end = first, last
                     break

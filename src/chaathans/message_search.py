@@ -75,7 +75,15 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
     if len("".join(tokens)) < 2:
         return []
     # Never accept raw FTS operators, field names, wildcards or NEAR expressions.
-    match = " AND ".join(f'"{t}"*' for t in tokens)
+    # unicode61 indexes the original code points. A filename pasted from macOS
+    # can contain decomposed Hangul or kana even when the search term is NFC.
+    def prefix(term):
+        decomposed = unicodedata.normalize("NFD", term)
+        if decomposed == term:
+            return f'"{term}"*'
+        return f'("{term}"* OR "{decomposed}"*)'
+
+    match = " AND ".join(prefix(t) for t in tokens)
     scope = " AND json_extract(c.data,'$.project_id')=? AND c.id!=?" if project_id else ""
     scope_values = (project_id, exclude_chat or "") if project_id else ()
     if agent_chat:
@@ -86,17 +94,16 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
                json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
                AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
-               CASE WHEN ? OR length(message_index.body) <= 320 THEN message_index.body
-                    ELSE snippet(message_index,0,'','',' … ',20) END
+               json_extract(m.data,'$.content')
         FROM message_index
         JOIN objects m ON m.seq=message_index.rowid
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
     """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
-        (bool(agent_chat), match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+        (match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
     prefixes = tuple(portable_search.normalized(token) for token in tokens)
-    # Agent results need the original body. Neither FTS snippet() nor the
-    # display window may split a credential before its label is recognized.
+    # FTS token windows can hide nearby matches. Use the same character
+    # window for both indexes, always redacting before cropping for agents.
     def excerpt(body):
         if agent_chat:
             body = SECRET.sub("[redacted]", body)

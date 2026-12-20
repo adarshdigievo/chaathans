@@ -205,3 +205,42 @@ def test_excerpt_keeps_multiword_matches_together(tmp_path, monkeypatch, portabl
         assert "alpha beta" in partial["snippet"]
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_search_matches_decomposed_filenames_and_long_prefixes(tmp_path, monkeypatch, portable):
+    import unicodedata
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        for name in ("보고서", "ガイド", "작" * 60 + "도"):
+            filename = unicodedata.normalize("NFD", name)
+            msg = db.add("message", chat_id=chat["id"], role="user", content=filename + ".txt")
+            for query in (filename, name):
+                if len(query) <= 160:
+                    assert [h["message_id"] for h in search(db, query)] == [msg["id"]]
+        assert not search(db, "작" * 60 + "표")
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
+def test_search_keeps_prefixes_that_fit_across_many_short_words(tmp_path, monkeypatch, portable):
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Notes")
+        body = "x" * 340 + " alpha " + "x " * 127 + "betamaximum" + "y" * 100
+        db.add("message", chat_id=chat["id"], role="user", content=body)
+        hit, = search(db, "alpha beta")
+        assert "alpha" in hit["snippet"] and "beta" in hit["snippet"]
+        assert len(hit["snippet"]) <= 320
+    finally:
+        db.close()
