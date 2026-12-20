@@ -58,19 +58,26 @@ async function read(scope: string) {
     return memory.get(scope) ?? entries.map(restoreDraft);
   }
   const db = await database();
-  return new Promise<DraftFile[]>((resolve, reject) => {
+  const entries = await new Promise<(DesktopDraftFile | DraftFile)[]>((resolve, reject) => {
     const request = db.transaction("files").objectStore("files").get(scope);
-    request.onsuccess = () => {
-      const active=memory.get(scope);
-      if(active){resolve(active);return;}
-      const entries: (DesktopDraftFile | DraftFile)[] = request.result ?? [];
-      const list = entries.map(restoreDraft);
-      try{
-        const keys:unknown=JSON.parse(localStorage.getItem("chaathans.draft-file-keys."+scope)||"null");
-        resolve(Array.isArray(keys)?list.filter(f=>keys.includes(f.key)):list);
-      }catch{resolve(list);}
-    };
+    request.onsuccess = () => resolve(request.result ?? []);
     request.onerror = () => reject(request.error);
+  });
+  const active = memory.get(scope);
+  if (active) return active;
+  // Convert outside the event callback so corrupt records reject the read.
+  const list = entries.map(restoreDraft);
+  let keys: unknown;
+  try {
+    keys = JSON.parse(draftStorage.getItem("chaathans.draft-file-keys."+scope) || "null");
+  } catch { return list; }
+  if (!Array.isArray(keys)) return list;
+  // A reload can interrupt the write after the manifest was saved. Never
+  // silently send a partial draft or resurrect files removed in the meantime.
+  return keys.map(key => {
+    const item = list.find(file => file.key === key);
+    if (!item) throw Error("Draft attachment missing");
+    return item;
   });
 }
 export async function copyDraftFiles(scope: string, files: DraftFile[]) {
@@ -107,7 +114,11 @@ export function useDraftFiles(scope: string) {
     try { await write(scope,next); }
     catch { setStorageError("These files will stay in this tab until you send them. Your browser could not save them for later."); }
   }
-  return {files, ready, replace, storageError, restoreFailed, retryRestore};
+  function discardAttachments() {
+    void replace([]);
+    setRestoreFailed(false);
+  }
+  return {files, ready: ready && !restoreFailed, replace, storageError, restoreFailed, retryRestore, discardAttachments};
 }
 export function fileSize(size:number) {
   return size<1024 ? size+" B" : size<1024*1024 ? Math.ceil(size/1024)+" KB" : (size/1024/1024).toFixed(1)+" MB";

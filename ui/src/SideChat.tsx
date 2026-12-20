@@ -1,6 +1,6 @@
 import { ArrowUp, ExternalLink, MessagesSquare, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Transcript } from "./Chat";
+import { DraftRestoreProblem, Transcript } from "./Chat";
 import { useDraftFiles } from "./chatFiles";
 import { draftStorage } from "./draftStorage";
 import { activeRun, api, pollSnapshot, type Chat, type ChatDetail, type Run, type Snapshot, type State } from "./types";
@@ -85,7 +85,7 @@ function SideComposer({id, running, changed, focusRequest, openChat}: {id: strin
     setText(value);
     try { if (value) draftStorage.setItem(key, value); else draftStorage.removeItem(key); } catch { /* The draft remains in the input. */ }
   }
-  const canSend = draft.ready && !draft.restoreFailed && !draft.files.length && !!text.trim() && !pending;
+  const canSend = draft.ready && !draft.files.length && !!text.trim() && !pending;
   async function submit() {
     if (busy.current || !canSend) return;
     busy.current = true; setPending(true); setError("");
@@ -109,10 +109,7 @@ function SideComposer({id, running, changed, focusRequest, openChat}: {id: strin
   const sendLabel = running ? "Queue side message" : "Send side message";
   return <form className="side-chat-compose" onSubmit={e => {e.preventDefault(); void submit();}}>
     {error && <p className="side-chat-error" role="alert">{error}</p>}
-    {draft.restoreFailed && <p className="side-chat-error" role="alert">
-      Could not check for draft attachments.{" "}
-      <button type="button" className="text-button" onClick={draft.retryRestore}>Retry loading attachments</button>
-    </p>}
+    <DraftRestoreProblem draft={draft}/>
     {draft.files.length > 0 && <p className="side-draft-files" role="status">
       {draft.files.length === 1 ? draft.files[0].file.name : draft.files.length + " files"} attached.{" "}
       <button type="button" className="text-button" onClick={() => openChat(id)}>Open in main view to send</button>

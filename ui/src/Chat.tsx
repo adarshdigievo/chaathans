@@ -760,6 +760,15 @@ function ReviewAction({run, data, changed, labeled}: {run: Run; data: State; cha
   </>;
 }
 
+export function DraftRestoreProblem({draft}: {draft: ReturnType<typeof useDraftFiles>}) {
+  if (!draft.restoreFailed) return null;
+  return <p role="alert" className="meta">
+    Could not load all draft attachments.{" "}
+    <button type="button" className="text-button" onClick={draft.retryRestore}>Retry loading attachments</button>{" "}
+    <button type="button" className="text-button" onClick={draft.discardAttachments}>Discard draft attachments</button>
+  </p>;
+}
+
 export function RunDetails({
   run: r,
   data,
@@ -2148,6 +2157,7 @@ export function Composer({
           </div>
         </div>
       </div>
+      <DraftRestoreProblem draft={draft}/>
       {draft.storageError && <p role="status" className="meta">{draft.storageError}</p>}
       {error && (
         <p role="alert" className="inline-error">

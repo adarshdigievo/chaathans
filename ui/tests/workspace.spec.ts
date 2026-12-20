@@ -1911,15 +1911,58 @@ test("side drafts with files require the main composer before sending", async ({
   await expect(page.getByRole("button",{name:"Send side message"})).toBeDisabled();
   let sent = false;
   await page.route("**/api/chats/*/messages", route => { sent = true; return route.abort(); });
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key.startsWith("chaathans.draft.")) throw new DOMException("Full","QuotaExceededError");
+      set.call(this,key,value);
+    };
+  });
+  await side.fill("Edited with storage full");
   await side.press("Enter");
   await page.getByRole("button",{name:"Open in main view to send"}).click();
-  await expect(message).toHaveValue("Check this file");
+  await expect(message).toHaveValue("Edited with storage full");
   await expect(file).toBeVisible();
   expect(sent).toBe(false);
   await file.click();
   await page.goto(url);
   await open.click();
   await expect(page.getByRole("button",{name:"Send side message"})).toBeEnabled();
+});
+
+test("side drafts block sending after interrupted or corrupt attachment writes", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats",page.url()).href;
+  const parent = await (await page.request.post(chats,{data:{title:"Parent chat"}})).json();
+  const child = await (await page.request.post(chats+"/"+parent.id+"/side-chat",{data:{}})).json();
+  await page.goto(new URL("#/chat?id="+parent.id,page.url()).href);
+  await page.evaluate(id => {
+    localStorage.setItem("chaathans.draft."+id,"Use the missing file");
+    localStorage.setItem("chaathans.draft-file-keys."+id,JSON.stringify(["lost"]));
+  },child.id);
+  await page.getByRole("button",{name:"Open side chat",exact:true}).click();
+  const message = page.getByRole("textbox",{name:"Side message"});
+  const send = page.getByRole("button",{name:"Send side message"});
+  const retry = page.getByRole("button",{name:"Retry loading attachments"});
+  await expect(message).toHaveValue("Use the missing file");
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  await page.evaluate(id => new Promise<void>((resolve,reject) => {
+    const request = indexedDB.open("chaathans-chat-drafts",1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("files","readwrite");
+      tx.objectStore("files").put([null],id);
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }),child.id);
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  await page.getByRole("button",{name:"Discard draft attachments"}).click();
+  await expect(send).toBeEnabled();
+  await expect(message).toHaveValue("Use the missing file");
 });
 
 test("side drafts with unreadable files stay blocked until a successful retry", async ({page,workspace}) => {
