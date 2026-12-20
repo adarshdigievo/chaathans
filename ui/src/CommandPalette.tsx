@@ -70,28 +70,32 @@ function highlight(value: string, query: string, message = false): React.ReactNo
   if (!needle) return value;
   // Match against the original string. Lowercasing can change UTF-16 offsets.
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const matches = new RegExp(literal, "giu");
-  const first = message && matches.exec(value);
-  if (first && first.index > 0) {
-    // Let either side shrink only when needed. Keep the first hit in view.
-    const prefix = value.slice(0, first.index);
-    const context = prefix.trimEnd();
-    return <span className="message-match">
-      <span className="match-context"><bdi>{context}</bdi></span>
-      <span className="match-hit">{prefix.slice(context.length)}<mark>{first[0]}</mark></span>
-      <span className="match-tail">{highlight(value.slice(first.index + first[0].length), query)}</span>
-    </span>;
+  // Message search matches word prefixes. Other destinations allow substrings.
+  const boundary = message ? "(?<![\\p{L}\\p{N}])" : "";
+  let hits = Array.from(value.matchAll(new RegExp(boundary + literal, "giu")));
+  if (message && !hits.length) {
+    const words = needle.match(/[\p{L}\p{N}]+/gu);
+    if (words?.length) hits = Array.from(value.matchAll(new RegExp(boundary + "(?:" + words.join("|") + ")", "giu")));
   }
-  matches.lastIndex = 0;
+  const first = message && hits[0]?.index ? hits.shift() : undefined;
   const parts = [];
-  let offset = 0;
-  for (const match of value.matchAll(matches)) {
+  let offset = first ? first.index + first[0].length : 0;
+  for (const match of hits) {
     const i = match.index;
     parts.push(value.slice(offset, i));
     parts.push(<mark key={i}>{match[0]}</mark>);
     offset = i + match[0].length;
   }
-  return [...parts,value.slice(offset)];
+  parts.push(value.slice(offset));
+  if (!first) return parts;
+  // Let either side shrink only when needed. Keep the first hit in view.
+  const prefix = value.slice(0, first.index);
+  const context = prefix.trimEnd();
+  return <span className="message-match">
+    <span className="match-context"><bdi>{context}</bdi></span>
+    <span className="match-hit">{prefix.slice(context.length)}<mark>{first[0]}</mark></span>
+    <span className="match-tail">{parts}</span>
+  </span>;
 }
 
 export function CommandPalette({ projects, chats, go, digestEnabled, githubWatcherEnabled, openProject, openSettings, close }: {

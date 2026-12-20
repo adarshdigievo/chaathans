@@ -2675,6 +2675,29 @@ test.describe("Message search", () => {
     await expect(page.locator("[data-message-id]").filter({hasText: "deployment"}).first()).toBeFocused();
   });
 
+  test("message highlighting uses word starts and nonadjacent query prefixes", async ({page,workspace}) => {
+    await page.setViewportSize({width:375, height:740});
+    await page.goto(workspace.url);
+    const api = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(api, {data:{title:"Release checklist"}})).json();
+    const content = "predeployment " + "x".repeat(150) + " deployment passed. alpha beta";
+    const response = await page.request.post(api + "/" + chat.id + "/messages", {data:{content}});
+    expect(response.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByRole("button",{name:"Show navigation"}).click();
+    await page.getByRole("button",{name:/^Search/}).first().click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const input = dialog.getByRole("combobox");
+    const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option").first();
+    await input.fill("deployment");
+    await expect(option.locator("mark")).toHaveText(["deployment"]);
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("bet alp");
+    await expect(option.locator("mark")).toHaveText(["alp","bet"]);
+    await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
+    await expect(option.locator("mark").last()).toBeInViewport({ratio:1});
+  });
+
   test("message search drops stale results and keyboard selection focuses the matching passage", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
