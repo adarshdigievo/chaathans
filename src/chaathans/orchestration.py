@@ -367,16 +367,22 @@ def _windows_review_directory(directory, *, frozen_codex=False):
     # Keep a usable existing review workspace at its original path.
     if fits(directory):
         return directory
+    too_long = "The Windows review path is too long. Use a shorter Chaathans data folder."
+    # Redirecting a saved session would silently lose its native history.
+    if directory.exists():
+        raise Problem(409, too_long)
     key = directory.name
     compact = directory.with_name(key[:32])
     if fits(compact):
         return compact
+    if compact.exists():
+        raise Problem(409, too_long)
 
     # Very deep roots need a shorter alias. Verify ownership before reusing
     # its immutable review inputs, even when two keys share the same prefix.
     alias = directory.with_name(key[:12])
     if not fits(alias):
-        raise Problem(409, "The Windows review path is too long. Use a shorter Chaathans data folder.")
+        raise Problem(409, too_long)
     binding = alias / "binding"
     try:
         alias.mkdir(parents=True, mode=0o700)

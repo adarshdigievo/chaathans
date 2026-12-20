@@ -451,7 +451,11 @@ def test_deep_review_alias_checks_binding(tmp_path):
         existing.mkdir(parents=True)
         assert _windows_review_directory(existing) == existing
         # Frozen Codex reviews launch in experiment-agent, seven units longer.
-        assert _windows_review_directory(existing, frozen_codex=True).name == "a" * 32
+        with pytest.raises(Problem, match="too long"):
+            _windows_review_directory(existing, frozen_codex=True)
+        assert not existing.with_name("a" * 32).exists()
+        fresh = existing.with_name("b" * 64)
+        assert _windows_review_directory(fresh, frozen_codex=True).name == "b" * 32
     alias = _windows_review_directory(directory)
     assert alias.parent == root
     assert _windows_review_directory(directory) == alias
