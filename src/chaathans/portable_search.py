@@ -67,7 +67,7 @@ def excerpt(body, prefixes, query):
     body = unicodedata.normalize("NFC", body)
     # Prefer the phrase the palette will highlight. Otherwise keep the latest
     # occurrence of each query prefix until they fit together in one window.
-    phrase = re.search(re.escape(query.strip()), body, re.IGNORECASE)
+    phrase = re.search(r"(?<![^\W_])" + re.escape(query.strip()), body, re.IGNORECASE)
     if phrase:
         start, end = phrase.span()
     else:

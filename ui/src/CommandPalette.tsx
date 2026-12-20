@@ -64,24 +64,30 @@ function results(groups: Group[], query: string): Group[] {
   }).filter(group => group.items.length).sort((a, b) => b.score - a.score);
 }
 
-function highlight(value: string, query: string, message = false) {
+function highlight(value: string, query: string, message = false): React.ReactNode {
   const needle = query.trim().normalize("NFC");
   value = value.normalize("NFC");
   if (!needle) return value;
   // Match against the original string. Lowercasing can change UTF-16 offsets.
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matches = new RegExp(literal, "giu");
+  const first = message && matches.exec(value);
+  if (first && first.index > 0) {
+    // Let either side shrink only when needed. Keep the first hit in view.
+    const prefix = value.slice(0, first.index);
+    const context = prefix.trimEnd();
+    return <span className="message-match">
+      <span className="match-context"><bdi>{context}</bdi></span>
+      <span className="match-hit">{prefix.slice(context.length)}<mark>{first[0]}</mark></span>
+      <span className="match-tail">{highlight(value.slice(first.index + first[0].length), query)}</span>
+    </span>;
+  }
+  matches.lastIndex = 0;
   const parts = [];
   let offset = 0;
-  for (const match of value.matchAll(new RegExp(literal, "giu"))) {
+  for (const match of value.matchAll(matches)) {
     const i = match.index;
-    const prefix = value.slice(offset, i);
-    if (message && offset === 0 && prefix) {
-      // Leave the space next to the match outside the clipped prefix.
-      const context = prefix.trimEnd();
-      parts.push(<span className="match-context" key="context"><bdi>{context}</bdi></span>, prefix.slice(context.length));
-    } else {
-      parts.push(prefix);
-    }
+    parts.push(value.slice(offset, i));
     parts.push(<mark key={i}>{match[0]}</mark>);
     offset = i + match[0].length;
   }

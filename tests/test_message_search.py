@@ -180,9 +180,9 @@ def test_search_keeps_matching_word_after_long_identifier(tmp_path, monkeypatch,
     db = Store(tmp_path)
     try:
         chat = db.add("chat", title="Notes")
-        db.add("message", chat_id=chat["id"], role="assistant", content="x" * 400 + f" {word} passed")
+        db.add("message", chat_id=chat["id"], role="assistant", content=f"pre{word} is unrelated. " + "x" * 400 + f" {word} passed")
         hit, = search(db, query)
-        assert query in hit["snippet"]
+        assert f"{query} passed" in hit["snippet"]
         assert len(hit["snippet"]) <= 320
     finally:
         db.close()

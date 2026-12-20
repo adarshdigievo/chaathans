@@ -2644,6 +2644,10 @@ test.describe("Message search", () => {
     await page.goto(workspace.url);
     const api = new URL("/api/chats", page.url()).href;
     const chat = await (await page.request.post(api, {data: {title: "Cafe\u0301 notes"}})).json();
+    const other = await (await page.request.post(api, {data: {title: "Preflight"}})).json();
+    const short = await page.request.post(api + "/" + other.id + "/messages",
+      {data:{content:"The full prefix should be visible before flightcheck."}});
+    expect(short.ok()).toBeTruthy();
     const content = "x".repeat(400) + " deployment passed. Check the résumé.";
     const response = await page.request.post(api + "/" + chat.id + "/messages", {data: {content}});
     expect(response.ok()).toBeTruthy();
@@ -2657,6 +2661,12 @@ test.describe("Message search", () => {
     await input.fill("re\u0301sume\u0301");
     const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option");
     await expect(option.locator("mark")).toHaveText("résumé");
+    await page.setViewportSize({width:1180, height:800});
+    await input.fill("flightcheck");
+    await expect(option.locator("mark")).toHaveText("flightcheck");
+    const context = option.locator(".match-context");
+    expect(await context.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await page.setViewportSize({width:375, height:740});
     await input.fill("deployment");
     const match = option.locator("mark").first();
     await expect(match).toHaveText("deployment");
