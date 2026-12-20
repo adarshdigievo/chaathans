@@ -66,25 +66,26 @@ async function read(scope: string) {
   const active = memory.get(scope);
   if (active) return active;
   // Convert outside the event callback so corrupt records reject the read.
-  const list = entries.map(restoreDraft);
   let keys: unknown;
   try {
     keys = JSON.parse(draftStorage.getItem("chaathans.draft-file-keys."+scope) || "null");
-  } catch { return list; }
-  if (!Array.isArray(keys)) return list;
+  } catch { return entries.map(restoreDraft); }
+  if (!Array.isArray(keys)) return entries.map(restoreDraft);
   // A reload can interrupt the write after the manifest was saved. Never
   // silently send a partial draft or resurrect files removed in the meantime.
   return keys.map(key => {
-    const item = list.find(file => file.key === key);
+    const item = entries.find(file => file?.key === key);
     if (!item) throw Error("Draft attachment missing");
-    return item;
+    return restoreDraft(item);
   });
 }
 export async function copyDraftFiles(scope: string, files: DraftFile[]) {
   try { await write(scope, files); } catch { /* The active client retains its draft in memory. */ }
 }
 export async function appendCapturedFile(scope: string, file: File) {
-  const files = await read(scope).catch(() => memory.get(scope) ?? []);
+  const files = await read(scope).catch(() => {
+    throw Error("Could not load all draft attachments. Open the draft to retry or discard them before adding this capture.");
+  });
   const error = checkFiles([...files.map(item => item.file), file]);
   if (error) throw Error(error);
   const key=crypto.randomUUID();

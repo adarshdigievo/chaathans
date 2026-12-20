@@ -1740,8 +1740,26 @@ test("global capture keeps the project draft and ignores repeated shortcuts duri
   await review.getByLabel("What should change?").fill("Check the selected window.");
   await review.getByRole("button",{name:"Hide details"}).click();
   await page.screenshot({path:info.outputPath("review-window-capture.png")});
+  // An interrupted save must not let a capture overwrite a partially restored draft.
+  const scope = "new-"+project.id;
+  await page.evaluate(scope => new Promise<void>((resolve,reject) => {
+    localStorage.setItem("chaathans.draft-file-keys."+scope, JSON.stringify(["keep","lost"]));
+    const request = indexedDB.open("chaathans-chat-drafts",1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("files","readwrite");
+      tx.objectStore("files").put([{key:"keep",name:"retained.txt",type:"text/plain",
+        lastModified:123,bytes:new Uint8Array([42])}],scope);
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }), scope);
+  await review.getByRole("button",{name:"Attach",exact:true}).click();
+  await expect(review.getByRole("alert")).toContainText("draft attachments");
+  await page.evaluate(scope => localStorage.setItem("chaathans.draft-file-keys."+scope, JSON.stringify(["keep"])), scope);
   await review.getByRole("button",{name:"Attach",exact:true}).click();
   await expect(page).toHaveURL(new RegExp("#/new\\?project="+project.id));
+  await expect(page.getByRole("button",{name:"Remove retained.txt",exact:true})).toBeVisible();
   await expect(page.getByRole("textbox",{name:"Message",exact:true})).toHaveValue("Keep the changelog.");
   await page.getByLabel("Files to send").getByText("Details",{exact:true}).click();
   await expect(page.getByLabel("Files to send")).toContainText("Check the selected window");
@@ -1947,7 +1965,7 @@ test("side drafts block sending after interrupted or corrupt attachment writes",
   await expect(message).toHaveValue("Use the missing file");
   await expect(retry).toBeVisible();
   await expect(send).toBeDisabled();
-  await page.evaluate(id => new Promise<void>((resolve,reject) => {
+  const saveCorruptRecord = () => page.evaluate(id => new Promise<void>((resolve,reject) => {
     const request = indexedDB.open("chaathans-chat-drafts",1);
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -1957,12 +1975,21 @@ test("side drafts block sending after interrupted or corrupt attachment writes",
       tx.onabort = () => reject(tx.error);
     };
   }),child.id);
+  await saveCorruptRecord();
   await retry.click();
   await expect(retry).toBeVisible();
   await expect(send).toBeDisabled();
   await page.getByRole("button",{name:"Discard draft attachments"}).click();
   await expect(send).toBeEnabled();
   await expect(message).toHaveValue("Use the missing file");
+  // Simulate a reload that interrupted deletion after the manifest was cleared.
+  await saveCorruptRecord();
+  await page.reload();
+  const open = page.getByRole("button",{name:"Open side chat",exact:true});
+  await expect(open.or(message)).toBeVisible();
+  if (await open.isVisible()) await open.click();
+  await expect(message).toHaveValue("Use the missing file");
+  await expect(send).toBeEnabled();
 });
 
 test("side drafts with unreadable files stay blocked until a successful retry", async ({page,workspace}) => {
