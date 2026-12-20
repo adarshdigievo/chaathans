@@ -1511,6 +1511,23 @@ test("Windows caption space follows the docked inspector", async ({page,workspac
   await expect(close).toBeVisible();
   await expect.poll(rightGap).toBe(0);
   await expect(page.locator(".open-projects")).toHaveCSS("margin-right","0px");
+  // A wider Inspector can show all five Workspace tools in the title row.
+  const layout = page.locator(".with-inspector");
+  const original = await layout.evaluate(el => {
+    const style = (el as HTMLElement).style;
+    const width = style.getPropertyValue("--inspector-width");
+    style.setProperty("--inspector-width","520px");
+    document.documentElement.style.setProperty("--caption-width","340px");
+    return width;
+  });
+  expect(await close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 340;
+  })).toBe(true);
+  await layout.evaluate((el,width) => {
+    (el as HTMLElement).style.setProperty("--inspector-width",width);
+    document.documentElement.style.setProperty("--caption-width","140px");
+  },original);
   await page.setViewportSize({width:880,height:800});
   await expect.poll(rightGap).toBe(0);
   expect(await close.evaluate(el => innerWidth - el.getBoundingClientRect().right)).toBeGreaterThanOrEqual(140);
