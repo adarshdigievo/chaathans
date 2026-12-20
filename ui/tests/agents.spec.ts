@@ -5338,6 +5338,11 @@ test("a rejected steer explains queue next even after an in-flight edit", async 
   await expect(action).toHaveValue("queue");
   await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
   await expect(message).toHaveValue("Edited while waiting");
+  active.status = "completed";
+  await expect(action).toHaveCount(0);
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(page.getByText(/Send again to queue it/)).toHaveCount(0);
+  await expect(message).toHaveValue("Edited while waiting");
   expect(attempts).toBe(1);
 });
 

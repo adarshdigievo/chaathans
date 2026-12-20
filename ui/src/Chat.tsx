@@ -2155,8 +2155,10 @@ export function Composer({
         </div>
       </div>
       {draft.storageError && <p role="status" className="meta">{draft.storageError}</p>}
-      {delivery?.rejectedAt === editVersion.current && delivery.runId === running?.id && !error && (
-        <p role="status" className="meta">The agent couldn’t accept a correction. Your draft is unsent. Send again to queue it.</p>
+      {delivery?.rejectedAt === editVersion.current && !error && (
+        <p role="status" className="meta">The agent couldn’t accept a correction. Your draft is unsent.
+          {delivery.runId === running?.id && queueSelected && " Send again to queue it."}
+        </p>
       )}
       {error && (
         <p role="alert" className="inline-error">
