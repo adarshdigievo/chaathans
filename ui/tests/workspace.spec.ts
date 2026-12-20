@@ -863,8 +863,8 @@ test("sidebar project actions have separate hit targets beside a two-line label"
     await folder.getByRole("button",{name:"New chat in " + name}).tap();
     await expect(mobile).toHaveURL(/#\/new\?project=/);
     const tabs = mobile.getByRole("tablist",{name:"Open tabs"});
-    const tab = tabs.getByRole("tab",{name:"juniper-python",exact:true});
-    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for juniper-python"}));
+    const tab = tabs.getByRole("tab",{name,exact:true});
+    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for " + name, exact:true}));
     await mobile.keyboard.press("Escape");
     await expect(tab).toBeFocused();
   } finally { await phone.close(); }
