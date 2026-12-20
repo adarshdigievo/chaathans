@@ -13,6 +13,9 @@ function database() {
     request.onupgradeneeded = () => request.result.createObjectStore("files");
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+  }).catch(error => {
+    opening = undefined;
+    throw error;
   });
 }
 async function write(scope: string, files: DraftFile[]) {
@@ -84,18 +87,27 @@ export async function appendCapturedFile(scope: string, file: File) {
 export function useDraftFiles(scope: string) {
   const [files, setFiles] = useState<DraftFile[]>(() => memory.get(scope) ?? []);
   const [ready,setReady]=useState(false);
+  const [restoreFailed,setRestoreFailed]=useState(false);
+  const [attempt,setAttempt]=useState(0);
   const [storageError,setStorageError]=useState("");
   useEffect(() => {
     let live=true;
-    read(scope).then(list=>{if(live)setFiles(list);}).catch(()=>{}).finally(()=>{if(live)setReady(true);});
+    setReady(false);
+    setRestoreFailed(false);
+    read(scope).then(list => {
+      if (live) setFiles(list);
+    }).catch(() => {
+      if (live) setRestoreFailed(true);
+    }).finally(() => { if (live) setReady(true); });
     return ()=>{live=false;};
-  },[scope]);
+  },[scope,attempt]);
+  function retryRestore() { setAttempt(value => value + 1); }
   async function replace(next: DraftFile[]) {
     setFiles(next);
     try { await write(scope,next); }
     catch { setStorageError("These files will stay in this tab until you send them. Your browser could not save them for later."); }
   }
-  return {files, ready, replace, storageError};
+  return {files, ready, replace, storageError, restoreFailed, retryRestore};
 }
 export function fileSize(size:number) {
   return size<1024 ? size+" B" : size<1024*1024 ? Math.ceil(size/1024)+" KB" : (size/1024/1024).toFixed(1)+" MB";

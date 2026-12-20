@@ -1922,6 +1922,38 @@ test("side drafts with files require the main composer before sending", async ({
   await expect(page.getByRole("button",{name:"Send side message"})).toBeEnabled();
 });
 
+test("side drafts with unreadable files stay blocked until a successful retry", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats",page.url()).href;
+  const parent = await (await page.request.post(chats,{data:{title:"Parent chat"}})).json();
+  const child = await (await page.request.post(chats+"/"+parent.id+"/side-chat",{data:{}})).json();
+  await page.goto(new URL("#/chat?id="+parent.id,page.url()).href);
+  const open = page.getByRole("button",{name:"Open side chat",exact:true});
+  await expect(open).toBeVisible();
+  await page.evaluate(id => {
+    localStorage.setItem("chaathans.draft."+id,"A restored message");
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function(key) {
+      if (this.name === "files" && key === id) {
+        IDBObjectStore.prototype.get = get;
+        throw Error("Draft storage unavailable");
+      }
+      return get.call(this,key);
+    };
+  }, child.id);
+  await open.click();
+  const message = page.getByRole("textbox",{name:"Side message"});
+  const send = page.getByRole("button",{name:"Send side message"});
+  const retry = page.getByRole("button",{name:"Retry loading attachments"});
+  await expect(message).toHaveValue("A restored message");
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  await retry.click();
+  await expect(retry).toBeHidden();
+  await expect(send).toBeEnabled();
+  await expect(message).toHaveValue("A restored message");
+});
+
 test("system appearance follows OS; overrides, theme prompts and drafts persist", async ({
   page,
   workspace,
