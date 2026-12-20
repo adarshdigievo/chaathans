@@ -1804,7 +1804,8 @@ export function Composer({
   useEffect(() => {
     const fine = matchMedia("(hover: hover) and (pointer: fine)").matches;
     const target = new URLSearchParams(location.hash.split("?")[1]);
-    if (fine && !target.has("run") && !target.has("decision") && !target.has("message") && !document.activeElement?.closest('[role="dialog"]'))
+    if (fine && !target.has("run") && !target.has("decision") && !target.has("message") &&
+        !document.activeElement?.closest('[role="dialog"], textarea, input, select, [contenteditable="true"]'))
       input.current?.focus({preventScroll:true});
   }, [scope]);
   const lastSeed = useRef(0);

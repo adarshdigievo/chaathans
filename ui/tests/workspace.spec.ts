@@ -5693,6 +5693,34 @@ test.describe("Side conversations", () => {
     await expect(commands.getByRole("option", {name:/^\/goal\b.*Chaathans/i})).toBeVisible();
     await expect(commands.getByRole("option", {name:/^\/side\b.*Chaathans/i, disabled:false})).toHaveCount(0);
   });
+  test("a rejected side question is saved before a slow parent opens without stealing side focus", async ({workspace,page}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{provider:"test"}});
+    await page.reload();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/chats/*/messages", r => r.fulfill({status:503,json:{detail:"Temporary send failure"}}));
+    await page.route(/\/api\/chats\/[^/]+$/, async route => {
+      const parentId = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("id");
+      if (parentId && route.request().url().endsWith("/"+parentId)) await pending;
+      await route.continue();
+    });
+    const command = "/side Check the trace";
+    const composer = page.getByRole("textbox",{name:"Message",exact:true});
+    const side = page.getByRole("textbox",{name:"Side message"});
+    try {
+      await composer.fill(command);
+      await composer.press("Enter");
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      const parent = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("id");
+      expect.soft(await page.evaluate(id => localStorage.getItem("chaathans.draft."+id),parent)).toBe(command);
+      await side.fill("Keep typing here");
+    } finally { release(); }
+    await expect(composer).toHaveValue(command);
+    await expect(side).toBeFocused();
+  });
+
   test("a rejected side question in a new chat can be retried once from its saved draft", async ({workspace,page}) => {
     await page.setViewportSize({width:390,height:780});
     await page.goto(workspace.url);

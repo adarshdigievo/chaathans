@@ -671,9 +671,11 @@ export function App() {
       }
     } catch (error) {
       if (chat || routeRef.current !== origin) throw error;
+      // A slow parent transcript may not mount the new composer before reload.
+      try { draftStorage.setItem("chaathans.draft."+parent.id, "/side " + question); }
+      catch { throw error; } // Keep the original draft when saving fails.
       clearDraft();
       reveal();
-      setSeed({key:Date.now(), text:"/side " + question, appendTo:parent.id, onlyIfEmpty:true});
       setToast(asText(error));
       return;
     }
