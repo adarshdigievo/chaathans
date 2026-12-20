@@ -1673,6 +1673,8 @@ test("agent images preview inline without changing task downloads", async ({page
   const content = [
     "[Before](task-files/before.png) · ![After](task-files/shots/after%20image.png)",
     "[![Version](task-files/shots/after%232.png)](task-files/shots/after%232.png) ![Fragment](task-files/unused#fragment.png)",
+    "[![First](task-files/before.png) ![Second](task-files/shots/after%20image.png)](task-files/before.png)",
+    "[![Evidence](task-files/before.png)](https://example.org/report)",
     "[Notes](task-files/notes.txt) [Invalid](task-files/invalid.png)",
     "![External](https://example.org/pixel.png)",
   ].join("\n\n");
@@ -1684,7 +1686,10 @@ test("agent images preview inline without changing task downloads", async ({page
   const reply = page.locator(".markdown").filter({hasText:"Before"});
   await expect(reply.getByLabel("Preview unavailable")).toBeVisible();
   await expect.poll(() => reply.locator("img").evaluateAll(images =>
-    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([1200,1200,1200]);
+    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([1200,1200,1200,1200,1200,1200]);
+  await expect(reply.getByRole("link",{name:"Evidence",exact:true})).toHaveAttribute("download","before.png");
+  await expect(reply.getByRole("button",{name:"Open link",exact:true})).toBeVisible();
+  await expect(reply.getByRole("button",{name:"Preview Second",exact:true})).toBeVisible();
   await expect(reply.locator("a button, a a")).toHaveCount(0);
   await expect(reply.getByRole("link",{name:"Version"})).toHaveAttribute("download","after#2.png");
   await expect(reply.getByRole("link",{name:"Notes"})).toHaveAttribute("download","notes.txt");

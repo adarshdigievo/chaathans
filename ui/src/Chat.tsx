@@ -1052,18 +1052,18 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
             ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
             : <em>{alt || "Image attachment"}</em>,
           a: ({ href, children, node }) => {
-            // A linked thumbnail and its destination are separate controls.
-            let thumbnail: string | undefined;
-            function label(child: NonNullable<typeof node>["children"][number]): string {
-              if (child.type === "text") return child.value;
-              if (child.type !== "element") return "";
-              if (child.tagName !== "img") return child.children.map(label).join("");
-              thumbnail ??= String(child.properties.src ?? "");
-              return String(child.properties.alt || "Reported image");
+            // Keep each image's own preview and download outside the link.
+            const images: string[] = [];
+            function visit(child: NonNullable<typeof node>["children"][number]) {
+              if (child.type !== "element") return;
+              if (child.tagName === "img") images.push(String(child.properties.src ?? ""));
+              else child.children.forEach(visit);
             }
-            const text = node?.children.map(label).join("");
-            return <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId}
-              messageId={messageId} thumbnail={thumbnail}>{thumbnail === undefined ? children : text}</PreviewLink>;
+            node?.children.forEach(visit);
+            const destination = {href,run,chatId,projectId,messageId};
+            if (!images.length) return <PreviewLink {...destination}>{children}</PreviewLink>;
+            return <>{children}{href && !images.includes(href) &&
+              <PreviewLink {...destination} actionOnly>Open link</PreviewLink>}</>;
           },
         }}
       >

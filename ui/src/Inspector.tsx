@@ -292,25 +292,23 @@ function taskAttachment(href?:string, chatId?:string) {
   return {name, download, preview:assetPath(relative, {decode:true}) ? download + "&preview=true" : undefined};
 }
 
-export function PreviewLink({ href, children, run, chatId, projectId, messageId, image, thumbnail }: {
+export function PreviewLink({ href, children, run, chatId, projectId, messageId, image, actionOnly }: {
   href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string;
-  image?:boolean; thumbnail?:string;
+  image?:boolean; actionOnly?:boolean;
 }) {
   const url = href && evidenceURL(href);
-  const path = href && assetPath(href, {decode:image || thumbnail !== undefined});
+  const path = href && assetPath(href, {decode:image || actionOnly});
   const inspector = useInspectorSource(url ? url.host : path || "Preview");
   const context = useContext(Inspector);
   const previews = useContext(ShowImagePreviews);
   const project = projectId || run?.project_id;
   const task = taskAttachment(href,chatId);
   function withImage(link: ReactNode) {
-    if (!previews) return link;
-    const file = thumbnail === undefined ? task : taskAttachment(thumbnail,chatId);
-    const local = thumbnail === undefined ? (image ? path : undefined) : assetPath(thumbnail, {decode:true});
-    const src = file ? file.preview : project && local
-      ? "/api/projects/" + encodeURIComponent(project) + "/screenshot?path=" + encodeURIComponent(local) : undefined;
+    if (!previews || actionOnly) return link;
+    const src = task ? task.preview : image && project && path
+      ? "/api/projects/" + encodeURIComponent(project) + "/screenshot?path=" + encodeURIComponent(path) : undefined;
     if (!src) return link;
-    const title = typeof children === "string" && children.trim() ? children : file?.name || local || "Image";
+    const title = typeof children === "string" && children.trim() ? children : task?.name || path || "Image";
     return <span className="inline-image"><AttachmentPreview src={src} title={title}/>{link}</span>;
   }
   if (task) return withImage(<a download={task.name} href={task.download}>{children}</a>);
