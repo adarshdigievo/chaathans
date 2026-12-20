@@ -2078,6 +2078,8 @@ export function Composer({
           onChange={(e) => {
             const value = e.target.value;
             if (selectedNative && value.split(/\s+/,1)[0] !== selectedNative.invocation) selectNative(null);
+            // A dialog can restore DOM focus while React is committing the close.
+            setMessageFocused(e.currentTarget === document.activeElement);
             setCommandsClosed(false); setHighlight(0);
             update(composeReviewed(value,blocks.map(block=>block.raw)));
           }}
