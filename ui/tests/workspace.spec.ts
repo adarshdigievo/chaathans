@@ -636,6 +636,23 @@ test("the workspace header opens the matching PR and clears it when the active c
 
 test.describe("project sidebar visibility", () => {
   test.use({sidebarFixture: true, fixtureAgent: true});
+  test("duplicate project tabs include their folder qualifiers", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const tabs = page.getByRole("tablist",{name:"Open tabs"});
+    for (const parent of ["main","work"]) {
+      await page.getByRole("button",{name:"New chat in Juniper · " + parent,exact:true}).click();
+    }
+    for (const parent of ["main","work"]) {
+      const label = "Juniper · " + parent;
+      const tab = tabs.getByRole("tab",{name:label,exact:true});
+      await expect(tab).toHaveText(label);
+      await expect(tab).toHaveAttribute("title",label);
+      await expect(page.getByRole("button",{name:"Close tab for " + label})).toBeVisible();
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected","true");
+    }
+  });
+
   test("an approved chat customization reorders and pages sidebar chat lists", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const api = new URL("/api/",page.url()).href;
