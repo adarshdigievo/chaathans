@@ -491,6 +491,52 @@ test.describe("streamed chat chronology", () => {
 });
 test.describe("workspace recovery", () => {
   test.use({fixtureAgent: true});
+  test("a rejected first message survives reload before its transcript arrives", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{provider:"test"}});
+    await page.reload();
+    const editor = page.getByRole("textbox",{name:"Message",exact:true});
+    await editor.fill("Keep this rejected message");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/\/api\/chats\/[^/]+$/, async route => {
+      if (route.request().method() === "GET") await pending;
+      await route.continue();
+    });
+    await page.route("**/api/chats/*/messages", route => route.fulfill({status:409,json:{detail:"Try later"}}));
+    try {
+      await editor.press("Enter");
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await page.reload();
+    } finally { release(); }
+    await expect(editor).toHaveValue("Keep this rejected message");
+  });
+
+  test.describe("touch restore", () => {
+    test.use({hasTouch:true});
+    test("archived chat focuses the composer after a delayed transcript", async ({page,workspace}) => {
+      await page.goto(workspace.url);
+      const host = new URL(page.url()).origin;
+      const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Slow restore"}})).json();
+      const path = host+"/api/chats/"+chat.id;
+      await page.request.patch(path,{data:{archived:true}});
+      await page.goto(host+"/#/archive");
+      await page.reload();
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      await page.route(path, async route => {
+        if (route.request().method() === "GET") await pending;
+        await route.continue();
+      });
+      try {
+        await page.getByRole("button",{name:/^Restore Slow restore/}).tap();
+        await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      } finally { release(); }
+      await expect(page.getByRole("textbox",{name:"Message",exact:true})).toBeFocused();
+    });
+  });
+
   test("opening a saved chat waits for its transcript before showing the composer", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const baseUrl = new URL("/api/", page.url()).href;
@@ -4710,8 +4756,8 @@ test.describe("suggested next prompts", () => {
     }, {times:1});
     try {
       await page.goto(thread);
-      await expect(editor).toHaveAttribute("aria-busy", "true");
-      await expect(editor).not.toBeEditable();
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await expect(editor).toHaveCount(0);
     } finally {
       resume();
     }

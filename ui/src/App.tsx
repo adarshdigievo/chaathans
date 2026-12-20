@@ -484,7 +484,7 @@ export function App() {
     if (route.view !== "chat" || chat?.archived || chat?.id !== restoredFocus.current) return;
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
     if (input) { restoredFocus.current = ""; input.focus(); }
-  }, [chat?.id, chat?.archived, route.view]);
+  }, [chat?.id, chat?.archived, route.view, detail?.id]);
   // A project opened from another window can arrive before the next workspace snapshot.
   const activeProjectId = chat ? chat.project_id || undefined : route.project;
   const project = data?.projects.find(p => p.id === activeProjectId);
@@ -723,21 +723,17 @@ export function App() {
             try { draftStorage.setItem("chaathans.draft." + id + ".native-command", JSON.stringify({provider:selectedProvider,invocation:nativeCommand})); }
             catch { throw e; }
           }
-          if (routeRef.current === initialRoute) {
-            go({ view: "chat", id });
-            setSeed({ key: Date.now(), text, context });
-          } else {
-            // Keep a retryable draft in the chat that owns the uploads.
-            // Completing a send must not take over another conversation.
-            try {
-              draftStorage.setItem("chaathans.draft."+id,text);
-              if (context.length) draftStorage.setItem("chaathans.draft-context."+id,JSON.stringify(context));
-            } catch {
-              setToast(asText(e));
-              throw e; // The original composer still owns its unsent draft.
-            }
-            await sync();
+          // The composer stays unmounted until its transcript arrives. Persist
+          // the retry before navigation so a reload cannot drop the draft.
+          try {
+            draftStorage.setItem("chaathans.draft."+id,text);
+            if (context.length) draftStorage.setItem("chaathans.draft-context."+id,JSON.stringify(context));
+          } catch {
+            setToast(asText(e));
+            throw e; // Keep the original draft if storage is unavailable.
           }
+          if (routeRef.current === initialRoute) go({ view: "chat", id });
+          else await sync();
           setToast(asText(e));
           return;
         }
