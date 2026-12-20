@@ -437,12 +437,25 @@ export function App() {
       document.querySelector<HTMLElement>(target)?.focus({preventScroll:true});
     });
   }
-  function themeChat() {
-    go({ view: "new" });
-    setSeed({
-      key: Date.now(),
-      text: "Give Chaathans a graphite theme with a mint accent.",
-    });
+  const openingTheme = useRef(false);
+  async function themeChat() {
+    if (openingTheme.current) return;
+    openingTheme.current = true;
+    const origin = routeRef.current;
+    try {
+      // A theme request must not reuse the one-off composer's text, files or related chats.
+      const theme = await api<Chat>("/chats", "POST", {title:"Customize theme"});
+      if (routeRef.current !== origin) return;
+      setData(current => current && (current.chats.some(c => c.id === theme.id) ? current :
+        {...current, chats:[...current.chats, theme]}));
+      go({view:"chat", id:theme.id});
+      setSeed({key:Date.now(), appendTo:theme.id, onlyIfEmpty:true,
+        text:"Give Chaathans a graphite theme with a mint accent."});
+    } catch (error) {
+      setToast(asText(error));
+    } finally {
+      openingTheme.current = false;
+    }
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {

@@ -1866,6 +1866,62 @@ test("shared tab import opens its own review directly from Settings",async({page
   expect((await (await page.request.get(new URL("/api/state",page.url()).href)).json()).chats).toEqual([]);
 });
 
+test("theme creation keeps an existing one-off draft and its files separate", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const message = page.getByRole("textbox",{name:"Message",exact:true});
+  await message.fill("Compare the attached release notes");
+  await page.getByLabel("Choose files to attach").setInputFiles({
+    name:"notes.md", mimeType:"text/markdown", buffer:Buffer.from("Release notes"),
+  });
+  const file = page.getByRole("button",{name:"Remove notes.md"});
+  await expect(file).toBeVisible();
+  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"Create in chat"}).click();
+  await expect(message).toHaveValue(/graphite/);
+  await expect(message).toBeEditable();
+  await expect(file).toHaveCount(0);
+  await page.getByRole("button",{name:/^New chat/}).first().click();
+  await page.reload();
+  await expect(message).toHaveValue("Compare the attached release notes");
+  await expect(file).toBeVisible();
+});
+
+test("side drafts with files require the main composer before sending", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const parent = await page.request.post(new URL("/api/chats",page.url()).href,{data:{title:"Parent chat"}});
+  const url = new URL("#/chat?id=" + (await parent.json()).id, page.url()).href;
+  const open = page.getByRole("button",{name:"Open side chat",exact:true});
+  const expand = page.getByRole("button",{name:"Open side chat in main view"});
+  const side = page.getByRole("textbox",{name:"Side message"});
+  await page.goto(url);
+  await open.click();
+  await side.fill("Check this file");
+  await expand.click();
+  const message = page.getByRole("textbox",{name:"Message",exact:true});
+  await expect(message).toHaveValue("Check this file");
+  await expect(message).toBeEditable();
+  const file = page.getByRole("button",{name:"Remove changes.txt"});
+  await page.getByLabel("Choose files to attach").setInputFiles({
+    name:"changes.txt", mimeType:"text/plain", buffer:Buffer.from("Changed timeout"),
+  });
+  await expect(file).toBeVisible();
+  await page.goto(url);
+  await open.click();
+  await expect(page.getByText(/changes\.txt/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Send side message"})).toBeDisabled();
+  let sent = false;
+  await page.route("**/api/chats/*/messages", route => { sent = true; return route.abort(); });
+  await side.press("Enter");
+  await page.getByRole("button",{name:"Open in main view to send"}).click();
+  await expect(message).toHaveValue("Check this file");
+  await expect(file).toBeVisible();
+  expect(sent).toBe(false);
+  await file.click();
+  await page.goto(url);
+  await open.click();
+  await expect(page.getByRole("button",{name:"Send side message"})).toBeEnabled();
+});
+
 test("system appearance follows OS; overrides, theme prompts and drafts persist", async ({
   page,
   workspace,
