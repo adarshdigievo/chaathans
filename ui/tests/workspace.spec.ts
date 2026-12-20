@@ -2018,6 +2018,12 @@ test("side drafts with unreadable files stay blocked until a successful retry", 
   await expect(message).toHaveValue("A restored message");
   await expect(retry).toBeVisible();
   await expect(send).toBeDisabled();
+  // A damaged manifest is not evidence that the saved text has no files.
+  await page.evaluate(id => localStorage.setItem("chaathans.draft-file-keys."+id, "{"),child.id);
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  await page.evaluate(id => localStorage.removeItem("chaathans.draft-file-keys."+id),child.id);
   await retry.click();
   await expect(retry).toBeHidden();
   await expect(send).toBeEnabled();

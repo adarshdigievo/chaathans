@@ -66,11 +66,12 @@ async function read(scope: string) {
   const active = memory.get(scope);
   if (active) return active;
   // Convert outside the event callback so corrupt records reject the read.
-  let keys: unknown;
-  try {
-    keys = JSON.parse(draftStorage.getItem("chaathans.draft-file-keys."+scope) || "null");
-  } catch { return entries.map(restoreDraft); }
-  if (!Array.isArray(keys)) return entries.map(restoreDraft);
+  const manifest = draftStorage.getItem("chaathans.draft-file-keys."+scope);
+  if (manifest === null) return entries.map(restoreDraft); // Older clients had no manifest.
+  const keys: unknown = JSON.parse(manifest);
+  if (!Array.isArray(keys) || keys.some(key => typeof key !== "string" || !key) || new Set(keys).size !== keys.length) {
+    throw Error("Invalid draft attachment list");
+  }
   // A reload can interrupt the write after the manifest was saved. Never
   // silently send a partial draft or resurrect files removed in the meantime.
   return keys.map(key => {
