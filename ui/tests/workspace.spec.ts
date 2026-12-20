@@ -1514,6 +1514,14 @@ test("Windows caption space follows the docked inspector", async ({page,workspac
   await page.setViewportSize({width:880,height:800});
   await expect.poll(rightGap).toBe(0);
   expect(await close.evaluate(el => innerWidth - el.getBoundingClientRect().right)).toBeGreaterThanOrEqual(140);
+  // At high display scale, the caption can span the Inspector and the splitter.
+  const dock = await page.locator(".with-inspector").evaluate(el =>
+    parseFloat(getComputedStyle(el).getPropertyValue("--inspector-width")));
+  await page.evaluate(width => document.documentElement.style.setProperty("--caption-width",width+"px"),dock+40);
+  await expect.poll(rightGap).toBe(32);
+  expect(await close.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(40);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","-32px");
+  await page.evaluate(() => document.documentElement.style.setProperty("--caption-width","140px"));
   await close.click();
   await expect.poll(rightGap).toBe(140);
 });

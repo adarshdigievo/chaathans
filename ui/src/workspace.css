@@ -235,10 +235,19 @@ html {
 /* Reserve the Windows caption buttons only in the pane at the right edge. */
 :root.windows-overlay {
   --caption-width: calc(100vw - env(titlebar-area-width, 100vw));
-  .workspace-heading { margin-right: var(--caption-width); }
-  .with-inspector .workspace-heading { --caption-width: 0px; }
-  .inspector-header > .icon { margin-right: var(--caption-width); }
-  .open-projects { margin-right: calc(-1 * var(--caption-width)); }
+  --heading-gap: var(--caption-width);
+  .workspace-heading { margin-right: var(--heading-gap); }
+  .with-inspector {
+    /* Subtract the dock and its 8px splitter, even at extreme zoom. */
+    --heading-gap: max(0px, var(--caption-width) - var(--inspector-width) - 8px);
+    /* Move the header below the caption if the close button no longer fits beside it. */
+    --stack-caption: max(0, sign(var(--caption-width) + 96px - var(--inspector-width)));
+    .inspector-header {
+      padding-top: calc(10px + var(--stack-caption) * env(titlebar-area-height, 40px));
+    }
+    .inspector-header > .icon { margin-right: calc((1 - var(--stack-caption)) * var(--caption-width)); }
+  }
+  .open-projects { margin-right: calc(-1 * var(--heading-gap)); }
   .workbar, .side-title { min-height: max(40px, env(titlebar-area-height, 0px)); }
   .workbar::before, .boot::before {
     content: "";
@@ -254,7 +263,7 @@ html {
   @container workspace-heading (max-width: 240px) {
     /* At high zoom these actions are still available in the surface menu. */
     .workbar .surface-primary { display: none; }
-    .workbar .surface-menu { right: calc(-1 * var(--caption-width)); }
+    .workbar .surface-menu { right: calc(-1 * var(--heading-gap)); }
     .workbar .surface-menu-trigger { border-left: 0; }
   }
 }
