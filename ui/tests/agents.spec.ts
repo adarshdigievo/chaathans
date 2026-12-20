@@ -2113,7 +2113,7 @@ test("the composer attaches up to eight related chats and sends them with the tu
   const current = new URLSearchParams(page.url().split("?")[1]).get("id");
   await overlay(page, (state) =>
     state.runs.unshift(
-      run({ id: "fixture-live", chat_id: current, status: "running", title: "Live turn", provider: "codex" }),
+      run({ id: "fixture-live", chat_id: current, status: "running", steering: true, title: "Live turn", provider: "codex" }),
     ),
   );
   await page.route("**/api/chats/*/messages", (route) => route.fulfill({ json: {} }));
@@ -5297,6 +5297,91 @@ test("choosing a model from the first signed-in agent binds workspace and projec
   await page.getByLabel("Project model",{exact:true}).selectOption("fixture-gpt");
   await expect(page.getByLabel("Project agent")).toHaveValue("codex");
   await expect.poll(async()=>(await hostState(page)).projects.find((p:Json)=>p.id===project.id)).toMatchObject({provider:"codex",model:"fixture-gpt"});
+});
+
+test("the composer offers queue next until steering is ready", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Starting", provider:"codex"});
+  const active: Json = run({id:"starting", chat_id:chat.id, status:"running", provider:"codex"});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  await message.fill("Next steps");
+  await expect(page.getByRole("button", {name:"Queue follow-up"})).toBeEnabled();
+  await expect(page.getByLabel("Follow-up action")).toHaveCount(0);
+  await page.route("**/api/chats/*/messages", route => route.fulfill({json:{}}));
+  const sent = messagePosted(page);
+  await message.press("Enter");
+  expect((await sent).postDataJSON()).toMatchObject({mode:"queue", content:"Next steps"});
+  await expect(message).toHaveValue("");
+  active.steering = true;
+  await expect(page.getByLabel("Follow-up action")).toHaveValue("steer");
+});
+
+test("a rejected steer explains queue next even after an in-flight edit", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  let attempts = 0;
+  await page.route("**/api/chats/*/messages", async route => {
+    attempts++;
+    await message.fill("Edited while waiting");
+    await route.fulfill({status:409, json:{code:"steering_unavailable", detail:"Steering unavailable"}});
+  });
+  await message.fill("Original instruction");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Edited while waiting");
+  active.status = "completed";
+  await expect(action).toHaveCount(0);
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(page.getByText(/Send again to queue it/)).toHaveCount(0);
+  await expect(message).toHaveValue("Edited while waiting");
+  expect(attempts).toBe(1);
+});
+
+test("a rejected steer keeps the draft and offers queue next without resending", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const requests: Json[] = [];
+  await page.route("**/api/chats/*/messages", route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (body.mode === "queue") return route.fulfill({json:{}});
+    return route.fulfill({status:409, json:requests.length === 1
+      ? {detail:"Other conflict"}
+      : {code:"steering_unavailable", detail:"This run cannot accept a correction right now. Queue the message to send it next."}});
+  });
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  await message.fill("Create a PR for it");
+  await message.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Other conflict");
+  await expect(action).toHaveValue("steer");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Create a PR for it");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer"]);
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  await expect(page.getByText(/Your draft is unsent/)).toHaveCount(0);
+  expect(requests).toEqual([requests[0], requests[0], {...requests[0], mode:"queue"}]);
+  await message.fill("One more follow-up");
+  await expect(action).toHaveValue("queue");
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer", "queue", "queue"]);
 });
 
 test("an agent falling back to its own effort can still receive steering",async({page,workspace})=>{
