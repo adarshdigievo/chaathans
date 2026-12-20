@@ -1051,7 +1051,20 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
           img: ({ alt, src }) => typeof src === "string" && (chatId || projectId)
             ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
             : <em>{alt || "Image attachment"}</em>,
-          a: ({ href, children }) => <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{children}</PreviewLink>,
+          a: ({ href, children, node }) => {
+            // A linked thumbnail and its destination are separate controls.
+            let thumbnail: string | undefined;
+            function label(child: NonNullable<typeof node>["children"][number]): string {
+              if (child.type === "text") return child.value;
+              if (child.type !== "element") return "";
+              if (child.tagName !== "img") return child.children.map(label).join("");
+              thumbnail ??= String(child.properties.src ?? "");
+              return String(child.properties.alt || "Reported image");
+            }
+            const text = node?.children.map(label).join("");
+            return <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId}
+              messageId={messageId} thumbnail={thumbnail}>{thumbnail === undefined ? children : text}</PreviewLink>;
+          },
         }}
       >
         {children}

@@ -8003,6 +8003,30 @@ test("a completed handoff downloads its file from the originating chat", async (
   expect(Buffer.concat(chunks).toString()).toBe(body);
 });
 
+test("earlier reviewer images use the reviewing run's project", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Project images"});
+  const writer = run({id:"writer",chat_id:chat.id,final_message_id:"answer"});
+  const peer = run({id:"review",chat_id:chat.id,project_id:"sample",origin:"review",reviewer_name:"Reviewer",
+    review_of:writer.id,review_outcome:"assessed",final_message_id:"report"});
+  const runs = [writer,peer];
+  const messages = [
+    {id:"answer",role:"assistant",run_id:writer.id,content:"See chart.",created_at:stamp},
+    {id:"early",role:"assistant",run_id:peer.id,content:"![Result](figure.png)",created_at:stamp},
+    {id:"report",role:"assistant",run_id:peer.id,content:"Reviewed.",created_at:stamp},
+  ];
+  await overlay(page,s=>{s.runs=runs;});
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await page.route("**/api/projects/sample/screenshot?path=figure.png", route =>
+    route.fulfill({body:Buffer.from(png,"base64"),contentType:"image/png"}));
+  await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,runs,messages}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const review = page.locator(".review-report");
+  await review.getByRole("button",{name:"View",exact:true}).click();
+  await review.getByText("Earlier reviewer messages").click();
+  await expect(review.getByRole("button",{name:"Preview Result"})).toBeVisible();
+});
+
 test("a watch result keeps two reviewer reports folded and opens either review alongside the writer", async ({page, workspace}, info) => {
   await page.goto(workspace.url);
   const chat = await post(page,"/api/chats",{title:"Weekly release check"});

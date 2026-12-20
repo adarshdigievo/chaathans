@@ -12,7 +12,7 @@ export const assetPath = (text: string, {decode = false} = {}) => {
   if (decode) {
     try { text = decodeURIComponent(text); } catch { return; }
   }
-  const name = text.trim().replace(/^\.\//, "");
+  const name = (decode ? text : text.trim()).replace(/^\.\//, "");
   if (name.length > 800 || !/\.(png|jpe?g|webp)$/i.test(name) || /[:\\\0]/.test(name) ||
       name.split("/").some(part => !part || part.startsWith("."))) return;
   return name;

@@ -279,33 +279,42 @@ export function PatchFiles({ text, path }: { text: string; path?: string }) {
   </div>;
 }
 
-export function PreviewLink({ href, children, run, chatId, projectId, messageId, image }: {
-  href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string; image?:boolean;
+function taskAttachment(href?:string, chatId?:string) {
+  if (!chatId || !href) return;
+  const marker = "/task-workspaces/" + chatId + "/workspace/";
+  const relative = href.startsWith("task-files/") ? href.slice("task-files/".length)
+    : href.startsWith("/") && href.includes(marker) ? href.split(marker).at(-1) : undefined;
+  if (!relative) return;
+  let file: string;
+  try { file = decodeURIComponent(relative); } catch { return; }
+  const name = file.split("/").at(-1) || file;
+  const download = "/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file);
+  return {name, download, preview:assetPath(relative, {decode:true}) ? download + "&preview=true" : undefined};
+}
+
+export function PreviewLink({ href, children, run, chatId, projectId, messageId, image, thumbnail }: {
+  href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string;
+  image?:boolean; thumbnail?:string;
 }) {
   const url = href && evidenceURL(href);
-  const path = href && assetPath(href, {decode: image});
+  const path = href && assetPath(href, {decode:image || thumbnail !== undefined});
   const inspector = useInspectorSource(url ? url.host : path || "Preview");
   const context = useContext(Inspector);
   const previews = useContext(ShowImagePreviews);
-  function withImage(src: string, filename: string, link: ReactNode) {
-    const title = typeof children === "string" && children.trim() ? children : filename;
+  const project = projectId || run?.project_id;
+  const task = taskAttachment(href,chatId);
+  function withImage(link: ReactNode) {
+    if (!previews) return link;
+    const file = thumbnail === undefined ? task : taskAttachment(thumbnail,chatId);
+    const local = thumbnail === undefined ? (image ? path : undefined) : assetPath(thumbnail, {decode:true});
+    const src = file ? file.preview : project && local
+      ? "/api/projects/" + encodeURIComponent(project) + "/screenshot?path=" + encodeURIComponent(local) : undefined;
+    if (!src) return link;
+    const title = typeof children === "string" && children.trim() ? children : file?.name || local || "Image";
     return <span className="inline-image"><AttachmentPreview src={src} title={title}/>{link}</span>;
   }
-  if (chatId && href) {
-    const marker = "/task-workspaces/" + chatId + "/workspace/";
-    const relative = href.startsWith("task-files/") ? href.slice("task-files/".length)
-      : href.startsWith("/") && href.includes(marker) ? href.split(marker).at(-1) : undefined;
-    if (relative) {
-      let file: string;
-      try { file = decodeURIComponent(relative); } catch { return <span>{children}</span>; }
-      const name = file.split("/").at(-1) || file;
-      const download = "/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file);
-      const link = <a download={name} href={download}>{children}</a>;
-      return previews && assetPath(relative, {decode:true})
-        ? withImage(download + "&preview=true", name, link) : link;
-    }
-  }
-  if ((!url && !path) || !context) return <span>{children}</span>;
+  if (task) return withImage(<a download={task.name} href={task.download}>{children}</a>);
+  if ((!url && !path) || !context) return withImage(<span>{children}</span>);
   const report = browserReport(undefined,[],url ? [url.href] : []);
   if (path) report.images.push({path,title:path});
   const link = <><button className="inspector-text-link" onClick={e => inspector.open(e.currentTarget)}>
@@ -313,9 +322,5 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId,
   </button>{inspector.panel(<InspectorTabs tabs={[{label:"Previews", content:
     <RunBrowserEvidence report={report} run={run} chatId={chatId} projectId={projectId} messageId={messageId} close={inspector.close} />
   }]} />)}</>;
-  if (previews && image && chatId && projectId && path) {
-    const src = "/api/projects/" + encodeURIComponent(projectId) + "/screenshot?path=" + encodeURIComponent(path);
-    return withImage(src, path, link);
-  }
-  return link;
+  return withImage(link);
 }
