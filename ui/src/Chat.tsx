@@ -1898,7 +1898,9 @@ export function Composer({
   const canPost = draft.ready && (!!text.trim() || draft.files.length > 0) && !busy && !posting && !checkingPermissions;
   const options = invocation ? commands.filter(row => [row.invocation, ...(row.aliases ?? [])].some(
     name => name.slice(1).toLowerCase().includes(invocation.slice(1).toLowerCase()))) : [];
-  const showCommands = !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
+  // Losing focus hides suggestions without treating an unknown command as literal text.
+  const [messageFocused, setMessageFocused] = useState(false);
+  const showCommands = messageFocused && !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
   const position = Math.min(highlight,Math.max(0, options.length-1));
   async function openHost(command: HostCommand, args: string) {
     if (openingCommand.current || restoring) return;
@@ -2060,6 +2062,8 @@ export function Composer({
           aria-label="Message"
           readOnly={restoring}
           aria-busy={restoring || undefined}
+          onFocus={() => setMessageFocused(true)}
+          onBlur={() => setMessageFocused(false)}
           aria-autocomplete={showCommands ? "list" : ghost ? "inline" : undefined}
           aria-controls={showCommands ? commandListId : undefined}
           aria-activedescendant={showCommands && options.length ? commandListId + "-" + position : undefined}

@@ -217,10 +217,11 @@ button.attachment-preview {
 .composer:has(.composer-command-menu) { position:relative; }
 .composer-command-menu {
   position:absolute; z-index:12; inset:auto 0 calc(100% + 5px);
-  overflow:auto; max-height:min(260px,36dvh); padding:4px;
+  overflow:auto; max-height:min(260px,36dvh,var(--popup-space,100dvh)); padding:4px;
   background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:8px;
   box-shadow:0 6px 25px #0003;
 }
+.composer-command-menu[data-below] { inset:calc(100% + 5px) 0 auto; }
 .composer-command-menu [role=option] {
   display:flex; justify-content:space-between; align-items:center; gap:12px; width:100%;
   padding:6px 8px; border:0; border-radius:4px; background:transparent; text-align:start; color:inherit;

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useComposerPopup } from "./useComposerPopup";
 import { api, asText, type Provider, type PermissionMode } from "./types";
 
 export type HostCommand = "goal" | "watch" | "peer-review" | "remember" | "tonight" | "side";
@@ -64,8 +65,10 @@ export function useCommandCatalog(agent: Provider | undefined, scope: string, pr
 export function CommandList({id, rows, active, pick, pending, detail}: {
   id:string; rows:ComposerCommand[]; active:number; pick:(row:ComposerCommand)=>void; pending:boolean; detail?:string;
 }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useComposerPopup(panel, true);
   useEffect(() => { document.getElementById(id + "-" + active)?.scrollIntoView({block:"nearest"}); }, [id, active]);
-  return <div className="composer-command-menu">
+  return <div ref={panel} className="composer-command-menu">
     <div role="listbox" aria-label="Chat commands" id={id}>
       {rows.map((row,index) => <button type="button" role="option" key={row.source + row.invocation} id={id + "-" + index}
         aria-selected={index === active} aria-disabled={!!row.disabled} tabIndex={-1}

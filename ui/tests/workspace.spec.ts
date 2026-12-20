@@ -670,6 +670,43 @@ test.describe("project sidebar visibility", () => {
     await recent.getByRole("button",{name:/Show more/}).click();
     await expect(recent.locator(".chat-tree-row")).toHaveCount(10);
   });
+  test("slash options clear on outside interaction without losing the draft", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button",{name:"Organize my sidebar",exact:true}).click();
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    const commands = page.getByRole("listbox",{name:"Chat commands"});
+    await message.fill("/");
+    await expect(commands).toBeVisible();
+    await page.getByRole("tab",{name:"One-off chats"}).click();
+    await expect(commands).toBeHidden();
+    await expect(message).toHaveValue("/");
+    const review = page.getByRole("button",{name:"Review details",exact:true}).last();
+    await review.click({trial:true});
+    await message.fill("/wat");
+    await expect(commands).toBeVisible();
+    await message.press("Escape");
+    await expect(commands).toBeHidden();
+    await expect(message).toHaveValue("/wat");
+  });
+
+  test("slash selection stays visible below the tab bar in a short window", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button",{name:/^New chat/}).first().click();
+    await page.setViewportSize({width:400,height:420});
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    await message.fill("/");
+    const selected = page.getByRole("listbox",{name:"Chat commands"}).getByRole("option",{selected:true});
+    await expect(selected).toContainText("/goal");
+    await expect.poll(() => selected.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return [box.top + 5, box.bottom - 5].every(y => el.contains(document.elementFromPoint(box.left + 12, y)));
+    })).toBe(true);
+    await message.press("ArrowDown");
+    await expect(selected).toContainText("/side");
+    await selected.click();
+    await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
+  });
+
   test("review, decline, hide and restore projects while keeping chats and top tabs", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const nav = page.getByLabel("Workspace navigation", {exact: true});
@@ -1531,6 +1568,31 @@ test("workspace switches inspector tools and keeps Settings navigable on mobile"
   await expect(sections).toBeVisible();
   await sections.getByRole("combobox",{name:"Settings section"}).selectOption("Appearance");
   await expect(page.getByRole("heading",{name:"Appearance",exact:true})).toBeVisible();
+});
+
+test("usage headings stay clear of the toolbar when a new chat shrinks", async ({page,workspace}) => {
+  await page.route("**/api/state", async route => {
+    const response = await route.fetch({headers:{...route.request().headers(),"if-none-match":""}});
+    const state = await response.json();
+    state.providers = Array.from({length:7}, (_,i) => ({
+      id:"sample-"+i, name:"Sample "+i, status:"signed_out", available:false, allowance_supported:true,
+    }));
+    await route.fulfill({response,headers:{...response.headers(),etag:""},json:state});
+  });
+  await page.setViewportSize({width:600,height:860});
+  await page.goto(workspace.url);
+  await page.getByRole("button",{name:"Usage limits"}).click();
+  const panel = page.getByRole("region",{name:"Provider quotas"});
+  await expect(panel.getByText("Sample 0")).toBeVisible();
+  await page.setViewportSize({width:600,height:580});
+  for (const name of ["Usage limits","Sample 0"]) {
+    await expect.poll(() => panel.getByRole("heading",{name}).evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + 10,r.top + 5));
+    })).toBe(true);
+  }
+  await panel.getByText("Sample 6").scrollIntoViewIfNeeded();
+  await expect(panel.getByText("Sample 6")).toBeInViewport();
 });
 
 test("one-off chats align with their heading and the welcome mark centers in both themes", async ({page, workspace}, info) => {
