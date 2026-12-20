@@ -67,7 +67,15 @@ export function CommandList({id, rows, active, pick, pending, detail}: {
 }) {
   const panel = useRef<HTMLDivElement>(null);
   useComposerPopup(panel, true);
-  useEffect(() => { document.getElementById(id + "-" + active)?.scrollIntoView({block:"nearest"}); }, [id, active]);
+  useEffect(() => {
+    const menu = panel.current;
+    if (!menu) return;
+    const reveal = () => document.getElementById(id + "-" + active)?.scrollIntoView({block:"nearest"});
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(menu);
+    return () => observer.disconnect();
+  }, [id, active]);
   return <div ref={panel} className="composer-command-menu">
     <div role="listbox" aria-label="Chat commands" id={id}>
       {rows.map((row,index) => <button type="button" role="option" key={row.source + row.invocation} id={id + "-" + index}

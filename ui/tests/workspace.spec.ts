@@ -696,12 +696,25 @@ test.describe("project sidebar visibility", () => {
     const message = page.getByRole("textbox",{name:"Message",exact:true});
     await message.fill("/");
     const selected = page.getByRole("listbox",{name:"Chat commands"}).getByRole("option",{selected:true});
-    await expect(selected).toContainText("/goal");
-    await expect.poll(() => selected.evaluate(el => {
+    const fullyVisible = () => selected.evaluate(el => {
       const box = el.getBoundingClientRect();
       return [box.top + 5, box.bottom - 5].every(y => el.contains(document.elementFromPoint(box.left + 12, y)));
-    })).toBe(true);
+    });
+    await expect(selected).toContainText("/goal");
+    await expect.poll(fullyVisible).toBe(true);
+    const menuHeight = () => selected.evaluate(el => el.closest(".composer-command-menu")!.clientHeight);
+    await page.setViewportSize({width:400,height:860});
+    await expect.poll(menuHeight).toBeGreaterThan(200);
     await message.press("ArrowDown");
+    await message.press("ArrowDown");
+    await message.press("ArrowDown");
+    await expect(selected).toContainText("/tonight");
+    await expect.poll(fullyVisible).toBe(true);
+    await page.setViewportSize({width:400,height:420});
+    await expect.poll(menuHeight).toBeLessThan(160);
+    await expect.poll(fullyVisible).toBe(true);
+    await message.press("ArrowUp");
+    await message.press("ArrowUp");
     await expect(selected).toContainText("/side");
     await selected.click();
     await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
