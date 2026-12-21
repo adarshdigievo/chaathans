@@ -2710,6 +2710,18 @@ test.describe("Message search", () => {
     await input.fill("testing");
     await expect(option.locator("mark")).toHaveText("test\u0332ing");
     await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    // SQLite unicode61 can start a token after a combining mark. A long
+    // excerpt can also arrive with the kana already normalized to NFC.
+    await input.fill("ing");
+    await expect(option.locator("mark")).toHaveText("ing");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await page.route("**/api/search/messages*", route => route.fulfill({json:[{
+      message_id:"kana",chat_id:chat.id,chat_title:"Release checklist",role:"user",
+      snippet:"x".repeat(150)+" ガイド.txt",
+    }]}));
+    await input.fill("イト");
+    await expect(option.locator("mark")).toHaveText("イド");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
   });
 
   test("message search drops stale results and keyboard selection focuses the matching passage", async ({page,workspace}) => {

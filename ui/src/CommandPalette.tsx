@@ -68,18 +68,34 @@ function messagePrefixes(value: string, needle: string) {
   const foldWord = (text:string) => fold(text).replace(/ß/g, "ss");
   const terms = (needle.match(/[\p{L}\p{N}]+/gu) ?? []).map(foldWord).filter(Boolean).sort((a,b) => b.length-a.length);
   const hits: {index: number; 0: string}[] = [];
-  for (const word of value.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
-    const folded = foldWord(word[0]);
+  function matchPrefix(word: string, index: number) {
+    const folded = foldWord(word);
     const term = terms.find(t => folded.startsWith(t));
-    if (!term) continue;
+    if (!term) return;
     // Decomposition and case conversion can change the number of UTF-16 units.
-    let count = 0, end = word.index;
-    for (const point of word[0]) {
+    let count = 0, end = index;
+    for (const point of word) {
       count += foldWord(point).length;
       end += point.length;
       if (count >= term.length) break;
     }
-    hits.push({index: word.index, 0: value.slice(word.index, end)});
+    hits.push({index, 0: value.slice(index, end)});
+  }
+  const words = Array.from(value.matchAll(/[\p{L}\p{N}\p{M}]+/gu));
+  for (const word of words) matchPrefix(word[0], word.index);
+  if (hits.length) return hits;
+  // SQLite unicode61 can split a word after a combining mark. NFC can
+  // hide that boundary inside one character, as in decomposed kana.
+  // Only try these starts if the usual folded word search found nothing.
+  for (const word of words) {
+    let offset = 0;
+    for (const point of word[0]) {
+      offset += point.length;
+      if (/\p{M}$/u.test(point.normalize("NFD"))) {
+        matchPrefix(word[0].slice(offset), word.index + offset);
+        if (hits.length) return hits;
+      }
+    }
   }
   return hits;
 }
