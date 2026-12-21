@@ -83,6 +83,25 @@ def test_feedback_stops_at_verdict_or_budget(tmp_path, decisions, limit, notice)
                 assert "<request-review-" not in call["prompt"]
 
 
+def test_followup_revisions_keep_prior_turns_without_repeating_review_history(tmp_path):
+    runtime = LoopRuntime([False, True, True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        post(http, path + "/messages", {"content": "Option A preserves the field. Option B removes it."})
+        settled(http, path)
+        post(http, path + "/messages", {"content": "Implement option B"})
+        settled(http, path)
+        assert len(runtime.writes) == 4
+        for revision in runtime.writes[2:]:
+            prompt = revision["prompt"]
+            assert prompt.count("Option B removes it.") == 1
+            assert prompt.count("Implement option B") == 1
+            assert prompt.count("Finding from peer") == 1
+            history = prompt.split("Current turn:", 1)[0]
+            assert "Draft 1" in history
+            assert "Draft 2" not in history
+
+
 def test_all_reviewers_share_one_revision_and_one_budget(tmp_path):
     runtime = LoopRuntime([True, False, False, False])
     with client(tmp_path / "data", runtime) as http:

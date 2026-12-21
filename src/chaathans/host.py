@@ -2166,7 +2166,16 @@ class Host:
                              "against original sources. Use public names and topics in search queries. Keep private "
                              "files, conversations and account details out of queries. Cite the URLs you verified, "
                              "with dates when available. Identify any gaps in coverage.")
-                turns = continuity.excerpts(store, run, binding, native_id)
+                # Revisions start fresh and have no message_id. Use the original
+                # writer's cutoff so later rounds don't replay drafts or reports.
+                history_turn = run
+                if revision and run.get("review_input_id"):
+                    request = store.get("message", run["review_input_id"])
+                    if request.get("run_id") and request["chat_id"] == run["chat_id"]:
+                        writer = store.get("run", request["run_id"])
+                        if writer["chat_id"] == run["chat_id"] and writer.get("message_id") == request["id"]:
+                            history_turn = writer
+                turns = continuity.excerpts(store, history_turn, binding, native_id)
                 if turns:
                     handoff = {"reason": reason, "turn_ids": [turn["run_id"] for turn in turns],
                                "agents": list(dict.fromkeys(t["agent"] for t in turns if t["agent"]))}
