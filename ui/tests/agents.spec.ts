@@ -2270,6 +2270,26 @@ test("Settings search omits controls unavailable on a managed desktop", async ({
   }
 });
 
+test("release notes keep linked screenshots actionable without a chat", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    const url = "https://example.org/screenshot.png";
+    Object.assign(window, {chaathansDesktop: {
+      platform:"linux", pickFolder:async () => null, openInEditor:async () => {},
+      getUpdateState:async () => ({
+        version:"1.4.0", availableVersion:"1.5.0", status:"available", automatic:true,
+        lastChecked:null, message:"An update is available.", progress:null,
+        notes:"[![Screenshot](" + url + ")](" + url + ")",
+      }),
+    }});
+  });
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:/^Settings/}).click();
+  await section(page, "Updates").click();
+  const notes = page.locator(".record", {hasText:"Release notes"});
+  await expect(notes.getByRole("button", {name:"Screenshot"})).toBeVisible();
+  await expect(notes.locator("img")).toHaveCount(0);
+});
+
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
   page,
   workspace,

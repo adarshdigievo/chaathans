@@ -1061,7 +1061,7 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
             }
             node?.children.forEach(visit);
             const destination = {href,run,chatId,projectId,messageId};
-            if (!images.length) return <PreviewLink {...destination}>{children}</PreviewLink>;
+            if (!images.length || (!chatId && !projectId)) return <PreviewLink {...destination}>{children}</PreviewLink>;
             return <>{children}{href && !images.includes(href) &&
               <PreviewLink {...destination} actionOnly>Open link</PreviewLink>}</>;
           },
