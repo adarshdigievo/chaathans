@@ -573,8 +573,10 @@ test.describe("workspace recovery", () => {
     });
   });
 
-  for (const restored of [false,true]) test((restored ? "restoring an archived chat" : "opening a saved chat") +
-    " waits for its transcript before showing the composer", async ({page, workspace}) => {
+  for (const restored of [false,true]) for (const side of [false,true]) test(
+    (restored ? "restoring an archived chat" : "opening a saved chat") +
+    " waits for its transcript without stealing focus from the " + (side ? "side chat" : "sidebar menu"),
+    async ({page, workspace}) => {
     await page.goto(workspace.url);
     const baseUrl = new URL("/api/", page.url()).href;
     const chat = await (await page.request.post(baseUrl + "chats", {data:{title:"Saved conversation", provider:"test"}})).json();
@@ -602,21 +604,35 @@ test.describe("workspace recovery", () => {
     const opening = page.getByText("Opening chat…", {exact:true});
     const saved = page.getByRole("button", {name:"Saved conversation", exact:true});
     const pin = page.getByRole("menuitem", {name:"Pin to sidebar", exact:true});
+    const draft = page.getByRole("textbox", {name:"Side message"});
     try {
       if (restored) await page.getByRole("button",{name:/^Restore Saved conversation/}).click();
       else await saved.click();
       await expect(opening).toBeVisible();
       await expect(composer).toBeHidden();
-      await saved.click({button:"right"});
-      await expect(pin).toBeFocused();
+      if (side) {
+        await page.getByRole("button", {name:"Open side chat", exact:true}).click();
+        await draft.fill("Side question");
+        await expect(draft).toBeFocused();
+      } else {
+        await saved.click({button:"right"});
+        await expect(pin).toBeFocused();
+      }
     } finally {
       release();
     }
     await expect(page.locator(".transcript .message.user").getByText(prompt, {exact:true})).toBeVisible();
     await expect(opening).toBeHidden();
     await expect(composer).toBeEditable();
-    await expect(pin).toBeFocused();
-    await pin.click();
+    if (side) {
+      await expect(draft).toBeFocused();
+      await page.keyboard.type(" here");
+      await expect(draft).toHaveValue("Side question here");
+      await expect(composer).toHaveValue("");
+    } else {
+      await expect(pin).toBeFocused();
+      await pin.click();
+    }
   });
 
   test("restoring the last conversation skips the new chat screen", async ({page, workspace}) => {

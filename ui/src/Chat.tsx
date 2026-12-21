@@ -1640,6 +1640,13 @@ function RelatedChats({
   );
 }
 
+// While a transcript loads, the user may start typing in another pane.
+export function canFocusComposer() {
+  const active = document.activeElement;
+  return !active?.closest('[role="dialog"], [role="menu"], textarea, input, select') &&
+    !(active instanceof HTMLElement && active.isContentEditable);
+}
+
 export function Composer({
   footerRef,
   signInNotice,
@@ -1805,7 +1812,7 @@ export function Composer({
     const fine = matchMedia("(hover: hover) and (pointer: fine)").matches;
     const target = new URLSearchParams(location.hash.split("?")[1]);
     if (fine && !target.has("run") && !target.has("decision") && !target.has("message") &&
-        !document.activeElement?.closest('[role="dialog"], [role="menu"], textarea, input, select, [contenteditable="true"]'))
+        canFocusComposer())
       input.current?.focus({preventScroll:true});
   }, [scope]);
   const lastSeed = useRef(0);

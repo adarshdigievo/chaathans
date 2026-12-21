@@ -74,7 +74,7 @@ import { Flag } from "lucide-react";
 import { appendCapturedFile, copyDraftFiles, sendWithFiles, type DraftFile, type AgentSelection } from "./chatFiles";
 import { bindReviewedFile } from "./reviewedAttachments";
 import { draftStorage, readDraftWriter, type DraftWriter } from "./draftStorage";
-import { canRequestReview,Composer,RunDetails,Transcript } from "./Chat";
+import { canFocusComposer, canRequestReview, Composer, RunDetails, Transcript } from "./Chat";
 import { ChatCommandDialog, type CommandDraft } from "./ChatCommandDialog";
 import { BrandMark,Dialog,Empty,Field,IconButton } from "./controls";
 import { Settings } from "./Settings";
@@ -485,7 +485,7 @@ export function App() {
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
     if (input) {
       restoredFocus.current = "";
-      if (!document.activeElement?.closest('[role="menu"], [role="dialog"]')) input.focus();
+      if (canFocusComposer()) input.focus();
     }
   }, [chat?.id, chat?.archived, route.view, detail?.id]);
   // A project opened from another window can arrive before the next workspace snapshot.
