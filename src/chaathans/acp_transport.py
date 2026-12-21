@@ -73,15 +73,31 @@ def safe_message(value):
     return SECRET.sub("[redacted]", str(value))[:1000]
 
 
-def redact_credential(value, secret, *, config_option=False):
+def config_option_list(message, field, request_method):
+    """Only real ACP option entries need the literal 'id' key for mode confirmation."""
+    payload = message[field]
+    if not isinstance(payload, dict):
+        return None
+    if field == "result" and request_method in (
+        "session/new", "session/load", "session/resume", "session/set_config_option",
+    ):
+        return payload.get("configOptions")
+    if field == "params" and message.get("method") == "session/update" and "id" not in message:
+        update = payload.get("update")
+        if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
+            return update.get("configOptions")
+    return None
+
+
+def redact_credential(value, secret, *, options=None, config_option=False):
     if isinstance(value, str):
         return value.replace(secret, "[redacted]")
     if isinstance(value, list):
-        return [redact_credential(item, secret, config_option=config_option) for item in value]
+        return [redact_credential(item, secret, options=options, config_option=value is options) for item in value]
     if isinstance(value, dict):
         return {
             (key if config_option and key == "id" else key.replace(secret, "[redacted]")):
-            redact_credential(item, secret, config_option=key == "configOptions")
+            redact_credential(item, secret, options=options)
             for key, item in value.items()
         }
     return value
@@ -123,7 +139,7 @@ class Connection:
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
-        self.pending[identifier] = result
+        self.pending[identifier] = (method, result)
         if method == "session/prompt":
             self._prompt_response = result
         try:
@@ -201,11 +217,15 @@ class Connection:
                 # A configured string can itself be an envelope key such as "error"
                 # or "id". Routing and cancellation identifiers stay local.
                 # Only payloads can reach the host timeline.
+                request_method, result = (None, None)
+                if "method" not in msg:
+                    request_method, result = self.pending.get(msg.get("id"), (None, None))
                 if msg.get("method") != "$/cancel_request" or "id" in msg:
                     for field in ("params", "error", "result"):
                         if field in msg:
                             for secret in self.credentials:
-                                msg[field] = redact_credential(msg[field], secret)
+                                options = config_option_list(msg, field, request_method)
+                                msg[field] = redact_credential(msg[field], secret, options=options)
                 if "method" in msg:
                     if "id" in msg:
                         task = asyncio.create_task(self.serve(msg))
@@ -220,7 +240,6 @@ class Connection:
                     else:
                         await self.notify(msg["method"], msg.get("params", {}))
                     continue
-                result = self.pending.get(msg.get("id"))
                 if result is None or result.done():
                     continue
                 if "error" in msg:
@@ -241,7 +260,7 @@ class Connection:
                 f"Could not read the ACP stream: {safe_message(exc)}"
             )
         finally:
-            for result in self.pending.values():
+            for _, result in self.pending.values():
                 if not result.done():
                     result.set_exception(
                         self.failure or AgentError("The connection closed.")

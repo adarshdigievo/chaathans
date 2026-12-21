@@ -112,6 +112,10 @@ for line in sys.stdin:
         scripted=root/"review-responses.json"
         if scripted.exists():
             answers=json.loads(scripted.read_text());chunk(answers.pop(0));scripted.write_text(json.dumps(answers));finish()
+        elif text=="tool-config-payload":
+            update("tool_call",toolCallId="fixture",kind="read",title="Read",
+                   rawInput={"configOptions":[{"id":"id"},{"configOptions":{"id":"x"}}]})
+            chunk("done");finish()
         elif text=="inspect-mode":
             (root/"observed-mode").write_text(mode);chunk(mode);finish()
         elif text=="inspect-blocks" or text.startswith("/status") or text.startswith("$fixture"):chunk(json.dumps(p["prompt"]));finish()
@@ -1090,6 +1094,28 @@ def test_native_notification_deltas_and_tool_boundaries(native):
             await runtime.close_sessions()
 
     asyncio.run(run())
+
+
+def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("id",))
+    inputs = []
+
+    async def emit(event):
+        if event["type"] == "tool" and "input" in event:
+            inputs.append(json.loads(event["input"]))
+
+    async def run():
+        try:
+            await runtime.run_agent(**{**native, "provider": "claude"}, model="fixture",
+                                    prompt="tool-config-payload", emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert inputs == [{"configOptions": [{"[redacted]": "[redacted]"}, {"configOptions": {"[redacted]": "x"}}]}]
 
 
 def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch):
