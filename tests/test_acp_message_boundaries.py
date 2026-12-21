@@ -171,6 +171,52 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
         assert "message_parts" not in http.get(url, params={"view":"activity"}).json()
 
 
+@pytest.mark.parametrize("case", ["cancelled", "tool", "thought", "late_before", "late_after"])
+def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def update(event_type, **kwargs):
+        await session.notify("session/update", {"sessionId": session.id, "update": {"sessionUpdate": event_type, **kwargs}})
+
+    async def chunk(text, message=None):
+        await update("agent_message_chunk", messageId=message, content={"type": "text", "text": text})
+
+    async def request(*args, **kwargs):
+        await chunk("First", "a")
+        await chunk("Second", "b")
+        await chunk("Info: Request failed due to a transient API error. Retrying...")
+        if case == "late_before":
+            await chunk("!", "a")
+        await chunk("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+        if case == "late_after":
+            await chunk("!", "a")
+        if case == "tool":
+            await update("tool_call", toolCallId="tool", title="Read file", kind="read")
+        if case == "thought":
+            await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
+        if case in {"tool", "thought"}:
+            await chunk("Clean answer")
+        return {"stopReason": "cancelled" if case == "cancelled" else "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case.startswith("late"):
+        with pytest.raises(AgentError, match="HTTP 502"):
+            asyncio.run(session.request_prompt([]))
+        assert "".join(session.message_texts["a"]) == "First!"
+    elif case == "cancelled":
+        assert asyncio.run(session.request_prompt([]))["stopReason"] == "cancelled"
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Clean answer"
+    assert not any("private" in event.get("text", "") for event in events)
+
+
 @pytest.mark.parametrize("mode", [
     "exhausted", "wrapped", "recovered", "quoted", "untagged", "split",
     "retry_quote", "blank", "fallback", "tagged",

@@ -1066,6 +1066,7 @@ class Session:
         self.claude_checked_model = None
         self.copilot_retrying = False
         self.pending_retry_error = None
+        self.retry_quote = []
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1494,16 +1495,16 @@ class Session:
                 self.provider_error = None
                 self.copilot_retrying = False
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
-                if self.provider_error:
-                    raise AgentError(self.provider_error)
-                if self.pending_retry_error:
-                    raise AgentError(self.pending_retry_error[0])
+                failure = self.provider_error or self.pending_retry_error
+                if failure and result.get("stopReason") == "end_turn":
+                    raise AgentError(failure)
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
         finally:
             self.prompt_deadline = None
             self.pending_retry_error = None
+            self.retry_quote.clear()
             self.copilot_retrying = False
 
     async def notify(self, method, params):
@@ -1589,12 +1590,13 @@ class Session:
                     # The CLI can end a successful prompt with an error chunk.
                     # Keep a possible quote until more answer text or end_turn.
                     if self.copilot_retrying and not text.strip():
-                        if self.pending_retry_error:
-                            self.pending_retry_error[1].append(text)
+                        if self.retry_quote:
+                            self.retry_quote.append(text)
                         return
                     error = copilot_adapter.response_failure(text)
                     if error and self.copilot_retrying:
-                        self.pending_retry_error = (error, [text])
+                        self.pending_retry_error = error
+                        self.retry_quote = [text]
                         return
                     if not error and text.lstrip().startswith("Error: Execution failed:"):
                         self.provider_error = "Copilot could not complete the request. Retry this turn."
@@ -1605,11 +1607,8 @@ class Session:
                             self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
-                    if self.pending_retry_error:
-                        text = "".join(self.pending_retry_error[1]) + text
-                # A tagged response starts its own answer, without the diagnostic.
-                self.pending_retry_error = None
-                self.copilot_retrying = False
+                    if self.retry_quote:
+                        text = "".join(self.retry_quote) + text
                 event = {"type": "delta"}
                 named = isinstance(message_id, str) and bool(message_id)
                 if named:
@@ -1631,6 +1630,10 @@ class Session:
                         self.current_message_id = message_id
                         self.message_texts[message_id] = parts
                 if parts is self.text:
+                    # A late chunk for another message cannot settle this retry.
+                    self.pending_retry_error = None
+                    self.retry_quote.clear()
+                    self.copilot_retrying = False
                     self.after_progress = False
                 parts.append(text)
                 await self.emit({**event, "text": text})
@@ -1640,11 +1643,13 @@ class Session:
                 text = block.get("text")
                 if isinstance(text, str) and text:
                     self.after_progress = True
+                    self.retry_quote.clear()
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
+                self.retry_quote.clear()
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):
