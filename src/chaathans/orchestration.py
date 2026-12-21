@@ -303,10 +303,9 @@ def source_evidence(run):
                                 "excerpt": e.get("content", "")[:160]} for i, e in enumerate(feedback[:64])],
             "feedback_instructions": "Read every finding with read_github_feedback. Start at index 0 and follow its next cursor.",
         }
-    # Establish the revision, fixture coverage and actual check results before
-    # long patch excerpts consume the prompt budget.
+    # Keep the triggering feedback visible even on PRs with long histories.
     if run.get("source_fixture"):
-        priority = {"source":0,"revision":1,"history":2,"discussion":2,"coverage":2,"check":3,"request":4,"feedback":5,"comment":5,"diff":6}
+        priority = {"source":0,"revision":1,"feedback":1,"history":2,"discussion":2,"coverage":2,"check":3,"request":4,"comment":5,"diff":6}
         entries=sorted(entries,key=lambda item:priority.get(item.get("kind"),7))
     for entry in entries:
         text = str(entry.get("content", ""))

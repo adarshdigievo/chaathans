@@ -12,6 +12,11 @@ const { StdioServerTransport } = dep(
 const { ListToolsRequestSchema, CallToolRequestSchema } = dep(
   "@modelcontextprotocol/sdk/types.js",
 );
+function prToolAllowed(name) {
+  if (name !== "run_pr_tests" && name !== "read_pr_file") return true;
+  return fs.existsSync(path.join(inbox, "pr-tests-capable"))
+    || (name === "read_pr_file" && fs.existsSync(path.join(inbox, "pr-files-capable")));
+}
 async function listTools() {
   const { Client } = dep("@modelcontextprotocol/sdk/client/index.js");
   const cfg = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -333,7 +338,7 @@ if (inbox === "--list-tools") {
         && (tool.name !== "propose_project_automation" || fs.existsSync(path.join(inbox, "project-automation-capable")))
         && (tool.name !== "task_workspace" || fs.existsSync(path.join(inbox, "task-capable")))
         && (tool.name !== "run_experiment_command" || fs.existsSync(path.join(inbox, "experiment-capable")))
-        && (!["read_pr_file","run_pr_tests"].includes(tool.name) || fs.existsSync(path.join(inbox, "pr-tests-capable")))
+        && prToolAllowed(tool.name)
         && (tool.name !== "workspace_terminal" || fs.existsSync(path.join(inbox, "terminal-capable")))
         && (tool.name !== "workspace_browser" || fs.existsSync(path.join(inbox, "browser-capable")))
         && (tool.name !== "notebook_pages" || fs.existsSync(path.join(inbox, "notebook-capable")))
@@ -384,7 +389,7 @@ if (inbox === "--list-tools") {
     if (frozenRead && !fs.existsSync(path.join(inbox, "frozen-review-capable")))
       throw Error("This session has no frozen review snapshot.");
     const prTests = ["read_pr_file","run_pr_tests"].includes(params.name);
-    if (prTests && !fs.existsSync(path.join(inbox, "pr-tests-capable")))
+    if (!prToolAllowed(params.name))
       throw Error("PR tests are available during an active maintainer review.");
     if (params.name === "workspace_terminal" && !fs.existsSync(path.join(inbox, "terminal-capable")))
       throw Error("Open the sidebar terminal from an active desktop owner chat.");
