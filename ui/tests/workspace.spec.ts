@@ -1531,6 +1531,38 @@ test("Windows caption buttons leave space for all six project chat tools", async
   }
 });
 
+test.describe("Windows caption with a compact Side chat", () => {
+  test.use({hasTouch:true});
+  test("keeps the close button and the first content row below or beside the controls", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const folder = join(workspace.dir,"Sample");
+    await mkdir(folder);
+    const post = async (path:string,data:object) =>
+      (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+    const project = await post("projects",{path:folder});
+    const chat = await post("chats",{title:"Review this",project_id:project.id});
+    await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+    await page.reload();
+    await page.getByRole("button",{name:"Open a surface",exact:true}).click();
+    await page.getByRole("menuitem",{name:"Side chat",exact:true}).click();
+    const popout = page.getByRole("button",{name:"Open side chat in main view"});
+    await expect(popout).toBeVisible();
+    for (const [dock,width,height] of [[328,230,67],[352,255,74],[640,340,100]]) {
+      await page.locator(".with-inspector").evaluate((el,[d,w,h]) => {
+        const root = document.documentElement;
+        root.classList.add("windows-overlay");
+        root.style.setProperty("--caption-width",w+"px");
+        root.style.setProperty("--caption-height",h+"px");
+        (el as HTMLElement).style.setProperty("--inspector-width",d+"px");
+      },[dock,width,height]);
+      for (const button of [page.getByRole("button",{name:"Close inspector"}),popout]) {
+        const rect = (await button.boundingBox())!;
+        expect(rect.y >= height || rect.x+rect.width <= page.viewportSize()!.width-width).toBe(true);
+      }
+    }
+  });
+});
+
 test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const folder = join(workspace.dir,"Sample");

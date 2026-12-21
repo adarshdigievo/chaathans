@@ -241,6 +241,10 @@ html {
   .with-inspector {
     /* Subtract the dock and its 8px splitter, even at extreme zoom. */
     --heading-gap: max(0px, var(--caption-width) - var(--inspector-width) - 8px);
+    /* Compact Side chat keeps a menu next to the close button. */
+    @container inspector-frame (max-width: 450px) {
+      .inspector-header:has(.side-chat-switcher) { --row-tools: 44px; }
+    }
     /* Zooming out makes the native caption taller in CSS pixels. Keep
        the second row below it when the close button fits beside it. */
     @container inspector-frame (max-width: 500px) {
@@ -255,6 +259,7 @@ html {
       .inspector-header:has(.inspector-surface-buttons > button:nth-child(6)) { --row-tools: calc(6 * 33px); }
     }
     .inspector-header {
+      min-height: var(--caption-height);
       --stack-caption: max(0, sign(var(--caption-width) + 96px + var(--row-tools, 0px) - var(--inspector-width)));
       padding-top: calc(10px + var(--stack-caption) * var(--caption-height));
     }
