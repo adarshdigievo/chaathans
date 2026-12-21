@@ -273,7 +273,7 @@ def test_claude_connection_with_older_installed_cli(native, tmp_path):
 
 
 @pytest.mark.parametrize("scheduled", [False, True])
-@pytest.mark.parametrize("credential", ["fixture-value", "read"])
+@pytest.mark.parametrize("credential", ["fixture-value", "read", "error", "id", "jsonrpc", "2.0"])
 @pytest.mark.parametrize("delivery", ["from the initialize request", "over stdin"])
 def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, scheduled, credential, delivery):
     root = native["session_dir"]

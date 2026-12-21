@@ -193,15 +193,21 @@ class Connection:
         try:
             while line := await self.process.stdout.readline():
                 msg = json.loads(line)
-                # A configured value can overlap diagnostic text. Classify it before
-                # scrubbing, retaining only a fixed, locally defined exception.
-                known_error = connection_error(msg.get("error")) if isinstance(msg, dict) else None
-                # Adapters can include fragments of a rejected request in errors or notices.
-                # Scrub before handing either RPC direction to the persistent host timeline.
-                for secret in self.credentials:
-                    msg = redact_credential(msg, secret)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
+                # Classify before scrubbing. Only fixed, local exceptions survive.
+                known_error = connection_error(msg.get("error"))
+                # A configured string can itself be an envelope key such as "error"
+                # or "id". Preserve routing, but scrub every payload (including its
+                # keys) before it can reach the host. Response IDs stay local.
+                if "method" in msg:
+                    for secret in self.credentials:
+                        msg = redact_credential(msg, secret)
+                else:
+                    for field in ("error", "result"):
+                        if field in msg:
+                            for secret in self.credentials:
+                                msg[field] = redact_credential(msg[field], secret)
                 if "method" in msg:
                     if "id" in msg:
                         task = asyncio.create_task(self.serve(msg))
