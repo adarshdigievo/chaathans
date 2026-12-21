@@ -96,15 +96,24 @@ def last_owner_review(endpoint, login, head, since):
     return None
 
 
+def commit_sha(value):
+    if isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{40}", value):
+        return value.lower()
+    return None
+
+
 def revision_writers(store, sensor, watch, runs):
     """Private revisions of a watched draft have their own immutable source records."""
+    revision = commit_sha(sensor.get("revision"))
+    if revision is None:
+        return set()
     sources = {
         s["id"] for s in store.items("github_feedback_source", chat_id=sensor["chat_id"])
         if s.get("watch_id") == watch["id"] and s.get("project_id") == sensor["project_id"]
         and s.get("remote_kind") == "pr" and s.get("subject_number") == sensor["subject_number"]
         and str(s.get("repository")).casefold() == sensor["repository"].casefold()
         and str(s.get("account")).casefold() == watch["account"].casefold()
-        and s.get("revision") == sensor.get("revision")
+        and commit_sha(s.get("revision")) == revision
     }
     return {r["id"] for r in runs if r.get("github_feedback_approval_id") and r.get("source_run_id") in sources
             and r.get("project_id") == sensor["project_id"]}
@@ -213,8 +222,8 @@ async def refresh(store, stamp):
                 if state in {"merged", "closed"}:
                     resolve(store, sensor, f"{label} {state} on GitHub.", stamp, revision_expired=sensor["remote_kind"] == "pr",
                             cancelled=cancelled)
-                elif sensor.get("github_work") in {"pr_review", "feedback_fix"} and isinstance(head, str) and re.fullmatch("[0-9a-f]{40}", head):
-                    if re.fullmatch("[0-9a-f]{40}", sensor.get("revision") or "") and sensor["revision"] != head:
+                elif sensor.get("github_work") in {"pr_review", "feedback_fix"} and (current := commit_sha(head)):
+                    if (revision := commit_sha(sensor.get("revision"))) and revision != current:
                         resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp, revision_expired=True,
                                 cancelled=cancelled)
                     elif sensor["github_work"] == "pr_review" and reviewed and reviewed >= datetime.fromisoformat(sensor["created_at"]):

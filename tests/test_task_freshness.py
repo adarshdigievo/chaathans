@@ -131,12 +131,13 @@ def test_reopen_recovers_chained_reassessments_without_inheriting_old_resolution
         assert not s.get("chat", chat["id"])["archived"]
 
 
-def test_revised_pr_drafts_expire_only_for_the_verified_target(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sensor_sha,draft_sha", [("a", "a"), ("a", "A"), ("A", "a")])
+def test_revised_pr_drafts_expire_only_for_the_verified_target(tmp_path, monkeypatch, sensor_sha, draft_sha):
     from chaathans import reviewers
     with closing(Store(tmp_path)) as s:
         chat = s.add("chat", origin="watch", project_id="p", archived=False)
         watch = s.add("watch", project_id="p", enabled=True, account="me", repository="org/lib")
-        scope = dict(chat_id=chat["id"], project_id="p", watch_id=watch["id"], revision="a"*40,
+        scope = dict(chat_id=chat["id"], project_id="p", watch_id=watch["id"], revision=sensor_sha*40,
                      repository="org/lib", remote_kind="pr", subject_number=7)
         s.add("run", **scope, provider="github-inbox", origin="watch", github_work="pr_review")
         def revision(**changes):
@@ -144,7 +145,7 @@ def test_revised_pr_drafts_expire_only_for_the_verified_target(tmp_path, monkeyp
             writer = s.add("run", chat_id=chat["id"], project_id="p", origin="user", status="completed",
                            source_run_id=source["id"], github_feedback_approval_id="original", github_work="feedback_fix")
             return s.add("approval", chat_id=chat["id"], run_id=writer["id"], status="preparing", tool="draft_github_reply")
-        held = revision()
+        held = revision(revision=draft_sha*40)
         other = [revision(subject_number=8), revision(account="other"), revision(revision="b"*40)]
         def read(url):
             if url == "/user":
@@ -155,6 +156,7 @@ def test_revised_pr_drafts_expire_only_for_the_verified_target(tmp_path, monkeyp
                     "head":{"sha":"b"*40}}, {}
         monkeypatch.setattr(github_inbox, "gh_json", read)
         asyncio.run(github_task_status.refresh(s, now()))
+        assert s.get("approval", held["id"])["status"] == "stale"
         reviewers.finish_github_proposals(s, s.get("run", held["run_id"]))
         assert s.get("approval", held["id"])["status"] == "stale"
         assert all(s.get("approval", item["id"]) == item for item in other)
