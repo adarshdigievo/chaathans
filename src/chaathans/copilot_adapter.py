@@ -22,7 +22,11 @@ def is_notice(text):
         "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
         "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
         "Info: Response was interrupted due to a server error.",
-    )) or text.strip() == RETRY_NOTICE or bool(re.fullmatch(
+    )) or text.strip() == RETRY_NOTICE
+
+
+def is_skill_warning(text):
+    return bool(re.fullmatch(
         r"Warning: [\d,]+ of [\d,]+ skills exceeded the [\d,]+-character skill prompt budget "
         r"and were partially or completely redacted\. Set SKILL_CHAR_BUDGET to adjust "
         r"\(too many skills can degrade model performance\)\.", text.strip(),

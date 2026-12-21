@@ -1065,6 +1065,7 @@ class Session:
         self.claude_auto_offered = False
         self.claude_checked_model = None
         self.copilot_retrying = False
+        self.pending_retry_error = None
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1495,11 +1496,15 @@ class Session:
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
+                if self.pending_retry_error:
+                    raise AgentError(self.pending_retry_error[0])
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
         finally:
             self.prompt_deadline = None
+            self.pending_retry_error = None
+            self.copilot_retrying = False
 
     async def notify(self, method, params):
         if method != "session/update":
@@ -1581,20 +1586,29 @@ class Session:
                     return
                 if self.provider == "copilot" and not message_id:
                     from . import copilot_adapter
-                    # Untagged answers can quote the same diagnostic. Only promote a
-                    # retry error after the CLI announced a retry in this prompt.
+                    # The CLI can end a successful prompt with an error chunk.
+                    # Keep a possible quote until more answer text or end_turn.
+                    if self.copilot_retrying and not text.strip():
+                        if self.pending_retry_error:
+                            self.pending_retry_error[1].append(text)
+                        return
                     error = copilot_adapter.response_failure(text)
                     if error and self.copilot_retrying:
-                        self.provider_error = error
+                        self.pending_retry_error = (error, [text])
                         return
-                    if not error and text.startswith("Error: Execution failed: "):
-                        self.provider_error = safe_message(text.strip())
+                    if not error and text.lstrip().startswith("Error: Execution failed:"):
+                        self.provider_error = "Copilot could not complete the request. Retry this turn."
                         return
-                    if copilot_adapter.is_notice(text):
+                    continuing = self.text and not self.after_progress
+                    if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
                         if text.strip() == copilot_adapter.RETRY_NOTICE:
                             self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
+                    if self.pending_retry_error:
+                        text = "".join(self.pending_retry_error[1]) + text
+                # A tagged response starts its own answer, without the diagnostic.
+                self.pending_retry_error = None
                 self.copilot_retrying = False
                 event = {"type": "delta"}
                 named = isinstance(message_id, str) and bool(message_id)
