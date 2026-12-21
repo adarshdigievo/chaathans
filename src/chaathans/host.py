@@ -35,7 +35,8 @@ from .native_date_repair import mark_unknown_message_time
 from .model_catalogs import Catalogs, advertised_model
 from .visual_attachments import deliver_due, reminder_notice
 from .role_watches import RoleWatches
-from . import github_task_status
+from . import auto_archive, github_task_status
+from .models import AutoArchive
 from .watches import Watches
 from .workspace_commands import plan_command
 from . import transcript
@@ -77,12 +78,15 @@ DEFAULTS = {
     "dynamic_chat_ui": False,
     "browser_profile": "private",
     "availability": "available",
+    "auto_archive": AutoArchive().model_dump(),
     "availability_until": None,
     "evening_reminder_enabled": False,
     "evening_reminder_time": "20:00",
     "evening_reminder_timezone": "UTC",
     "initiative": "medium",
     "theme": "system",
+    "color_palette": "classic",
+    "interface_density": "full",
     "show_top_tabs": True,
     "sidebar_recent_chats": False,
     "sidebar_chats_first": False,
@@ -658,6 +662,8 @@ class Host:
             for identifier in selected:
                 self.store.get("project", identifier)
             changes = {**changes, "suggestion_project_ids": selected}
+        if "auto_archive" in changes:
+            changes = {**changes, "auto_archive": {**prefs["auto_archive"], **changes["auto_archive"]}}
         available = prefs["availability"]
         prefs.update(appearance_patch(prefs, changes))
         if not prefs["suggest_rules"]:
@@ -667,6 +673,9 @@ class Host:
         # An approved UI proposal saves the preference and its decision together.
         with contextlib.nullcontext() if self.store.db.in_transaction else self.store.transaction():
             self.store.set_setting("preferences", prefs)
+            if "auto_archive" in changes:
+                # Give the owner a day to inspect matches before the first scheduled pass.
+                self.store.set_setting("archive-checked", now())
             if reviewers.SETTINGS.intersection(changes):
                 self.refresh_github_reviews()
             if changes.get("desktop_notifications") is False:
@@ -1011,7 +1020,8 @@ class Host:
         for check, args in ((suggestion_freshness.refresh_projects, (self.store,)),
                             (github_task_status.refresh, (self.store, stamp)),
                             (proactive_freshness.refresh, (self.store, stamp)),
-                            (pr_ci.refresh_pending, (self.store, stamp))):
+                            (pr_ci.refresh_pending, (self.store, stamp)),
+                            (auto_archive.daily, (self.store, stamp))):
             try:
                 await check(*args)
             except Exception:

@@ -36,6 +36,7 @@ export interface Preferences {
   file_edits?: "native" | "review";
   suggest_rules?: boolean;
   auto_save_preferences?: boolean;
+  auto_archive?: {inactive:boolean; inactive_days:number; merged:boolean; merged_days:number};
   next_prompt_suggestions?: boolean;
   auto_suggestions?: boolean;
   research_releases?: boolean;
@@ -44,6 +45,8 @@ export interface Preferences {
   notification_sounds?: "off" | "input" | "completion" | "both";
   morning_digest_enabled?: boolean;
   theme: "system" | "light" | "dark" | "custom";
+  color_palette?: "classic" | "slate" | "iris" | "tide";
+  interface_density?: "full" | "compact";
   custom_theme: ThemeColors | null;
   previous_theme?: object | null;
   ide_pinned: boolean;

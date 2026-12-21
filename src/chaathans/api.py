@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import __version__, chat_lifecycle, project_lifecycle, release_research, schedules, suggestions
+from . import __version__, auto_archive, chat_lifecycle, project_lifecycle, release_research, schedules, suggestions
 from .account_usage import PROVIDERS as ALLOWANCE_PROVIDERS
 from .agent_updates import NoticeClaim
 from . import role_watches, watch_chats
@@ -818,6 +818,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             project_id = delta.get("project_id", current.get("project_id"))
             if project_id:
                 db().get("project", project_id)
+            if current.get("archived"):
+                delta["restored_at"] = now()
             delta["archived_at"] = None
             if current.get("archive_reason"):
                 delta["archive_reason"] = None
@@ -853,8 +855,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             return db().update("chat", identifier, touch=not current.get("native_import"), **delta)
 
     @app.delete("/api/chats/{identifier}")
-    async def delete_chat(identifier: str, confirm: str = ""):
-        bindings = chat_lifecycle.remove(db(), identifier, confirm)
+    async def delete_chat(identifier: str, confirm: str = "", archive_first: bool = False):
+        bindings = chat_lifecycle.remove(db(), identifier, confirm, archive_first=archive_first)
         host().current_sessions.difference_update(bindings)
         close = getattr(host().runtime, "close_chat_sessions", None)
         if close:
@@ -1225,6 +1227,14 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 await verify_remote(db(), item)
             return decide_draft(db(), identifier, approve=decision == "approve")
         return host().watches.decide(identifier, decision == "approve")
+
+    @app.get("/api/auto-archive")
+    async def archive_preview():
+        return await auto_archive.matches(db(), now())
+
+    @app.post("/api/auto-archive")
+    async def archive_selected(ids: list[str]):
+        return {"archived": await auto_archive.apply(db(), now(), set(ids))}
 
     @app.patch("/api/preferences")
     async def preferences(request: Preferences):

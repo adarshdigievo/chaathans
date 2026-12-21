@@ -56,3 +56,20 @@ def test_refresh_an_old_message_creates_one_approval_with_current_settings(tmp_p
         assert http.get("/api/state").json()["preferences"]["theme"] == "dark"
         assert post(http, refresh) == first
         assert len(store.items("approval")) == 1
+
+def test_palette_and_density_survive_restart_and_theme_undo(tmp_path):
+    with client(tmp_path) as http:
+        url = "/api/preferences"
+        prefs = http.patch(url, json={"theme": "dark", "color_palette": "tide", "interface_density": "compact"}).json()
+        assert prefs["previous_theme"]["color_palette"] == "classic"
+        assert http.patch(url, json={"color_palette": "unknown"}).status_code == 422
+        assert http.patch(url, json={"interface_density": "tiny"}).status_code == 422
+        chat = post(http, "/chats")
+        response = post(http, f"/chats/{chat['id']}/messages", {"content": "Use a light theme with a white accent"})
+        approval = response["reply"]["proposal"]["approval_id"]
+        post(http, f"/approvals/{approval}/approve")
+    with client(tmp_path) as http:
+        saved = http.get("/api/state").json()["preferences"]
+        assert saved["custom_theme"]["mode"] == "light" and saved["theme"] == "custom"
+        restored = post(http, "/preferences/undo-theme")
+        assert (restored["color_palette"], restored["theme"], restored["interface_density"]) == ("tide", "dark", "compact")

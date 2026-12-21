@@ -112,7 +112,7 @@ type DeviceWatch = Pick<
 interface DeviceState {
   device: CompanionDevice;
   host: { version: string; availability?: string };
-  preferences: Pick<Preferences, "theme" | "custom_theme" | "typography">;
+  preferences: Pick<Preferences, "theme" | "custom_theme" | "color_palette" | "typography">;
   projects: Pick<Project, "id" | "name">[];
   chats: DeviceChat[];
   approvals: DeviceApproval[];

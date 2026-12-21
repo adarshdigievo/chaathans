@@ -7,3 +7,26 @@
 .sidebar-pin-menu {position:fixed;inset:auto;margin:0;padding:4px;border:1px solid var(--border);border-radius:var(--control-radius);background:var(--surface);color:var(--text);box-shadow:0 5px 20px #0002}
 .sidebar-pin-menu button {display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%}
 .sidebar-pin-menu svg {width:15px;height:15px}
+
+.sidebar-pin-row:has(.chat-more) { position:relative; }
+.sidebar-pin-row .chat-more {
+  position:absolute;
+  inset-inline-end:2px;
+  width:25px;
+  min-height:24px;
+  height:24px;
+  padding:0;
+  color:var(--muted);
+}
+.sidebar-pin-row .chat-more svg { width:16px; }
+.sidebar-pin-row .chat-more:hover { color:var(--text); background:var(--selected); }
+.sidebar-pin-row:has(.chat-more):is(:hover,:focus-within) > .chat-tree-row { padding-inline-end:30px; }
+.sidebar-pin-menu .chat-delete, .chat-action-list .chat-delete { color:var(--danger); }
+@media (hover:hover) and (pointer:fine) {
+  .sidebar-pin-row:not(:hover,:focus-within) .chat-more { opacity:0; pointer-events:none; }
+}
+@media (hover:none),(pointer:coarse) {
+  .sidebar-pin-row .chat-more { width:40px; min-height:40px; }
+  .sidebar-pin-row:has(.chat-more) > .chat-tree-row,
+  .sidebar-pin-row:has(.chat-more):is(:hover,:focus-within) > .chat-tree-row { padding-inline-end:42px; }
+}

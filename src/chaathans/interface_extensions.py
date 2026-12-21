@@ -22,12 +22,12 @@ HOST_ACTIONS = {
 LIFECYCLE_OPERATIONS = ("enable", "disable", "restore")
 PAGE_ACCESS = " This tool can read and edit its own Markdown pages. Chats in scope can edit pages. Each schedule can save results to a page you select."
 NULLABLE_APPEARANCE_KEYS = {"sidebar_width", "inspector_width", "sidebar_chat_page_size"}
-APPEARANCE_KEYS = NULLABLE_APPEARANCE_KEYS | {"next_prompt_suggestions", "show_top_tabs", "typography", "theme", "custom_theme", "ide_pinned", "editor", "projects_group",
+APPEARANCE_KEYS = NULLABLE_APPEARANCE_KEYS | {"next_prompt_suggestions", "show_top_tabs", "typography", "theme", "color_palette", "interface_density", "custom_theme", "ide_pinned", "editor", "projects_group",
                    "chats_group", "projects_sort", "chats_sort", "sidebar_recent_chats", "sidebar_chats_first"}
 GUIDE = {
     "project_sidebar": {"notes": "Call describe_interface with surface project_sidebar for saved projects. Follow next_offset with the initial revision. Match approximate names to the project name, folder and repository. When a named repository has multiple checkouts, ask which folders to keep before drafting, unless the owner specified a folder or asked for all copies. Propose the exact visible project IDs via customize_interface. Hidden projects keep their chats, files, watches and pins. New projects appear by default."},
     "settings":{"config":{"show_top_tabs":False, "typography":{"chat_size":16}},
-                "keys":sorted(APPEARANCE_KEYS), "notes":"Use existing Appearance and navigation settings first. Only submitted keys change. Built-in palettes are system, light and dark. Set sidebar_chats_first to true to place One-off chats above Projects. sidebar_chat_page_size is the number of chats initially shown per list (one-off, each project, or Recent) and added by Show more. Set it to null to restore default sizes."},
+                "keys":sorted(APPEARANCE_KEYS), "notes":"Use existing Appearance and navigation settings first. Only submitted keys change. Set interface_density to full or compact. For built-in colors, use color_palette (classic, slate, iris or tide) with theme system, light or dark. For a custom palette use theme custom and custom_theme with name, mode (light or dark), background and accent (six-digit hex). Prefer a quiet neutral background. The interface adjusts colors for contrast. Set sidebar_chats_first to true to place One-off chats above Projects. sidebar_chat_page_size is the number of chats initially shown per list (one-off, each project, or Recent) and added by Show more. Set it to null to restore default sizes."},
     "style": {"config": {"button_accent": "#a673fb"},
               "selectors": [".shell", ".sidebar", ".workbar", ".workspace-heading", ".workspace-content", ".chat-view",
                             ".message.user", ".message.assistant", ".response-actions", ".run", ".composer",
@@ -184,8 +184,9 @@ def settings_value(store, config, scope="global"):
 def appearance_patch(preferences, changes):
     if "typography" in changes:
         changes = {**changes, "typography": {**preferences["typography"], **changes["typography"]}}
-    if any(key in changes and changes[key] != preferences[key] for key in ("theme", "custom_theme")):
-        changes = {**changes, "previous_theme": {key: preferences[key] for key in ("theme", "custom_theme")}}
+    theme_keys = ("theme", "color_palette", "custom_theme")
+    if any(key in changes and changes[key] != preferences[key] for key in theme_keys):
+        changes = {**changes, "previous_theme": {key: preferences[key] for key in theme_keys}}
     return changes
 
 

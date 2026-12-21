@@ -117,13 +117,16 @@ def pause_schedules(store, chat_id, project_id):
         store.update("watch", watch["id"], **changes)
 
 
-def remove(store, chat_id, confirmation):
+def remove(store, chat_id, confirmation, *, archive_first=False):
     with store.transaction():
         chat = store.get("chat", chat_id)
         if confirmation != chat_id:
             raise Problem(422, "Confirm the archived chat you want to delete.")
         if not chat.get("archived"):
-            raise Problem(409, "Archive the chat before deleting it.")
+            if not archive_first:
+                raise Problem(409, "Archive the chat before deleting it.")
+            # A blocked deletion rolls this back along with all other changes.
+            store.update("chat", chat_id, archived=True, touch=False)
         if reason := archive_block(store, chat_id):
             raise Problem(409, reason + " before deleting it.")
         if any(a["status"] in {"approved", "applied"} for a in store.items("approval", chat_id=chat_id)):

@@ -1,0 +1,85 @@
+/* Retain the platform scroll behaviour, including thumb dragging and paging. */
+@media (pointer:fine) and (not (forced-colors:active)) {
+  @supports selector(::-webkit-scrollbar) {
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices)::-webkit-scrollbar {
+      width: 9px;
+      height: 9px;
+      background: transparent;
+    }
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices)::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--muted) 36%, transparent);
+      background-clip: padding-box;
+      border: 2px solid transparent;
+      border-radius: 10px;
+    }
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices):hover::-webkit-scrollbar-thumb {
+      background-color: color-mix(in srgb, var(--muted) 56%, transparent);
+    }
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices)::-webkit-scrollbar-thumb:hover {
+      background-color: color-mix(in srgb, var(--muted) 85%, transparent);
+      border-width: 1px;
+    }
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    .side-scroll, .transcript-scroll, .page-scroll, .history-choices { scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+  }
+}
+.chat-view:has(> .transcript-frame .history-dots) :is(.transcript,.compose-wrap,.proactive-task-brief) { --chat-gutter: 37px; }
+.history-dots {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 10px;
+  width: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-block: 8px;
+}
+.history-dot { padding: 0; width: 100%; min-height: 0; height: 32px; outline-offset: -2px; }
+.history-dot:hover { background: transparent; }
+.history-dot::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 62%, transparent);
+}
+.history-dot:is([aria-current],:hover,:focus-visible,[aria-expanded=true])::after {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-wash);
+}
+.history-preview {
+  position: absolute;
+  right: 30px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  width: min(280px, 70cqi);
+  padding: 10px 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 22px #0002;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.history-preview strong, .history-preview small, .history-choices small { font-size: var(--text-small); color: var(--muted); }
+.history-preview span, .history-choices span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.history-choices { width: min(310px, 84vw); max-height: min(55vh, 390px); overflow: auto; overscroll-behavior: contain; }
+.history-choices button { text-align: start; padding: 7px 9px; overflow-wrap: anywhere; }
+.history-choices button:focus-visible { outline-offset: -2px; }
+@container chat-pane (max-width: 500px) {
+  .chat-view:has(> .transcript-frame .history-dots) :is(.transcript,.compose-wrap,.proactive-task-brief) {
+    width: calc(100cqi - 52px);
+    margin-inline: auto;
+    position: relative;
+    left: -10px;
+  }
+  .chat-view.side-chat:has(.history-dots) .transcript { width: calc(100% - 26px); left: -6px; padding-inline: 8px; }
+}
+@media (forced-colors:active) {
+  .history-dot::after { forced-color-adjust: none; background: CanvasText; }
+  .history-dot[aria-current]::after { background: Highlight; }
+}

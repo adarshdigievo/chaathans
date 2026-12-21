@@ -1,9 +1,11 @@
-import type { Approval } from "./types";
+import { customTokens } from "./theme";
+import type { Approval, ThemeColors } from "./types";
 import { editors } from "./types";
 import { groupNames, sortNames } from "./ListOrder";
 
 const labels: Record<string, string> = {
   button_accent: "Action buttons",
+  color_palette: "Color palette", interface_density: "Interface density",
   theme: "Appearance", show_top_tabs: "Top tabs", ide_pinned: "Editor shortcut", editor: "Preferred editor",
   projects_group: "Group projects by", chats_group: "Group chats by", projects_sort: "Sort projects by", chats_sort: "Sort chats by",
   sidebar_recent_chats: "Recent chats in sidebar", sidebar_chats_first: "Sidebar order", sidebar_chat_page_size: "Chats per page",
@@ -45,6 +47,20 @@ function appearanceConfig({tool, value}: Approval): Record<string, unknown> | un
   }
 }
 
+export function PalettePreview({palette}: {palette: ThemeColors}) {
+  const colors = customTokens(palette);
+  if (!colors["--bg"]) return null;
+  const adjusted = colors["--bg"] !== palette.background.toLowerCase() || colors["--accent"] !== palette.accent.toLowerCase();
+  return <>
+    <div className="palette-preview" style={{backgroundColor:colors["--bg"], color:colors["--text"]}}>
+      <b>Chaathans</b>
+      <strong style={{color:colors["--accent"]}}>New chat</strong>
+      <span style={{backgroundColor:colors["--accent"]}}/>
+    </div>
+    {adjusted && <small className="meta">Adjusted for readability · Background {colors["--bg"]} · Accent {colors["--accent"]}</small>}
+  </>;
+}
+
 /** Render the recorded proposal, including older ones without a baseline. */
 export function appearancePreview(approval: Approval) {
   const config = appearanceConfig(approval);
@@ -59,7 +75,9 @@ export function appearancePreview(approval: Approval) {
   }
   if (!fields.length) return null;
   const changed = fields.filter(([path, next]) => !before || !Object.hasOwn(before, path) || before[path] !== next);
-  return <dl className="appearance-proposal" aria-label="Appearance settings">
+  return <>
+    {config.custom_theme != null && <PalettePreview palette={config.custom_theme as ThemeColors}/>}
+    <dl className="appearance-proposal" aria-label="Appearance settings">
     {(changed.length ? changed : fields).map(([path, next]) => <div key={path}>
       <dt>{labels[path] ?? path.replace(/[_.]/g, " ")}</dt>
       <dd>{before && Object.hasOwn(before, path) && before[path] !== next && <>
@@ -67,5 +85,5 @@ export function appearancePreview(approval: Approval) {
         <span className="appearance-arrow" aria-hidden="true">→</span>
       </>}<span><span className="sr-only">Requested </span>{settingValue(path, next)}</span></dd>
     </div>)}
-  </dl>;
+  </dl></>;
 }

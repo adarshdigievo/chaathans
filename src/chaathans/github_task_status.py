@@ -96,7 +96,7 @@ def last_owner_review(endpoint, login, head, since):
     return None
 
 
-def resolve(store, sensor, reason, stamp):
+def resolve(store, sensor, reason, stamp, *, merged=False):
     chat_id = sensor["chat_id"]
     chat = store.get("chat", chat_id)
     if chat.get("archived") or chat.get("project_id") != sensor["project_id"]:
@@ -128,6 +128,8 @@ def resolve(store, sensor, reason, stamp):
         SELECT 1 FROM objects WHERE kind='run' AND json_extract(data,'$.chat_id')=?
         AND json_extract(data,'$.provider')='github-inbox' AND json_extract(data,'$.github_resolved') IS NULL LIMIT 1
     """, (chat_id,)).fetchone()
+    if merged and store.setting("preferences", {}).get("auto_archive", {}).get("merged"):
+        return  # The owner chose to retain PR chats until the post-merge interval has passed.
     if not other_open and not chat_lifecycle.owner_engaged(store, chat):
         store.update("chat", chat_id, archived=True, archived_at=stamp, archive_reason=reason)
 
@@ -178,7 +180,7 @@ async def refresh(store, stamp):
                     continue
                 label = "Pull request" if sensor["remote_kind"] == "pr" else "Issue"
                 if state in {"merged", "closed"}:
-                    resolve(store, sensor, f"{label} {state} on GitHub.", stamp)
+                    resolve(store, sensor, f"{label} {state} on GitHub.", stamp, merged=state == "merged")
                 elif sensor.get("github_work") in {"pr_review", "feedback_fix"} and isinstance(head, str) and re.fullmatch("[0-9a-f]{40}", head):
                     if re.fullmatch("[0-9a-f]{40}", sensor.get("revision") or "") and sensor["revision"] != head:
                         resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp)

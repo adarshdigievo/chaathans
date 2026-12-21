@@ -8228,3 +8228,120 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   await expect(page.locator('[data-message-id="corrected-result"] + .result-reviews')).toHaveCount(1);
   await expect(reports.locator(".review-report")).toHaveCount(2);
 });
+
+test("history dots reach every turn across a slow 250-turn import and stay bounded", async ({page,workspace}, info) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Release review"});
+  const messages = Array.from({length:500},(_,i) => ({
+    id:"archived-"+i, role:i%2 ? "assistant":"user", imported:true, created_at:stamp,
+    content:i%2 ? "Review completed.\n\n```ts\nconst attempt = "+i+";\n```" : "Check release "+(1+i/2),
+  }));
+  const detail = {...chat, messages, runs:[], native_import:{provider:"codex",session_id:"hundreds",can_resume:true}};
+  let first = true;
+  await page.route("**/api/chats/"+chat.id, async route => {
+    if (first) {
+      first = false;
+      await new Promise(resolve => setTimeout(resolve,900));
+    }
+    await route.fulfill({json:detail});
+  });
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const nav = page.getByRole("navigation",{name:"Chat history"});
+  const dots = nav.locator(".history-dot");
+  const transcript = page.getByRole("region",{name:"Chat transcript"});
+  const message = (n:number) => transcript.locator('[data-message-id="archived-'+n+'"]');
+  await expect(message(499)).toBeInViewport();
+  expect(await dots.count()).toBeLessThan(32);
+  await expect(message(0)).toHaveCount(0);
+  await dots.first().hover();
+  await expect(nav.getByRole("tooltip")).toContainText("Check release 1");
+  await dots.first().click();
+  await expect(message(0)).toBeFocused();
+  await expect(message(0)).toBeInViewport();
+  await expect(dots.first()).toHaveAttribute("aria-current","location");
+  await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
+  await dots.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  const choices = page.getByRole("menu",{name:"Choose a turn"});
+  await expect(choices).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dots.nth(1)).toBeFocused();
+  const labels = await dots.evaluateAll(buttons=>buttons.map(b=>b.getAttribute("aria-label")!));
+  const target = labels.findIndex(label=>{
+    const range = label.match(/^Turns (\d+)–(\d+) of 250/);
+    return range && Number(range[1]) <= 124 && Number(range[2]) >= 124;
+  });
+  expect(target).toBeGreaterThan(0);
+  await dots.nth(target).click();
+  await expect(choices).toBeVisible();
+  await page.screenshot({path:info.outputPath("history-turns.png")});
+  await choices.getByRole("menuitem").filter({hasText:"Check release 124"}).click();
+  await expect(message(246)).toBeFocused();
+  await expect(message(246)).toBeInViewport();
+  await page.setViewportSize({width:890,height:580});
+  await expect(message(246)).toBeInViewport();
+  await page.screenshot({path:info.outputPath("long-history.png")});
+  await dots.first().focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(message(498)).toBeInViewport();
+  await expect(message(498)).toBeFocused();
+  await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
+  await expect(transcript.getByRole("button",{name:"Show newer messages"})).toHaveCount(0);
+});
+
+test("compact mode right-aligns PR badges and reveals project actions on hover and focus", async ({page,workspace}, info) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Juniper SDK");
+  await mkdir(folder);
+  const project = await post(page,"/api/projects",{path:folder});
+  const chat = await post(page,"/api/chats",{project_id:project.id,title:"Retry policy"});
+  await page.route("**/api/chats/"+chat.id+"/pull-request", r=>r.fulfill({json:{chat_linked:true,
+    pull_request:{state:"merged",number:50,title:"Retry policy",url:"https://github.com/juniper/sdk/pull/50"}}}));
+  await page.getByRole("button",{name:/^Settings/}).click();
+  const density = page.getByRole("group",{name:"Interface density"});
+  await expect(density.getByRole("button",{name:"Full"})).toHaveAttribute("aria-pressed","true");
+  await density.getByRole("button",{name:"Compact"}).click();
+  await expect(page.locator("html")).toHaveAttribute("data-density","compact");
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  await page.reload();
+  const sidebar = page.getByLabel("Workspace navigation",{exact:true});
+  const row = sidebar.getByRole("button",{name:"Retry policy",exact:true});
+  const pr = row.getByRole("img",{name:"Merged pull request #50"});
+  await expect(pr).toBeVisible();
+  const projectRow = sidebar.getByRole("button",{name:"Juniper SDK",exact:true});
+  const add = sidebar.getByRole("button",{name:"New chat in Juniper SDK"});
+  await page.mouse.move(760,400);
+  await expect(add).toHaveCSS("opacity","0");
+  await expect(row.locator(".chat-tree-age")).toBeHidden();
+  const gap = () => pr.evaluate(el=>el.closest("button")!.getBoundingClientRect().right-el.getBoundingClientRect().right);
+  expect(await gap()).toBeLessThanOrEqual(12);
+  await page.screenshot({path:info.outputPath("compact.png")});
+  await row.hover();
+  const actions = sidebar.getByRole("button",{name:"Chat actions",exact:true});
+  await expect(actions).toHaveCSS("opacity","1");
+  await expect.poll(async () => (await actions.boundingBox())!.x -
+    (await pr.evaluate(el=>el.getBoundingClientRect().right))).toBeGreaterThanOrEqual(0);
+  await actions.click();
+  await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+  await page.screenshot({path:info.outputPath("compact-actions.png")});
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"More toolbar actions"}).click();
+  await expect(page.getByRole("dialog",{name:"More toolbar actions"}).getByRole("button",{name:"Chat settings"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await projectRow.hover();
+  await expect(add).toHaveCSS("opacity","1");
+  await page.mouse.move(760,400);
+  await projectRow.focus();
+  await expect(add).toHaveCSS("opacity","1");
+  await sidebar.getByRole("button",{name:"More",exact:true}).click();
+  await expect(page.getByRole("menuitem",{name:"Watches"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await sidebar.locator(".sidebar-list-title").hover();
+  await sidebar.getByRole("button",{name:"Recent chats",exact:true}).click();
+  await expect(sidebar.getByRole("region",{name:"Recent chats"})).toBeVisible();
+  const recent = sidebar.getByRole("img",{name:"Merged pull request #50"});
+  await expect(recent).toBeVisible();
+  expect(await recent.evaluate(el=>el.closest("button")!.getBoundingClientRect().right-el.getBoundingClientRect().right)).toBeLessThanOrEqual(12);
+});

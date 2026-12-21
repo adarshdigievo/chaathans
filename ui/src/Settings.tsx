@@ -4,6 +4,7 @@ import { ReportedAllowance } from "./UsageIndicator";
 import { DestinationField, projectChoices } from "./DestinationField";
 import { ExperimentCoverage } from "./ProjectExperiments";
 import { ComputerBrowserSettings } from "./ComputerBrowserSettings";
+import { AutoArchiveSettings } from "./AutoArchiveSettings";
 import { About } from "./About";
 import { AvailabilityButton, EveningReminder } from "./Availability";
 import { AppearanceChoices } from "./AppearanceChoices";
@@ -26,6 +27,7 @@ import { reviewerProfiles } from "./types";
 import { ExtensionSettings, type ToolPreset } from "./Extensions";
 import { CompanionSettings,CompanionsIcon } from "./Companions";
 import {
+Archive,
 BookOpen,
 CodeXml,
 Box,
@@ -644,6 +646,7 @@ export function Settings({
     ["Appearance", Palette],
     ["Agents", Layers],
     ["Workspace", Settings2],
+    ["Auto-archive", Archive],
     ["Memory", BookOpen],
     ["Extensions", Box],
     ["Computer & browser", Monitor],
@@ -717,6 +720,8 @@ export function Settings({
               </Row>
             </>
           )}
+          {tab === "Auto-archive" && <AutoArchiveSettings preferences={pref} save={save} busy={busy}
+            sync={a.sync} open={()=>a.go({view:"archive"})}/>}
           {tab === "Agents" && (
             <div className="agents-settings">
               <section className="agent-settings-section" aria-labelledby="chat-defaults">
