@@ -760,12 +760,21 @@ function ReviewAction({run, data, changed, labeled}: {run: Run; data: State; cha
   </>;
 }
 
-export function DraftRestoreProblem({draft}: {draft: ReturnType<typeof useDraftFiles>}) {
+export function DraftRestoreProblem({draft, text, update}: {
+  draft: ReturnType<typeof useDraftFiles>; text: string; update: (value:string) => void;
+}) {
   if (!draft.restoreFailed) return null;
+  function discard() {
+    const blocks = reviewedBlocks(text);
+    if (blocks.some(block => block.fileKey)) {
+      update(composeReviewed(editableProse(text),blocks.filter(block => !block.fileKey).map(block => block.raw)));
+    }
+    draft.discardAttachments();
+  }
   return <p role="alert" className="meta">
     Could not load all draft attachments.{" "}
     <button type="button" className="text-button" onClick={draft.retryRestore}>Retry loading attachments</button>{" "}
-    <button type="button" className="text-button" onClick={draft.discardAttachments}>Discard draft attachments</button>
+    <button type="button" className="text-button" onClick={discard}>Discard draft attachments</button>
   </p>;
 }
 
@@ -2157,7 +2166,7 @@ export function Composer({
           </div>
         </div>
       </div>
-      <DraftRestoreProblem draft={draft}/>
+      <DraftRestoreProblem draft={draft} text={draftText} update={update}/>
       {draft.storageError && <p role="status" className="meta">{draft.storageError}</p>}
       {error && (
         <p role="alert" className="inline-error">

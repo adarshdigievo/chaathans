@@ -109,7 +109,7 @@ function SideComposer({id, running, changed, focusRequest, openChat}: {id: strin
   const sendLabel = running ? "Queue side message" : "Send side message";
   return <form className="side-chat-compose" onSubmit={e => {e.preventDefault(); void submit();}}>
     {error && <p className="side-chat-error" role="alert">{error}</p>}
-    <DraftRestoreProblem draft={draft}/>
+    <DraftRestoreProblem draft={draft} text={text} update={edit}/>
     {draft.files.length > 0 && <p className="side-draft-files" role="status">
       {draft.files.length === 1 ? draft.files[0].file.name : draft.files.length + " files"} attached.{" "}
       <button type="button" className="text-button" onClick={() => openChat(id)}>Open in main view to send</button>

@@ -1655,6 +1655,24 @@ test("Appshot distinguishes Mac picker cancellation from a restricted named capt
   await expect(settings).toBeHidden();
 });
 
+test("discarding an unrestorable Appshot removes only the file-bound draft block", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const message = page.getByRole("textbox",{name:"Message",exact:true});
+  const send = page.getByRole("button",{name:"Send message",exact:true});
+  for (const prose of ["Keep this note.", ""]) {
+    await page.evaluate(text => {
+      const block = "[Reviewed attachment]\nScreenshot\n[Chaathans draft file: missing]\n[/Reviewed attachment]";
+      localStorage.setItem("chaathans.draft.new-general",text ? text + "\n\n" + block : block);
+      localStorage.setItem("chaathans.draft-file-keys.new-general",JSON.stringify(["missing"]));
+    },prose);
+    await page.reload();
+    await page.getByRole("button",{name:"Discard draft attachments"}).click();
+    await expect(message).toHaveValue(prose);
+    await expect(send).toBeEnabled({enabled:!!prose});
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("chaathans.draft.new-general") || "")).toBe(prose);
+  }
+});
+
 test("Appshot attaches a reviewed image to an unsent draft without creating a chat", async ({page, workspace}) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "mediaDevices", {configurable:true,value:{getDisplayMedia: () => {

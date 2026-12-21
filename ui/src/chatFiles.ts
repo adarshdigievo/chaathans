@@ -110,7 +110,12 @@ export function useDraftFiles(scope: string) {
     }).finally(() => { if (live) setReady(true); });
     return ()=>{live=false;};
   },[scope,attempt]);
-  function retryRestore() { setAttempt(value => value + 1); }
+  function retryRestore() {
+    // Hide the old retry action in the click's commit, before starting the next read.
+    setReady(false);
+    setRestoreFailed(false);
+    setAttempt(value => value + 1);
+  }
   async function replace(next: DraftFile[]) {
     setFiles(next);
     try { await write(scope,next); }
