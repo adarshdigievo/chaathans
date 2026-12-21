@@ -1489,6 +1489,33 @@ test("large project trees remember folder choices and distinguish duplicate chec
   await expect(fold).toHaveAttribute("aria-expanded","true");
 });
 
+test("Windows caption buttons leave space for all six project chat tools", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const post = async (path:string,data:object) =>
+    (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+  const project = await post("projects",{path:folder});
+  const chat = await post("chats",{title:"Review this",project_id:project.id});
+  await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+  await page.reload();
+  await page.getByRole("button",{name:"Workspace inspector"}).click();
+  const tools = page.getByRole("group",{name:"Workspace tools"});
+  await expect(tools.getByRole("button")).toHaveCount(6);
+  await page.locator(".with-inspector").evaluate(el => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width","255px");
+    (el as HTMLElement).style.setProperty("--inspector-width","520px");
+  });
+  const scope = page.locator(".inspector-heading .eyebrow");
+  const files = tools.getByRole("button",{name:"Files",exact:true});
+  await expect(scope).toBeVisible();
+  const label = (await scope.boundingBox())!;
+  const firstTool = (await files.boundingBox())!;
+  expect(label.x + label.width).toBeLessThanOrEqual(firstTool.x);
+  expect(firstTool.y).toBeGreaterThanOrEqual(40);
+});
+
 test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const folder = join(workspace.dir,"Sample");
