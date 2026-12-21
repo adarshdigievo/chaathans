@@ -360,7 +360,7 @@ def test_revisions_keep_accepted_steering_inputs_and_original_guidance(tmp_path,
                 assert "parser rule" in task_context(store, run, chat)[1]
 
 
-@pytest.mark.parametrize("change", ["disable", "newer"])
+@pytest.mark.parametrize("change", ["disable", "newer", "project_review", "workspace_review", "ask"])
 def test_revision_rechecks_freshness_after_snapshot(tmp_path, monkeypatch, change):
     from threading import Event
     from chaathans import acp_workspace
@@ -383,6 +383,11 @@ def test_revision_rechecks_freshness_after_snapshot(tmp_path, monkeypatch, chang
             assert entered.wait(10)
             if change == "disable":
                 http.patch(project_path, json={"review_loop": {"enabled": False}}).raise_for_status()
+            elif change == "ask":
+                http.patch("/api" + path, json={"permission_mode": "ask"}).raise_for_status()
+            elif change in {"project_review", "workspace_review"}:
+                target = project_path if change == "project_review" else "/api/preferences"
+                http.patch(target, json={"file_edits": "review"}).raise_for_status()
             else:
                 post(http, path + "/messages", {"content": "Newer", "mode": "queue"})
         finally:

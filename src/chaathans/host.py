@@ -2636,9 +2636,17 @@ class Host:
 
             # Snapshotting yields to the owner. A new turn or policy change can
             # supersede this correction while the project is being read.
-            if revision and (reason := review_loop.stop_reason(self, parent)):
-                self.finish(run, "cancelled", reason, started_at=None)
-                return
+            if revision:
+                reason = review_loop.stop_reason(self, parent)
+                if not reason and permission_modes.for_retry(title_chat, run) != mode:
+                    reason = "Chat permissions changed while preparing this revision."
+                if not reason and project and file_edits != "review":
+                    current = store.get("project", run["project_id"])
+                    if (current.get("file_edits") or self.preferences().get("file_edits")) == "review":
+                        reason = "File edits now require review."
+                if reason:
+                    self.finish(run, "cancelled", reason, started_at=None)
+                    return
             try:
                 result = await dispatch(
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
