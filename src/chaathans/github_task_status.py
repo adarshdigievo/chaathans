@@ -102,10 +102,10 @@ def commit_sha(value):
     return None
 
 
-def revision_writers(store, sensor, watch, runs):
-    """Private revisions of a watched draft have their own immutable source records."""
+def revision_writers(store, sensor, watch, runs, *, closed):
+    """Closure covers all verified revisions of this PR. A new head supersedes only the observed revision."""
     revision = commit_sha(sensor.get("revision"))
-    if revision is None:
+    if not closed and revision is None:
         return set()
     sources = {
         s["id"] for s in store.items("github_feedback_source", chat_id=sensor["chat_id"])
@@ -113,13 +113,13 @@ def revision_writers(store, sensor, watch, runs):
         and s.get("remote_kind") == "pr" and s.get("subject_number") == sensor["subject_number"]
         and str(s.get("repository")).casefold() == sensor["repository"].casefold()
         and str(s.get("account")).casefold() == watch["account"].casefold()
-        and commit_sha(s.get("revision")) == revision
+        and (source_revision := commit_sha(s.get("revision"))) and (closed or source_revision == revision)
     }
     return {r["id"] for r in runs if r.get("github_feedback_approval_id") and r.get("source_run_id") in sources
             and r.get("project_id") == sensor["project_id"]}
 
 
-def resolve(store, sensor, reason, stamp, *, revision_expired=False, replacement=None, cancelled=None):
+def resolve(store, sensor, reason, stamp, *, closed_pr=False, replacement=None, cancelled=None):
     chat_id = sensor["chat_id"]
     chat = store.get("chat", chat_id)
     if chat.get("archived") or chat.get("project_id") != sensor["project_id"]:
@@ -128,8 +128,8 @@ def resolve(store, sensor, reason, stamp, *, revision_expired=False, replacement
     runs = store.items("run", chat_id=chat_id)
     assessments = [r for r in runs if r.get("source_run_id") == sensor["id"]]
     writers = {sensor["id"], *(r["id"] for r in assessments)}
-    if revision_expired:
-        writers.update(revision_writers(store, sensor, watch, runs))
+    if closed_pr or replacement:
+        writers.update(revision_writers(store, sensor, watch, runs, closed=closed_pr))
     expired = set()
     for a in store.items("approval", chat_id=chat_id):
         # Held drafts must not return to the inbox when a delayed reviewer finishes.
@@ -221,12 +221,12 @@ async def refresh(store, stamp):
                     continue
                 label = "Pull request" if sensor["remote_kind"] == "pr" else "Issue"
                 if state in {"merged", "closed"}:
-                    resolve(store, sensor, f"{label} {state} on GitHub.", stamp, revision_expired=sensor["remote_kind"] == "pr",
+                    resolve(store, sensor, f"{label} {state} on GitHub.", stamp, closed_pr=sensor["remote_kind"] == "pr",
                             cancelled=cancelled)
                 elif sensor.get("github_work") in {"pr_review", "feedback_fix"} and (current := commit_sha(head)):
                     if (revision := commit_sha(sensor.get("revision"))) and revision != current:
                         resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp,
-                                revision_expired=True, replacement=current, cancelled=cancelled)
+                                replacement=current, cancelled=cancelled)
                     elif sensor["github_work"] == "pr_review" and reviewed and reviewed >= datetime.fromisoformat(sensor["created_at"]):
                         resolve(store, sensor, "You reviewed this revision on GitHub.", stamp, cancelled=cancelled)
     return cancelled
