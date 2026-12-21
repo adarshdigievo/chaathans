@@ -98,7 +98,7 @@ def test_existing_project_requires_owner_choice_and_preserves_scope(tmp_path, mo
     driver = Agent()
     monkeypatch.setattr(chat_projects, "projects_root", lambda: tmp_path / "projects")
     with client(tmp_path / "state", driver) as http:
-        target = project(http, tmp_path)
+        target = project(http, tmp_path, name="R&D (C++)")
         chat = post(http, "/chats", {"provider": "copilot"})["id"]
         store = http.app.state.host.store
         watch = post(http, "/watches", {"kind": "schedule", "chat_id": chat,

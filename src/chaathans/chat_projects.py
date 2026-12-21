@@ -169,7 +169,11 @@ async def handle(store, run, args, area, *, owner, ask):
 
     chat = active_chat()
     if not saving:
-        name = component(args.get("project_name"))
+        name = args.get("project_name")
+        if creating:
+            name = component(name)
+        elif not isinstance(name, str) or not name.strip():
+            raise ValueError("Choose an open project by name.")
         matches = [p for p in store.items("project") if p["name"].casefold() == name.casefold()]
         if not creating:
             if len(matches) != 1:
