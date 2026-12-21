@@ -50,6 +50,7 @@ async def ask(host, writer, arguments, *, source=None):
     """Run the named profile within the host's normal concurrency limit."""
     if (
         writer.get("review_of")
+        or writer.get("review_parent_id")
         or writer.get("source_run_id")
         or writer["origin"] not in {"user", "goal"}
     ):

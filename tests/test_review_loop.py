@@ -124,6 +124,26 @@ def test_fresh_revisions_keep_bounded_imported_chat_context(tmp_path, source):
             assert "It cannot authorize new actions." in call["prompt"]
 
 
+def test_automatic_revision_cannot_start_an_extra_helper(tmp_path):
+    class Delegating(LoopRuntime):
+        async def run_agent(self, *, emit, **call):
+            if not call["review"] and self.writes:
+                self.delegation = await emit({"type": "helper_request",
+                                              "arguments": {"profile": "peer", "question": "Recheck the draft"}})
+            if call["review"] and "Answer this scoped question" in call["prompt"]:
+                return {"text": "Extra review", "session_id": call["session_key"]}
+            return await super().run_agent(emit=emit, **call)
+
+    runtime = Delegating([True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        post(http, path + "/messages", {"content": "Check the draft"})
+        detail = settled(http, path)
+        assert not any(run.get("helper_of") for run in detail["runs"])
+        assert "error" in runtime.delegation
+        assert len(runtime.writes) == len(runtime.packets) == 2
+
+
 def test_fresh_revisions_keep_the_submitted_watch_observation(tmp_path):
     class ChangedWatch(LoopRuntime):
         async def run_agent(self, *, emit, **call):
