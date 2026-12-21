@@ -670,6 +670,26 @@ test.describe("project sidebar visibility", () => {
     await recent.getByRole("button",{name:/Show more/}).click();
     await expect(recent.locator(".chat-tree-row")).toHaveCount(10);
   });
+  test("slash commands stay active on menu padding and return with dialog focus", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button",{name:/^New chat/}).first().click();
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    const commands = page.getByRole("listbox",{name:"Chat commands"});
+    await message.fill("/");
+    await expect(commands).toBeVisible();
+    await page.locator(".composer-command-menu").click({position:{x:10,y:2}});
+    await expect.soft(message).toBeFocused({timeout:1500});
+    await expect.soft(commands).toBeVisible({timeout:1500});
+    await message.focus();
+    await page.keyboard.press("Control+k");
+    await expect(commands).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(message).toBeFocused();
+    await expect(commands).toBeVisible();
+    await message.press("ArrowDown");
+    await expect(commands.getByRole("option").nth(1)).toHaveAttribute("aria-selected","true");
+  });
+
   test("slash options clear on outside interaction without losing the draft", async ({page,workspace}) => {
     await page.goto(workspace.url);
     await page.getByRole("button",{name:"Organize my sidebar",exact:true}).click();

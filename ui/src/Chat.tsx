@@ -1900,6 +1900,20 @@ export function Composer({
     name => name.slice(1).toLowerCase().includes(invocation.slice(1).toLowerCase()))) : [];
   // Losing focus hides suggestions without treating an unknown command as literal text.
   const [messageFocused, setMessageFocused] = useState(false);
+  useLayoutEffect(() => {
+    // Native events also fire when a closing dialog restores focus during React's commit.
+    const message = input.current;
+    if (!message) return;
+    const focus = () => setMessageFocused(true);
+    const blur = () => setMessageFocused(false);
+    setMessageFocused(message === document.activeElement);
+    message.addEventListener("focus", focus);
+    message.addEventListener("blur", blur);
+    return () => {
+      message.removeEventListener("focus", focus);
+      message.removeEventListener("blur", blur);
+    };
+  }, []);
   const showCommands = messageFocused && !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
   const position = Math.min(highlight,Math.max(0, options.length-1));
   async function openHost(command: HostCommand, args: string) {
@@ -2062,8 +2076,6 @@ export function Composer({
           aria-label="Message"
           readOnly={restoring}
           aria-busy={restoring || undefined}
-          onFocus={() => setMessageFocused(true)}
-          onBlur={() => setMessageFocused(false)}
           aria-autocomplete={showCommands ? "list" : ghost ? "inline" : undefined}
           aria-controls={showCommands ? commandListId : undefined}
           aria-activedescendant={showCommands && options.length ? commandListId + "-" + position : undefined}
@@ -2078,8 +2090,6 @@ export function Composer({
           onChange={(e) => {
             const value = e.target.value;
             if (selectedNative && value.split(/\s+/,1)[0] !== selectedNative.invocation) selectNative(null);
-            // A dialog can restore DOM focus while React is committing the close.
-            setMessageFocused(e.currentTarget === document.activeElement);
             setCommandsClosed(false); setHighlight(0);
             update(composeReviewed(value,blocks.map(block=>block.raw)));
           }}

@@ -76,11 +76,11 @@ export function CommandList({id, rows, active, pick, pending, detail}: {
     observer.observe(menu);
     return () => observer.disconnect();
   }, [id, active]);
-  return <div ref={panel} className="composer-command-menu">
+  return <div ref={panel} className="composer-command-menu" onMouseDown={event => event.preventDefault()}>
     <div role="listbox" aria-label="Chat commands" id={id}>
       {rows.map((row,index) => <button type="button" role="option" key={row.source + row.invocation} id={id + "-" + index}
         aria-selected={index === active} aria-disabled={!!row.disabled} tabIndex={-1}
-        onMouseDown={event => event.preventDefault()} onClick={() => { if (!row.disabled) pick(row); }}>
+        onClick={() => { if (!row.disabled) pick(row); }}>
         <span><strong>{row.invocation}</strong><small>{row.disabled || row.description}</small></span>
         <span className="command-source">{row.source}</span>
       </button>)}
