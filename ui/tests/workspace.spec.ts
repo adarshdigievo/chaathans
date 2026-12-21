@@ -491,6 +491,42 @@ test.describe("streamed chat chronology", () => {
 });
 test.describe("workspace recovery", () => {
   test.use({fixtureAgent: true});
+  test("diff discussions append while a saved chat is opening", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    const folder = join(workspace.dir,"Project");
+    await mkdir(folder);
+    const project = await (await page.request.post(host+"/api/projects",{data:{path:folder}})).json();
+    const chat = await (await page.request.post(host+"/api/chats",{data:{project_id:project.id,title:"Review"}})).json();
+    const key = "chaathans.draft."+chat.id;
+    await page.evaluate(key => localStorage.setItem(key,"My notes"),key);
+    await page.route("**/api/projects/"+project.id+"/changes",route=>route.fulfill({json:{
+      is_git:true, groups:{unstaged:[{path:"example.txt",status:"M"}]},
+    }}));
+    await page.route("**/api/projects/"+project.id+"/diff?*",route=>route.fulfill({json:{
+      path:"example.txt",content:"@@ -1 +1 @@\n-one\n+two\n@@ -20 +20 @@\n-three\n+four",
+    }}));
+    let resume!: () => void;
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/api/chats/"+chat.id, async route=>{await held;await route.continue();});
+    try {
+      await page.goto(host+"/#/chat?id="+chat.id);
+      await page.reload();
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await page.getByRole("button",{name:"Open project diff",exact:true}).click();
+      const changes = page.getByRole("region",{name:"Project changes"});
+      await changes.getByRole("button",{name:/example\.txt/}).click();
+      for (const hunk of ["0","1"]) {
+        await changes.getByLabel("Diff hunk").selectOption(hunk);
+        await changes.getByRole("button",{name:"Discuss hunk"}).click();
+      }
+    } finally {
+      resume();
+    }
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    await expect(message).toHaveValue(/^My notes[\s\S]+\+two[\s\S]+\+four/);
+  });
+
   test("a rejected first message survives reload before its transcript arrives", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const host = new URL(page.url()).origin;

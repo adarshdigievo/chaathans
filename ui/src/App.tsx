@@ -835,11 +835,28 @@ export function App() {
     setToast("Chat restored");
     void sync();
   }
+  function appendChatDraft(id: string, text: string) {
+    if (route.view === "chat" && route.id === id && hasTranscript) {
+      setSeed({key: Date.now(), text, appendTo:id});
+      return;
+    }
+    // The composer cannot consume a seed yet. Keep every selection, even on reload.
+    const key = "chaathans.draft." + id;
+    try {
+      const saved = draftStorage.getItem(key) || "";
+      const separator = !saved || saved.endsWith("\n\n") ? "" : saved.endsWith("\n") ? "\n" : "\n\n";
+      draftStorage.setItem(key, saved + separator + text);
+      restoredFocus.current = id;
+    } catch {
+      setToast("Could not add this selection to the saved draft. Try again when the chat opens.");
+    }
+  }
   function appendProjectDraft(text: string) {
     if (!project) return;
     const existing = route.view === "chat" && chat?.project_id === project.id && !chat.archived ? chat : undefined;
-    if (!existing && route.view !== "new") go({ view: "new", project: project.id });
-    setSeed({ key: Date.now(), text, appendTo: existing?.id || "new-" + project.id });
+    if (existing) return appendChatDraft(existing.id, text);
+    if (route.view !== "new") go({ view: "new", project: project.id });
+    setSeed({ key: Date.now(), text, appendTo: "new-" + project.id });
   }
   const projectOrder = listOptions("projects", data.preferences);
   const chatOrder = listOptions("chats", data.preferences);
@@ -885,7 +902,7 @@ export function App() {
       if (!target) return;
       if (target.archived) { setToast("Restore this chat before adding a draft."); return; }
       go({ view: "chat", id: chatId });
-      setSeed({ key: Date.now(), text, appendTo: chatId });
+      appendChatDraft(chatId, text);
     }}>
     <div
       className={
