@@ -1789,6 +1789,9 @@ class Session:
                 pr_tools.update(("run_pr_tests", "read_pr_file"))
             elif verified_pr and self.background and not self.review and self.extensions.get("pr_files"):
                 pr_tools.add("read_pr_file")
+            if (self.provider == "antigravity" and kind == "other" and "read_pr_file" in pr_tools
+                    and title == "Run mcp_chaathans-workspace_read_pr_file"):
+                return grant_once
             if (self.provider == "claude" and claude.get("mcpServer", {}).get("name") == "chaathans-workspace"
                     and any(claude.get("toolName") in (name, "mcp__chaathans-workspace__" + name) for name in pr_tools)):
                 return grant_once
