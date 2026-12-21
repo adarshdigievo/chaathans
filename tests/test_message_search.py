@@ -240,6 +240,28 @@ def test_search_matches_decomposed_filenames_and_long_prefixes(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("portable", [True, False])
+@pytest.mark.parametrize("mixed", ["보고서", "보고서", "ガイト\u3099", "カ\u3099イド", "작업"])
+def test_search_mixed_normalization_filenames(tmp_path, monkeypatch, portable, mixed):
+    import unicodedata
+    from chaathans import message_search
+
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda _db: False)
+    db = Store(tmp_path)
+    try:
+        chat = db.add("chat", title="Files")
+        name = unicodedata.normalize("NFC", mixed)
+        msg = db.add("message", chat_id=chat["id"], role="user", content="old " * 110 + mixed + ".txt")
+        for i in range(12):
+            db.add("message", chat_id=chat["id"], role="user", content=f"{mixed[0]} other {i}")
+        for query in (mixed, name, unicodedata.normalize("NFD", mixed)):
+            hit, = search(db, query)
+            assert hit["message_id"] == msg["id"] and name + ".txt" in hit["snippet"]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("portable", [True, False])
 def test_search_keeps_prefixes_that_fit_across_many_short_words(tmp_path, monkeypatch, portable):
     from chaathans import message_search
 

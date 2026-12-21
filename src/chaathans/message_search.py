@@ -97,10 +97,22 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
     # unicode61 indexes the original code points. A filename pasted from macOS
     # can contain decomposed Hangul or kana even when the search term is NFC.
     def prefix(term):
-        decomposed = unicodedata.normalize("NFD", term)
-        if decomposed == term:
+        # A pasted filename may mix composed and decomposed syllables.
+        # Probe the index up to the next variable character, then verify
+        # the entire folded prefix in SQL before applying the result limit.
+        forms = [unicodedata.normalize("NFD", char) for char in term]
+        changes = [i for i, form in enumerate(forms) if form != term[i]]
+        if not changes:
             return f'"{term}"*'
-        return f'("{term}"* OR "{decomposed}"*)'
+        first = changes[0]
+        stop = changes[1] if len(changes) > 1 else len(term)
+        # Intermediate compositions include a Hangul LV plus a separate T.
+        form = forms[first]
+        variants = dict.fromkeys(
+            unicodedata.normalize("NFC", form[:i]) + form[i:] for i in range(len(form), -1, -1)
+        )
+        probes = (term[:first] + variant + term[first+1:stop] for variant in variants)
+        return "(" + " OR ".join(f'"{probe}"*' for probe in probes) + ")"
 
     match = " AND ".join(prefix(t) for t in tokens)
     scope = " AND json_extract(c.data,'$.project_id')=? AND c.id!=?" if project_id else ""
