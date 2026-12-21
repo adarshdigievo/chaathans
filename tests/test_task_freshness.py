@@ -162,6 +162,58 @@ def test_revised_pr_drafts_expire_only_for_the_verified_target(tmp_path, monkeyp
         assert all(s.get("approval", item["id"]) == item for item in other)
 
 
+@pytest.mark.parametrize("observed", ["B", "c", "closed"])
+def test_feedback_dispatch_reconciles_a_poll_during_material_fetch(tmp_path, monkeypatch, observed):
+    from chaathans import github_roles, pr_checks, proactive_freshness
+
+    with closing(Store(tmp_path)) as s:
+        chat = s.add("chat", origin="watch", project_id="p", archived=False)
+        watch = s.add("watch", project_id="p", enabled=True, account="me", repository="org/lib")
+        scope = dict(chat_id=chat["id"], watch_id=watch["id"], origin="watch", github_work="feedback_fix")
+        source = s.add("run", **scope, project_id="p", provider="github-inbox", status="completed",
+                       repository="org/lib", remote_kind="pr", subject_number=7, revision="a"*40, evidence=[])
+        writer = s.add("run", **scope, project_id="p", source_run_id=source["id"], status="running")
+        row = {"number":7, "html_url":"https://github.com/org/lib/pull/7", "state":"open", "head":{"sha":"b"*40}}
+
+        def read(url):
+            if url == "/user":
+                return {"login":"me"}, {}
+            assert url == "/repos/org/lib/pulls/7"
+            return dict(row), {}
+
+        async def prepare():
+            loop = asyncio.get_running_loop()
+
+            def fetch(*args, **kwargs):
+                if observed == "closed":
+                    row["state"] = "closed"
+                else:
+                    row["head"] = {"sha":observed*40}
+                poll = github_task_status.refresh(s, now())
+                asyncio.run_coroutine_threadsafe(poll, loop).result(timeout=10)
+                return [], {}, "b"*40
+
+            async def skip_checkout(*args):
+                pass
+
+            monkeypatch.setattr(github_inbox, "gh_json", read)
+            monkeypatch.setattr(github_roles, "pull_material", fetch)
+            monkeypatch.setattr(pr_checks, "prepare_review_source", skip_checkout)
+            await pr_checks.prepare(s, writer)
+
+        if observed == "B":
+            asyncio.run(prepare())
+            saved = s.get("run", source["id"])
+            assert saved["revision"] == "b"*40
+            assert not proactive_freshness.revision_reason(saved, watch)
+        else:
+            with pytest.raises(SourceError):
+                asyncio.run(prepare())
+            saved = s.get("run", source["id"])
+            assert saved["revision"] == "a"*40
+            assert proactive_freshness.revision_reason(saved, watch)
+
+
 def test_refresh_does_not_retire_a_reassessment_that_changed_head_during_poll(tmp_path, monkeypatch):
     with closing(Store(tmp_path)) as s:
         chat = s.add("chat", origin="watch", project_id="p", archived=False)

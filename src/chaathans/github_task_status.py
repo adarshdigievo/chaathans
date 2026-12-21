@@ -119,7 +119,7 @@ def revision_writers(store, sensor, watch, runs):
             and r.get("project_id") == sensor["project_id"]}
 
 
-def resolve(store, sensor, reason, stamp, *, revision_expired=False, cancelled=None):
+def resolve(store, sensor, reason, stamp, *, revision_expired=False, replacement=None, cancelled=None):
     chat_id = sensor["chat_id"]
     chat = store.get("chat", chat_id)
     if chat.get("archived") or chat.get("project_id") != sensor["project_id"]:
@@ -138,7 +138,8 @@ def resolve(store, sensor, reason, stamp, *, revision_expired=False, cancelled=N
             store.update("approval", a["id"], status="stale", decided_at=stamp, description=reason)
             expired.add(a["id"])
     return_digest.retire_items(store, expired)
-    store.update("run", sensor["id"], github_outdated_reason=reason, touch=False)
+    store.update("run", sensor["id"], github_outdated_reason=reason,
+                 github_replacement_revision=replacement, touch=False)
     for run in assessments:
         # A saved question otherwise blocks archival forever, even after the PR merged.
         if (run.get("status") == "waiting" and (run.get("question") or {}).get("kind") == "elicitation"
@@ -224,8 +225,8 @@ async def refresh(store, stamp):
                             cancelled=cancelled)
                 elif sensor.get("github_work") in {"pr_review", "feedback_fix"} and (current := commit_sha(head)):
                     if (revision := commit_sha(sensor.get("revision"))) and revision != current:
-                        resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp, revision_expired=True,
-                                cancelled=cancelled)
+                        resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp,
+                                revision_expired=True, replacement=current, cancelled=cancelled)
                     elif sensor["github_work"] == "pr_review" and reviewed and reviewed >= datetime.fromisoformat(sensor["created_at"]):
                         resolve(store, sensor, "You reviewed this revision on GitHub.", stamp, cancelled=cancelled)
     return cancelled
