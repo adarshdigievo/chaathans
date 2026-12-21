@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from chaathans import github_inbox, github_roles, github_task_status
 from chaathans.store import now
 from test_core_api import Runtime, client, post, project
@@ -691,7 +693,8 @@ def test_workspace_and_manual_checks_report_shared_reset_without_moving_other_cu
         assert restored["role_cursors"] == cursor
 
 
-def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwriting_original(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retired_question", [False, True])
+def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwriting_original(tmp_path, monkeypatch, retired_question):
     gh = Github()
     author = {"login": "reviewer"}
     discussion = f"https://api.github.com/repos/{gh.repo}/issues/7"
@@ -730,6 +733,15 @@ def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwr
         sensor_path = "/api/runs/" + first["source_run_id"]
         original = http.get(sensor_path).json()
         gh.head = "e" * 40
+        if retired_question:
+            store = http.app.state.host.store
+            store.update("run", first["source_run_id"], manual_trigger=False)
+            store.update("run", first["id"], status="waiting", manual_trigger=False,
+                         question={"kind": "elicitation", "id": "question"})
+            http.portal.call(github_task_status.refresh, store, now())
+            assert store.get("run", first["id"])["status"] == "cancelled"
+            assert store.get("run", original["id"])["github_resolved"]
+            http.patch(f"/api/chats/{first['chat_id']}", json={"archived":False}).raise_for_status()
         rerun = post(http, f"/runs/{first['id']}/retry")["run"]
         assert rerun["source_run_id"] != first["source_run_id"]
         assert post(http, f"/runs/{first['id']}/retry")["run"]["id"] == rerun["id"]

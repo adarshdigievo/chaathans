@@ -1018,7 +1018,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                         return {"chat_id": run["chat_id"], "run": db().get("run", prior)}
                     watch = db().get("watch", run["watch_id"])
                     sensor = db().get("run", run["source_run_id"])
-                    if reassess:
+                    # A retry after retirement must be polled independently of the resolved source.
+                    if reassess or (run.get("github_work") == "feedback_fix" and
+                                    (sensor.get("github_resolved") or sensor.get("github_outdated_reason"))):
                         chat = db().get("chat", run["chat_id"])
                         if (chat.get("archived") or chat.get("project_id") != watch.get("project_id")
                                 or sensor.get("project_id") != chat["project_id"] or sensor.get("watch_id") != watch["id"]
