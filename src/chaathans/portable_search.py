@@ -73,7 +73,7 @@ def rows(db, tokens, scope="", scope_values=()):
     """, (*params, *scope_values))
 
 
-def _word_starts(source, folded, starts):
+def word_starts(source, folded, starts):
     if not starts:
         yield from (match.start() for match in re.finditer(r"[^\W_]+", folded))
         return
@@ -109,7 +109,7 @@ def excerpt(body, prefixes, query, starts=()):
         terms = set(prefixes)
         latest = {}
         start = end = None
-        for index in _word_starts(source, folded, starts):
+        for index in word_starts(source, folded, starts):
             if not folded.startswith(prefixes, index):
                 continue
             if start is None:

@@ -21,19 +21,16 @@ def has_fts5(db):
         raise
 
 
-def _fts_has_prefix(body, term):
-    if portable_search.has_prefix(body, term):
-        return True
-    # unicode61 may start a token immediately after a combining mark.
-    # Folding removes that mark, so retain its position when checking that
-    # the decomposed phrase is contiguous rather than two separate words.
-    folded = portable_search.normalized(body)
-    if term not in folded:
+def _fts_prefixes_match(body, starts, required):
+    # Only unicode61 knows which combining marks create a new token.
+    # Check full words at its actual hits, including on short messages.
+    if not starts:
         return False
-    offset = 0
-    for char in body:
-        offset += len(portable_search.normalized(char))
-        if unicodedata.combining(char) and folded.startswith(term, offset):
+    folded = portable_search.normalized(body)
+    missing = set(required)
+    for index in portable_search.word_starts(body, folded, starts):
+        missing = {term for term in missing if not folded.startswith(term, index)}
+        if not missing:
             return True
     return False
 
@@ -42,7 +39,6 @@ def install(db):
     if not has_fts5(db):
         portable_search.install(db)
         return False
-    db.create_function("chaathans_has_prefix", 2, _fts_has_prefix, deterministic=True)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='index_message_insert'").fetchone():
         return True
     try:
@@ -99,7 +95,7 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
     def prefix(term):
         # A pasted filename may mix composed and decomposed syllables.
         # Probe the index up to the next variable character, then verify
-        # the entire folded prefix in SQL before applying the result limit.
+        # the entire folded prefix before applying the result limit.
         forms = [unicodedata.normalize("NFD", char) for char in term]
         changes = [i for i, form in enumerate(forms) if form != term[i]]
         if not changes:
@@ -121,34 +117,28 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
         # Side questions are private to their conversation unless the owner explicitly attaches them.
         scope += " AND (json_extract(c.data,'$.parent_chat_id') IS NULL OR c.id=?)"
         scope_values += (agent_chat,)
-    # unicode61 can split a decomposed kana at its combining mark. Reject
-    # spurious multi-word hits before they displace genuine results.
+    required = set()
     if store.uses_fts5:
         marker = secrets.token_hex(16)
-        for term in dict.fromkeys(tokens):
-            if unicodedata.normalize("NFD", term) != term:
-                scope += " AND chaathans_has_prefix(json_extract(m.data,'$.content'),?)"
-                scope_values += (portable_search.normalized(term),)
+        required = {portable_search.normalized(term) for term in tokens
+                    if unicodedata.normalize("NFD", term) != term}
     rows = store.db.execute("""
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
                json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
                AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
                json_extract(m.data,'$.content'),
-               CASE WHEN length(message_index.body) > 320
+               CASE WHEN ? OR length(message_index.body) > 320
                     THEN highlight(message_index, 0, ?, '') END
         FROM message_index
         JOIN objects m ON m.seq=message_index.rowid
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
-    """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
-        (marker, match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+    """ + scope + " ORDER BY message_index.rowid DESC LIMIT ?",
+        (bool(required), marker, match, *scope_values, -1 if required else 12)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
     prefixes = tuple(portable_search.normalized(token) for token in tokens)
     # FTS token windows can hide nearby matches. Use the same character
     # window for both indexes, always redacting before cropping for agents.
-    def excerpt(body, marked):
-        starts = []
-        if marked:
-            starts = [hit.start() - i * len(marker) for i, hit in enumerate(re.finditer(marker, marked))]
+    def excerpt(body, starts):
         if agent_chat:
             if starts:
                 # Redact the original text, never the marked copy. Shift later
@@ -166,9 +156,18 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
             body = SECRET.sub("[redacted]", body)
         return " ".join(portable_search.excerpt(body, prefixes, query, starts).split())
 
-    return [
-        dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
-             snippet=excerpt(snippet, marked))
-        for m, c, role, title, project, answer, snippet, marked in rows
-        if not answer or not elicitation.answer_restriction(json.loads(answer))
-    ]
+    # Stream shortened-probe candidates until twelve genuine hits survive.
+    results = []
+    for m, c, role, title, project, answer, body, marked in rows:
+        if answer and elicitation.answer_restriction(json.loads(answer)):
+            continue
+        starts = []
+        if marked:
+            starts = [hit.start() - i * len(marker) for i, hit in enumerate(re.finditer(marker, marked))]
+        if required and not _fts_prefixes_match(body, starts, required):
+            continue
+        results.append(dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
+                            snippet=excerpt(body, starts)))
+        if len(results) == 12:
+            break
+    return results
