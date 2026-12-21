@@ -305,6 +305,63 @@ def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, schedu
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_claude_adapter_keeps_bearer_off_child_command_line(tmp_path, monkeypatch, scheduled):
+    """Exercise the pinned ACP adapter and SDK, replacing only Claude Code."""
+    from pathlib import Path
+
+    agents = Path(__file__).resolve().parents[1] / "agents"
+    monkeypatch.setenv("CHAATHANS_AGENTS_DIR", str(agents))
+    if not shutil.which("node") or not runtime.entry("claude").is_file():
+        pytest.skip("requires Node and the checkout's agent adapters")
+    for key in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.setenv(key, str(tmp_path))
+    project = tmp_path / "project"
+    project.mkdir()
+    cli = tmp_path / "fixture.js"
+    cli.write_text(r"""
+const fs = require("node:fs");
+const path = require("node:path");
+if (process.argv.includes("--version")) {
+    console.log("2.1.323 (Claude Code)");
+    process.exit(0);
+}
+const token = "fixture-private-value";
+const report = path.join(__dirname, "delivery.json");
+const inArgs = process.argv.some(arg => arg.includes(token));
+fs.writeFileSync(report, JSON.stringify({inArgs}));
+require("node:readline").createInterface({input:process.stdin}).once("line", line => {
+    const inRequest = line.includes("Bearer " + token);
+    fs.writeFileSync(report, JSON.stringify({inArgs, inRequest}));
+    process.exit(1);
+});
+""")
+    monkeypatch.setenv("CHAATHANS_NODE", shutil.which("node"))
+    monkeypatch.setattr(runtime, "executable", lambda provider: str(cli))
+    monkeypatch.setattr(runtime, "provider_status", lambda provider: {"available": True})
+    plugin = runtime.serpapi_plugin
+    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: "fixture-private-value")
+    server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
+              "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
+    extensions = ({"scheduled_research": True, "scheduled_serpapi": server} if scheduled
+                  else {"mcp_servers": [server]})
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", project, tmp_path / "state", scheduled, False, extensions)
+        try:
+            with pytest.raises(AgentError) as error:
+                await asyncio.wait_for(session.open(None, emit), timeout=20)
+            assert (tmp_path / "delivery.json").exists(), str(error.value)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+    assert json.loads((tmp_path / "delivery.json").read_text()) == {"inArgs": False, "inRequest": True}
+
+
 @pytest.mark.parametrize(("with_history", "missing_selector"), [(False, False), (True, False), (False, True)])
 def test_missing_model_refreshes_before_prompt_and_preserves_history(native, with_history, missing_selector):
     root = native["session_dir"]
