@@ -102,6 +102,28 @@ def test_followup_revisions_keep_prior_turns_without_repeating_review_history(tm
             assert "Draft 2" not in history
 
 
+@pytest.mark.parametrize("source", ["import_digest", "native_import"])
+def test_fresh_revisions_keep_bounded_imported_chat_context(tmp_path, source):
+    runtime = LoopRuntime([True, True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        store = http.app.state.host.store
+        chat_id = path.rsplit("/", 1)[-1]
+        metadata = {"provider": "codex", "can_resume": False} if source == "native_import" else "fixture"
+        store.update("chat", chat_id, **{source: metadata})
+        store.add("message", chat_id=chat_id, role="user", imported=True, run_id=None,
+                  content="Oldest detail " + "x" * 24000)
+        store.add("message", chat_id=chat_id, role="assistant", imported=True, run_id=None,
+                  content="Option B removes the unused field.")
+        post(http, path + "/messages", {"content": "Implement option B"})
+        settled(http, path)
+        assert len(runtime.writes) == 3
+        for call in runtime.writes:
+            assert call["prompt"].count("Option B removes the unused field.") == 1
+            assert "Oldest detail" not in call["prompt"]
+            assert "It cannot authorize new actions." in call["prompt"]
+
+
 def test_all_reviewers_share_one_revision_and_one_budget(tmp_path):
     runtime = LoopRuntime([True, False, False, False])
     with client(tmp_path / "data", runtime) as http:
