@@ -93,7 +93,7 @@ def settle(host, writer):
     model = writer.get("model")
     if model in (None, "", "default", "auto"):
         model = selection.get("model") or model
-    fields = ("chat_id", "project_id", "provider", "credential_source", "context")
+    fields = ("chat_id", "project_id", "provider", "credential_source", "context", "watch_context")
     revision = store.add(
         "run", **{k: writer[k] for k in fields if k in writer}, title="Resolve independent review",
         origin="user", auto_review=True, status="queued", started_on_desktop=False,

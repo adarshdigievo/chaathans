@@ -124,6 +124,32 @@ def test_fresh_revisions_keep_bounded_imported_chat_context(tmp_path, source):
             assert "It cannot authorize new actions." in call["prompt"]
 
 
+def test_fresh_revisions_keep_the_submitted_watch_observation(tmp_path):
+    class ChangedWatch(LoopRuntime):
+        async def run_agent(self, *, emit, **call):
+            if call["review"]:
+                store.update("watch", watch["id"], sample_path="later.py", last_error="New observation")
+            return await super().run_agent(emit=emit, **call)
+
+    runtime = ChangedWatch([True, True, False])
+    with client(tmp_path / "data", runtime) as http:
+        path, _ = setup_chat(http, tmp_path)
+        store = http.app.state.host.store
+        chat_id = path.rsplit("/", 1)[-1]
+        store.update("chat", chat_id, origin="watch")
+        watch = store.add("watch", sample_path="original.py", last_error="Unclosed literal",
+                          last_checked_at="2026-01-01T01:00:00Z", enabled=False)
+        store.add("run", chat_id=chat_id, origin="watch", watch_id=watch["id"], status="completed",
+                  evidence=[{"kind": "check", "title": "Parser", "content": "Line 42 failed"}])
+        post(http, path + "/messages", {"content": "Explain the recorded failure"})
+        settled(http, path)
+        assert len(runtime.writes) == 3
+        for call in runtime.writes:
+            assert call["prompt"].count("Line 42 failed") == 1
+            assert "original.py" in call["prompt"] and "Unclosed literal" in call["prompt"]
+            assert "later.py" not in call["prompt"] and "New observation" not in call["prompt"]
+
+
 def test_all_reviewers_share_one_revision_and_one_budget(tmp_path):
     runtime = LoopRuntime([True, False, False, False])
     with client(tmp_path / "data", runtime) as http:
