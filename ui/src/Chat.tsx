@@ -1640,14 +1640,17 @@ function RelatedChats({
   );
 }
 
-// While a transcript loads, the user may start typing in another pane.
-export function canFocusComposer() {
+// Only take focus from the original opener, never from a new keyboard
+// selection or a field the user may be typing in while the transcript loads.
+export function canFocusComposer(opener: Element | null) {
   const active = document.activeElement;
+  if (active && active !== document.body && active !== opener) return false;
   return !active?.closest('[role="dialog"], [role="menu"], textarea, input, select') &&
     !(active instanceof HTMLElement && active.isContentEditable);
 }
 
 export function Composer({
+  openingFocus,
   footerRef,
   signInNotice,
   openAgentSetup,
@@ -1683,6 +1686,7 @@ export function Composer({
   mainChat = true,
   reviewable = false,
 }: {
+  openingFocus: React.RefObject<Element | null>;
   footerRef?: Ref<HTMLDivElement>;
   signInNotice?: React.ReactNode;
   openAgentSetup?: () => void;
@@ -1812,9 +1816,9 @@ export function Composer({
     const fine = matchMedia("(hover: hover) and (pointer: fine)").matches;
     const target = new URLSearchParams(location.hash.split("?")[1]);
     if (fine && !target.has("run") && !target.has("decision") && !target.has("message") &&
-        canFocusComposer())
+        canFocusComposer(openingFocus.current))
       input.current?.focus({preventScroll:true});
-  }, [scope]);
+  }, [scope, openingFocus]);
   const lastSeed = useRef(0);
   const editVersion = useRef(0);
   const latestText = useRef(text);

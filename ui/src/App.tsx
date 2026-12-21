@@ -214,6 +214,10 @@ export function App() {
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
   const previousNav = useRef({ narrow, hidden, mobile });
   const restoredFocus = useRef("");
+  const openingFocus = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    openingFocus.current = document.activeElement;
+  }, [route.view, route.id]);
   useEffect(() => {
     const query = matchMedia("(max-width: 719px)");
     function viewportChanged() {
@@ -485,7 +489,7 @@ export function App() {
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
     if (input) {
       restoredFocus.current = "";
-      if (canFocusComposer()) input.focus();
+      if (canFocusComposer(openingFocus.current)) input.focus();
     }
   }, [chat?.id, chat?.archived, route.view, detail?.id]);
   // A project opened from another window can arrive before the next workspace snapshot.
@@ -1260,6 +1264,7 @@ export function App() {
                 && !detail.native_import.can_resume && !detail.runs.length}
               key={composerScope}
               scope={composerScope}
+              openingFocus={openingFocus}
               providers={data.providers.filter(p=>!p.custom || !p.project_id || p.project_id===activeProjectId)}
               provider={selectedProvider}
               defaults={defaults}

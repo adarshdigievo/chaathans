@@ -573,9 +573,9 @@ test.describe("workspace recovery", () => {
     });
   });
 
-  for (const restored of [false,true]) for (const side of [false,true]) test(
+  for (const restored of [false,true]) for (const target of ["side chat", "sidebar menu", "keyboard selection"]) test(
     (restored ? "restoring an archived chat" : "opening a saved chat") +
-    " waits for its transcript without stealing focus from the " + (side ? "side chat" : "sidebar menu"),
+    " waits for its transcript without stealing focus from the " + target,
     async ({page, workspace}) => {
     await page.goto(workspace.url);
     const baseUrl = new URL("/api/", page.url()).href;
@@ -610,7 +610,12 @@ test.describe("workspace recovery", () => {
       else await saved.click();
       await expect(opening).toBeVisible();
       await expect(composer).toBeHidden();
-      if (side) {
+      if (target === "keyboard selection") {
+        await saved.focus();
+        await page.keyboard.press("Tab");
+        await expect(saved).not.toBeFocused();
+        await page.locator(":focus").evaluate(el => el.setAttribute("data-test-focus", "selected"));
+      } else if (target === "side chat") {
         await page.getByRole("button", {name:"Open side chat", exact:true}).click();
         await draft.fill("Side question");
         await expect(draft).toBeFocused();
@@ -624,7 +629,9 @@ test.describe("workspace recovery", () => {
     await expect(page.locator(".transcript .message.user").getByText(prompt, {exact:true})).toBeVisible();
     await expect(opening).toBeHidden();
     await expect(composer).toBeEditable();
-    if (side) {
+    if (target === "keyboard selection") {
+      await expect(page.locator('[data-test-focus="selected"]')).toBeFocused();
+    } else if (target === "side chat") {
       await expect(draft).toBeFocused();
       await page.keyboard.type(" here");
       await expect(draft).toHaveValue("Side question here");
@@ -4147,6 +4154,9 @@ test("top tabs keep pinned chats and projects through directional closes and a f
 });
 
 test("a first-commit worktree keeps Unicode paths, real file previews and hunk drafts usable on a narrow screen", async ({page,workspace},info)=>{
+  // Inspecting a real worktree starts several Git processes on each reopen.
+  test.slow(process.platform === "win32", "Native Git process startup on Windows");
+  const expectGit = expect.configure({timeout: 15_000});
   await page.goto(workspace.url);
   const host=new URL(page.url()).origin;
   const projectDir=join(workspace.dir,"Atlas");
@@ -4162,7 +4172,8 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await page.goto(host+"/#/chat?id="+chat.id); await page.reload();
   await page.getByRole("button",{name:"Open project diff"}).press("Enter");
   const view=page.getByRole("region",{name:"Project changes"});
-  await expect(view.getByText("No changes to viewable project files.")).toBeVisible();
+  await expect(view).toBeVisible();
+  await expectGit(view.getByText("No changes to viewable project files.")).toBeVisible();
   const base=Array.from({length:48},(_,i)=>i===0 ? "# Measurements" : "Observation "+i);
   await writeFile(join(directory,leaf),base.join("\n")+"\n"); git("add","--",relative);
   base[3]="First draft update"; base[39]="Calibration Δ";
@@ -4179,7 +4190,7 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await view.getByRole("button",{name:"Clear file filter"}).click();
   const staged=view.getByRole("region",{name:"Staged",exact:true}).getByRole("button",{name:/第 2 章/});
   const unstaged=view.getByRole("region",{name:"Unstaged",exact:true}).getByRole("button",{name:/第 2 章/});
-  await staged.press("Enter"); await expect(view.getByLabel("Unified diff")).toContainText("+# Measurements");
+  await staged.press("Enter"); await expectGit(view.getByLabel("Unified diff")).toContainText("+# Measurements");
   await staged.press("Space"); await expect(view.getByLabel("Unified diff")).toHaveCount(0);
   await unstaged.press("Enter"); await view.getByLabel("Diff hunk").selectOption("1");
   await expect(view.getByLabel("Unified diff")).toContainText("+Calibration Δ");
@@ -4225,7 +4236,7 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(files.getByRole("alert")).not.toContainText(projectDir);
   await expect(empty).toHaveCount(0);
   await tools.getByRole("button",{name:"Diff",exact:true}).click();
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("1");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("1");
   await view.getByLabel("Diff hunk").selectOption("0");
   await view.getByRole("button",{name:"Discuss hunk"}).press("Enter");
   await expect(panel).toHaveCount(0); await expect(draft).toBeFocused();
@@ -4233,11 +4244,11 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(draft).toHaveValue(/First draft update/);
   await page.getByRole("button",{name:"Workspace inspector"}).press("Enter");
   await expect(panel.getByRole("heading",{name:"Diff",exact:true})).toBeVisible();
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("0");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("0");
   await expect(view.getByLabel("Unified diff")).toContainText("First draft update");
   base[3]="Revised units"; await writeFile(join(directory,leaf),base.join("\n")+"\n");
   await panel.getByRole("button",{name:"Refresh changes"}).press("Enter");
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("-1");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("-1");
   await expect(view.getByLabel("Unified diff")).toContainText("+Revised units");
   await expect(view.getByRole("button",{name:/empty.txt/})).toHaveCount(0);
   await page.keyboard.press("Escape"); await expect(panel).toHaveCount(0);
