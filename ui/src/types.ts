@@ -205,6 +205,7 @@ export interface OptionChoice {
   description?: string;
 }
 export interface RunQuestion {
+  delivery_note?: string;
   form_restriction?: string;
   id?: string;
   kind?: string;

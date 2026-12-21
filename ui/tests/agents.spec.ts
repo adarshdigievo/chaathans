@@ -6705,6 +6705,70 @@ test("single-choice permissions send the selected ID in one click while forms re
     expect(sent).toHaveLength(3);
 });
 
+test("Needs you keeps every async prompt visible with a JSON answer", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Test configuration"});
+  const first = "Which suite?";
+  const second = "How should it run?";
+  const question = {id:"async-json", kind:"elicitation", message:first+"\n"+second,
+    delivery_note:"Codex keeps working while you answer.", requestedSchema:{
+      type:"object", properties:{
+        suite:{type:"string", title:first},
+        options:{type:"object", title:second},
+      },
+    }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which suite/}).click();
+  const form = page.getByRole("form",{name:first});
+  await expect(form.getByLabel("Response JSON")).toBeVisible();
+  await expect(form.locator(".question-prompt")).toContainText(second);
+  await expect(form.locator("details")).not.toHaveAttribute("open");
+});
+
+test("Codex delivery guidance follows the answer controls in chat and Needs you", async ({page,workspace},info) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Choose a test suite"});
+  const prompt = "Which tests should I run?";
+  const note = "Codex keeps working while you answer. An answer sent after it finishes is not delivered.";
+  const question = {id:"async", kind:"elicitation", message:prompt, delivery_note:note, requestedSchema:{
+    type:"object", properties:{
+      question_0:{type:"string", title:prompt, oneOf:[{const:"Unit tests"},{const:"All tests"}]},
+      question_0_note:{type:"string", title:"Additional answer or note"},
+    },
+  }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.route("**/api/chats/"+chat.id, route=>route.fulfill({json:{...chat,messages:[],runs:[pending]}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const form = page.getByRole("form",{name:prompt});
+  const guidance = form.getByRole("note");
+  await expect(guidance).toHaveText(note);
+  await expect(form).toHaveAccessibleDescription(note);
+  await expect(form.getByRole("group",{name:prompt})).toBeVisible();
+  await expect(form.getByText(prompt)).toHaveCount(1);
+  const actions = await form.getByRole("button",{name:"Send answer"}).boundingBox();
+  expect((await guidance.boundingBox())!.y).toBeGreaterThanOrEqual(actions!.y + actions!.height);
+  const emphasis = await form.evaluate(el => {
+    const title = getComputedStyle(el.querySelector("legend")!);
+    const hint = getComputedStyle(el.querySelector('[role="note"]')!);
+    return Number(hint.fontWeight) < Number(title.fontWeight) && hint.color !== title.color;
+  });
+  expect(emphasis).toBe(true);
+  await form.screenshot({path:info.outputPath("codex-question.png")});
+  await page.setViewportSize({width:360,height:740});
+  await page.emulateMedia({colorScheme:"dark"});
+  await expect(guidance).toBeVisible();
+  expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await form.screenshot({path:info.outputPath("codex-question-narrow.png")});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which tests/}).click();
+  await expect(guidance).toHaveText(note);
+  await expect(form.getByRole("group",{name:prompt})).toBeVisible();
+  await page.locator(".attention-list li").filter({has:form}).screenshot({path:info.outputPath("codex-question-inbox.png")});
+});
+
 test("elicitation renders declared text fields and sends decline or cancel without content", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const chat = await post(page, "/api/chats", {title:"Plan a test run"});
