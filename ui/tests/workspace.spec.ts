@@ -1506,6 +1506,141 @@ test("large project trees remember folder choices and distinguish duplicate chec
   await expect(fold).toHaveAttribute("aria-expanded","true");
 });
 
+test("Windows caption buttons leave space for all six project chat tools", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const post = async (path:string,data:object) =>
+    (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+  const project = await post("projects",{path:folder});
+  const chat = await post("chats",{title:"Review this",project_id:project.id});
+  await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+  await page.reload();
+  await page.getByRole("button",{name:"Workspace inspector"}).click();
+  const tools = page.getByRole("group",{name:"Workspace tools"});
+  await expect(tools.getByRole("button")).toHaveCount(6);
+  await page.locator(".with-inspector").evaluate(el => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width","255px");
+    (el as HTMLElement).style.setProperty("--inspector-width","520px");
+  });
+  const scope = page.locator(".inspector-heading .eyebrow");
+  const files = tools.getByRole("button",{name:"Files",exact:true});
+  await expect(scope).toBeVisible();
+  const label = (await scope.boundingBox())!;
+  const firstTool = (await files.boundingBox())!;
+  expect(label.x + label.width).toBeLessThanOrEqual(firstTool.x);
+  expect(firstTool.y).toBeGreaterThanOrEqual(40);
+  // At lower Electron zoom the caption grows in both dimensions. The
+  // narrow dock puts the tools on a separate row below the close button.
+  for (const [width, height, dock] of [[284,83,420], [340,100,450]]) {
+    await page.locator(".with-inspector").evaluate((el, [w,h,d]) => {
+      document.documentElement.style.setProperty("--caption-width", w+"px");
+      document.documentElement.style.setProperty("--caption-height", h+"px");
+      (el as HTMLElement).style.setProperty("--inspector-width", d+"px");
+    }, [width,height,dock]);
+    const blocked = await page.locator(".inspector-header button").evaluateAll((buttons,[w,h]) =>
+      buttons.filter(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width && rect.right > innerWidth-w && rect.top < h;
+      }).map(button => button.getAttribute("aria-label")), [width,height]);
+    expect(blocked).toEqual([]);
+  }
+});
+
+test.describe("Windows caption with a compact Side chat", () => {
+  test.use({hasTouch:true});
+  test("keeps the close button and the first content row below or beside the controls", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const folder = join(workspace.dir,"Sample");
+    await mkdir(folder);
+    const post = async (path:string,data:object) =>
+      (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+    const project = await post("projects",{path:folder});
+    const chat = await post("chats",{title:"Review this",project_id:project.id});
+    await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+    await page.reload();
+    await page.getByRole("button",{name:"Open a surface",exact:true}).click();
+    await page.getByRole("menuitem",{name:"Side chat",exact:true}).click();
+    const popout = page.getByRole("button",{name:"Open side chat in main view"});
+    await expect(popout).toBeVisible();
+    for (const [dock,width,height] of [[328,230,67],[352,255,74],[640,340,100]]) {
+      await page.locator(".with-inspector").evaluate((el,[d,w,h]) => {
+        const root = document.documentElement;
+        root.classList.add("windows-overlay");
+        root.style.setProperty("--caption-width",w+"px");
+        root.style.setProperty("--caption-height",h+"px");
+        (el as HTMLElement).style.setProperty("--inspector-width",d+"px");
+      },[dock,width,height]);
+      for (const button of [page.getByRole("button",{name:"Close inspector"}),popout]) {
+        const rect = (await button.boundingBox())!;
+        expect(rect.y >= height || rect.x+rect.width <= page.viewportSize()!.width-width).toBe(true);
+      }
+    }
+  });
+});
+
+test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const project = await (await page.request.post(new URL("/api/projects",workspace.url).href,{data:{path:folder}})).json();
+  await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
+  // Chromium outside Electron has no native window buttons.
+  await page.evaluate(() => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width", "140px");
+  });
+  const toolbar = page.locator(".workbar");
+  const rightGap = () => toolbar.evaluate(el =>
+    el.closest(".work")!.getBoundingClientRect().right - el.getBoundingClientRect().right);
+  const open = page.getByRole("button",{name:"Workspace inspector"});
+  await expect(open).toBeVisible();
+  await expect.poll(rightGap).toBe(140);
+  await open.click();
+  const close = page.getByRole("button",{name:"Close inspector"});
+  await expect(close).toBeVisible();
+  await expect.poll(rightGap).toBe(0);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","0px");
+  // A wider Inspector can show all five Workspace tools in the title row.
+  const layout = page.locator(".with-inspector");
+  const original = await layout.evaluate(el => {
+    const style = (el as HTMLElement).style;
+    const width = style.getPropertyValue("--inspector-width");
+    style.setProperty("--inspector-width","520px");
+    document.documentElement.style.setProperty("--caption-width","340px");
+    return width;
+  });
+  expect(await close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 340;
+  })).toBe(true);
+  await layout.evaluate((el,width) => {
+    (el as HTMLElement).style.setProperty("--inspector-width",width);
+    document.documentElement.style.setProperty("--caption-width","140px");
+  },original);
+  await page.setViewportSize({width:880,height:800});
+  await expect.poll(rightGap).toBe(0);
+  expect(await close.evaluate(el => innerWidth - el.getBoundingClientRect().right)).toBeGreaterThanOrEqual(140);
+  // At high display scale, the caption can span the Inspector and the splitter.
+  const dock = await page.locator(".with-inspector").evaluate(el =>
+    parseFloat(getComputedStyle(el).getPropertyValue("--inspector-width")));
+  await page.evaluate(width => document.documentElement.style.setProperty("--caption-width",width+"px"),dock+40);
+  await expect.poll(rightGap).toBe(32);
+  expect(await close.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(40);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","-32px");
+  await page.evaluate(() => document.documentElement.style.setProperty("--caption-width","140px"));
+  // At 879px the dock becomes a modal sheet, still under the native window controls.
+  await page.setViewportSize({width:879,height:800});
+  await expect(page.locator(".inspector-sheet")).toBeVisible();
+  await expect.poll(() => close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 140;
+  })).toBe(true);
+  await close.click();
+  await expect.poll(rightGap).toBe(140);
+});
+
 test("workspace switches inspector tools and keeps Settings navigable on mobile", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const sidebar = page.getByRole("complementary",{name:"Workspace navigation"});
