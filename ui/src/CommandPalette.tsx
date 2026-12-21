@@ -68,9 +68,10 @@ function messagePrefixes(value: string, needle: string) {
   const foldWord = (text:string) => fold(text).replace(/ß/g, "ss");
   const terms = (needle.match(/[\p{L}\p{N}]+/gu) ?? []).map(foldWord).filter(Boolean).sort((a,b) => b.length-a.length);
   const hits: {index: number; 0: string}[] = [];
-  function matchPrefix(word: string, index: number) {
+  const missing = new Set(terms);
+  function matchPrefix(word: string, index: number, fallback = false) {
     const folded = foldWord(word);
-    const term = terms.find(t => folded.startsWith(t));
+    const term = terms.find(t => (!fallback || missing.has(t)) && folded.startsWith(t));
     if (!term) return;
     // Decomposition and case conversion can change the number of UTF-16 units.
     let count = 0, end = index;
@@ -79,25 +80,26 @@ function messagePrefixes(value: string, needle: string) {
       end += point.length;
       if (count >= term.length) break;
     }
+    if (fallback && hits.some(hit => index < hit.index + hit[0].length && end > hit.index)) return;
     hits.push({index, 0: value.slice(index, end)});
+    for (const prefix of missing) if (term.startsWith(prefix)) missing.delete(prefix);
   }
   const words = Array.from(value.matchAll(/[\p{L}\p{N}\p{M}]+/gu));
   for (const word of words) matchPrefix(word[0], word.index);
-  if (hits.length) return hits;
+  if (!missing.size) return hits;
   // SQLite unicode61 can split a word after a combining mark. NFC can
   // hide that boundary inside one character, as in decomposed kana.
-  // Only try these starts if the usual folded word search found nothing.
+  // Only use these extra starts for terms that still need a match.
   for (const word of words) {
     let offset = 0;
     for (const point of word[0]) {
       offset += point.length;
       if (/\p{M}$/u.test(point.normalize("NFD"))) {
-        matchPrefix(word[0].slice(offset), word.index + offset);
-        if (hits.length) return hits;
+        matchPrefix(word[0].slice(offset), word.index + offset, true);
       }
     }
   }
-  return hits;
+  return hits.sort((a,b) => a.index - b.index);
 }
 
 function highlight(value: string, query: string, message = false): React.ReactNode {

@@ -73,7 +73,21 @@ def rows(db, tokens, scope="", scope_values=()):
     """, (*params, *scope_values))
 
 
-def excerpt(body, prefixes, query, match_at=None):
+def _word_starts(source, folded, starts):
+    if not starts:
+        yield from (match.start() for match in re.finditer(r"[^\W_]+", folded))
+        return
+    # FTS can start a word after a combining mark removed by folding.
+    # Map all indexed starts into the folded string in one forward pass.
+    previous = offset = 0
+    for start in starts:
+        offset += len(normalized(source[previous:start]))
+        previous = start
+        if offset < len(folded):
+            yield offset
+
+
+def excerpt(body, prefixes, query, starts=()):
     if len(body) <= 320:
         return body
     source = body
@@ -95,27 +109,24 @@ def excerpt(body, prefixes, query, match_at=None):
         terms = set(prefixes)
         latest = {}
         start = end = None
-        for match in re.finditer(r"[^\W_]+", folded):
-            word = match[0]
-            if not word.startswith(prefixes):
+        for index in _word_starts(source, folded, starts):
+            if not folded.startswith(prefixes, index):
                 continue
             if start is None:
-                start = end = positions[match.start()]
+                start = end = positions[index]
             length = 0
             for term in terms:
-                if word.startswith(term):
-                    latest[term] = positions[match.start()]
+                if folded.startswith(term, index):
+                    latest[term] = positions[index]
                     length = max(length, len(term))
             if len(latest) == len(terms):
                 first = min(latest.values())
-                last = positions[match.start()+length-1] + 1
+                last = positions[index+length-1] + 1
                 if last - first <= 270:
                     start, end = first, last
                     break
         if start is None:
-            # unicode61 can start a token after a combining mark that folding
-            # removes. Map the first actual FTS hit into the normalized body.
-            offset = max(0, match_at or 0)
+            offset = starts[0] if starts else 0
             start = end = len(unicodedata.normalize("NFC", source[:offset]))
     lo = max(0, start - 60, min(start, end - 270))
     return ("… " if lo else "") + body[lo:lo+270] + (" …" if lo+270 < len(body) else "")

@@ -123,26 +123,40 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
                AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
                json_extract(m.data,'$.content'),
                CASE WHEN length(message_index.body) > 320
-                    THEN instr(highlight(message_index, 0, ?, ''), ?) - 1 END
+                    THEN highlight(message_index, 0, ?, '') END
         FROM message_index
         JOIN objects m ON m.seq=message_index.rowid
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
     """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
-        (marker, marker, match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+        (marker, match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
     prefixes = tuple(portable_search.normalized(token) for token in tokens)
     # FTS token windows can hide nearby matches. Use the same character
     # window for both indexes, always redacting before cropping for agents.
-    def excerpt(body, match_at):
+    def excerpt(body, marked):
+        starts = []
+        if marked:
+            starts = [hit.start() - i * len(marker) for i, hit in enumerate(re.finditer(marker, marked))]
         if agent_chat:
-            if match_at and match_at > 0:
-                match_at = len(SECRET.sub("[redacted]", body[:match_at]))
+            if starts:
+                # Redact the original text, never the marked copy. Shift later
+                # hits by each replacement and drop hits inside secrets.
+                secrets_in_text = iter(SECRET.finditer(body))
+                secret = next(secrets_in_text, None)
+                shift, visible = 0, []
+                for start in starts:
+                    while secret and secret.end() <= start:
+                        shift += len("[redacted]") - len(secret[0])
+                        secret = next(secrets_in_text, None)
+                    if not secret or start < secret.start():
+                        visible.append(start + shift)
+                starts = visible
             body = SECRET.sub("[redacted]", body)
-        return " ".join(portable_search.excerpt(body, prefixes, query, match_at).split())
+        return " ".join(portable_search.excerpt(body, prefixes, query, starts).split())
 
     return [
         dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
-             snippet=excerpt(snippet, match_at))
-        for m, c, role, title, project, answer, snippet, match_at in rows
+             snippet=excerpt(snippet, marked))
+        for m, c, role, title, project, answer, snippet, marked in rows
         if not answer or not elicitation.answer_restriction(json.loads(answer))
     ]

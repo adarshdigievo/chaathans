@@ -2702,7 +2702,7 @@ test.describe("Message search", () => {
     // A portable index can return folded matches the platform FTS tokenizer cannot.
     await page.route("**/api/search/messages*", route => route.fulfill({json:[{
       message_id:"unicode",chat_id:chat.id,chat_title:"Release checklist",role:"user",
-      snippet:"x".repeat(150)+" Straße test\u0332ing",
+      snippet:"x".repeat(150)+" Straße test\u0332ing beta",
     }]}));
     await input.fill("strasse");
     await expect(option.locator("mark")).toHaveText("Straße");
@@ -2715,6 +2715,11 @@ test.describe("Message search", () => {
     await input.fill("ing");
     await expect(option.locator("mark")).toHaveText("ing");
     await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    for (const query of ["ing beta", "beta ing"]) {
+      await input.fill(query);
+      await expect(option.locator("mark")).toHaveText(["ing", "beta"]);
+      await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
+    }
     await page.route("**/api/search/messages*", route => route.fulfill({json:[{
       message_id:"kana",chat_id:chat.id,chat_title:"Release checklist",role:"user",
       snippet:"x".repeat(150)+" ガイド.txt",

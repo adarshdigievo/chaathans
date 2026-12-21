@@ -274,6 +274,24 @@ def test_portable_search_maps_combining_and_expanding_prefixes_to_the_source(tmp
         db.close()
 
 
+@pytest.mark.parametrize("query", ["ing beta", "beta ing"])
+def test_fts_excerpt_keeps_adjacent_terms_after_a_combining_mark(tmp_path, query):
+    db = Store(tmp_path)
+    try:
+        if not db.uses_fts5:
+            pytest.skip("requires SQLite FTS5")
+        chat = db.add("chat", title="Notes")
+        body = "beta " + "x" * 400 + " password=" + "y" * 380 + " test\u0332ing beta"
+        db.add("message", chat_id=chat["id"], role="user", content=body)
+        for scope in ({}, {"agent_chat": chat["id"]}):
+            hit, = search(db, query, **scope)
+            assert "test\u0332ing beta" in hit["snippet"]
+            if scope:
+                assert "yyyy" not in hit["snippet"]
+    finally:
+        db.close()
+
+
 def test_fts_excerpt_keeps_a_match_after_a_combining_mark(tmp_path):
     db = Store(tmp_path)
     try:
