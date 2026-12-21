@@ -1092,6 +1092,30 @@ def test_native_notification_deltas_and_tool_boundaries(native):
     asyncio.run(run())
 
 
+def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"], "permissionChoices": ["default", "auto"]}]))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("id",))
+
+    async def emit(event):
+        pass
+
+    async def ask(question):
+        assert question["kind"] == "permission"
+        return {"option": "accept"}
+
+    async def run():
+        try:
+            call = runtime.run_agent(**{**native, "provider": "claude"}, model="fixture", prompt="permission",
+                                     extensions={"native_owner_tools": True}, emit=emit, ask=ask)
+            assert (await asyncio.wait_for(call, timeout=10))["text"] == "accept"
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+
+
 def test_forms_steering_and_permission_decisions(native):
     async def run():
         steering = []

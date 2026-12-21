@@ -73,14 +73,15 @@ def safe_message(value):
     return SECRET.sub("[redacted]", str(value))[:1000]
 
 
-def redact_credential(value, secret):
+def redact_credential(value, secret, *, config_option=False):
     if isinstance(value, str):
         return value.replace(secret, "[redacted]")
     if isinstance(value, list):
-        return [redact_credential(item, secret) for item in value]
+        return [redact_credential(item, secret, config_option=config_option) for item in value]
     if isinstance(value, dict):
         return {
-            key.replace(secret, "[redacted]"): redact_credential(item, secret)
+            (key if config_option and key == "id" else key.replace(secret, "[redacted]")):
+            redact_credential(item, secret, config_option=key == "configOptions")
             for key, item in value.items()
         }
     return value
@@ -198,13 +199,10 @@ class Connection:
                 # Classify before scrubbing. Only fixed, local exceptions survive.
                 known_error = connection_error(msg.get("error"))
                 # A configured string can itself be an envelope key such as "error"
-                # or "id". Preserve routing, but scrub every payload (including its
-                # keys) before it can reach the host. Response IDs stay local.
-                if "method" in msg:
-                    for secret in self.credentials:
-                        msg = redact_credential(msg, secret)
-                else:
-                    for field in ("error", "result"):
+                # or "id". Routing and cancellation identifiers stay local.
+                # Only payloads can reach the host timeline.
+                if msg.get("method") != "$/cancel_request" or "id" in msg:
+                    for field in ("params", "error", "result"):
                         if field in msg:
                             for secret in self.credentials:
                                 msg[field] = redact_credential(msg[field], secret)
