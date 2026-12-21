@@ -47,8 +47,12 @@ for line in sys.stdin:
             assert any(server["name"]=="chaathans-workspace" for server in p["mcpServers"])
             options=p["_meta"]["claudeCode"]["options"]
             if options.get("mcpServersDelivery", "argv")=="initialize":
+                expected=json.loads((root/"expected-server.json").read_text())
+                server,=[entry for entry in p["mcpServers"] if entry["name"]==expected["name"]]
+                assert server["headers"]==[{"name":"Authorization","value":expected["authorization"]}]
+                assert all(expected["authorization"] not in arg for arg in sys.argv)
                 delivery=(root/"legacy-claude").read_text() or "from the initialize request"
-                details=f"This Claude Code is too old to read MCP servers {delivery}. Private diagnostic."
+                details=f"This Claude Code is too old to read MCP servers {delivery}. Private diagnostic. {server['headers']}"
                 send(id=ident,error={"code":-32603,"message":"Internal error","data":{"details":details}})
                 continue
         if restore.exists():
@@ -276,6 +280,9 @@ def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, schedu
     root.mkdir()
     (root / "legacy-claude").write_text(delivery)
     plugin = runtime.serpapi_plugin
+    (root / "expected-server.json").write_text(json.dumps({
+        "name": plugin.NAME, "authorization": "Bearer " + credential,
+    }))
     monkeypatch.setattr(plugin, "load_key", lambda ref, storage: credential)
     server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
               "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
