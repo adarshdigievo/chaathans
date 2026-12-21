@@ -21,11 +21,28 @@ def has_fts5(db):
         raise
 
 
+def _fts_has_prefix(body, term):
+    if portable_search.has_prefix(body, term):
+        return True
+    # unicode61 may start a token immediately after a combining mark.
+    # Folding removes that mark, so retain its position when checking that
+    # the decomposed phrase is contiguous rather than two separate words.
+    folded = portable_search.normalized(body)
+    if term not in folded:
+        return False
+    offset = 0
+    for char in body:
+        offset += len(portable_search.normalized(char))
+        if unicodedata.combining(char) and folded.startswith(term, offset):
+            return True
+    return False
+
+
 def install(db):
     if not has_fts5(db):
         portable_search.install(db)
         return False
-    db.create_function("chaathans_has_prefix", 2, portable_search.has_prefix, deterministic=True)
+    db.create_function("chaathans_has_prefix", 2, _fts_has_prefix, deterministic=True)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='index_message_insert'").fetchone():
         return True
     try:

@@ -282,9 +282,11 @@ def test_fts_excerpt_keeps_a_match_after_a_combining_mark(tmp_path):
         chat = db.add("chat", title="Notes")
         body = "noise " * 100 + "password=" + "x" * 400 + " カ\u3099イト\u3099.txt" + " noise" * 80
         db.add("message", chat_id=chat["id"], role="user", content=body)
-        hit, = search(db, "イト")
-        assert "ガイド.txt" in hit["snippet"]
-        assert len(hit["snippet"]) <= 320
+        # A precomposed query needs the same FTS word start as its folded form.
+        for query in ("イト", "イド", "イト\u3099"):
+            hit, = search(db, query)
+            assert "ガイド.txt" in hit["snippet"]
+            assert len(hit["snippet"]) <= 320
         safe, = search(db, "イト", agent_chat=chat["id"])
         assert "[redacted] ガイド.txt" in safe["snippet"]
         assert "xxxx" not in safe["snippet"]
