@@ -41,9 +41,10 @@ def test_saved_background_limit_survives_restart_and_controls_dispatch(tmp_path)
     with client(tmp_path, Research()) as http:
         store = http.app.state.host.store
         store.set_setting("preferences", {"background_concurrency": None})
-        assert http.get("/api/state").json()["preferences"]["background_concurrency"] == 3
-        for invalid in (None, 0, 4):
+        assert http.get("/api/state").json()["preferences"]["background_concurrency"] == 100
+        for invalid in (None, 0, 101):
             assert http.patch("/api/preferences", json={"background_concurrency": invalid}).status_code == 422
+        http.patch("/api/preferences", json={"background_concurrency": 100}).raise_for_status()
         http.patch("/api/preferences", json={"background_concurrency": 1}).raise_for_status()
 
     with client(tmp_path, Research("wait")) as http:
@@ -58,9 +59,10 @@ def test_saved_background_limit_survives_restart_and_controls_dispatch(tmp_path)
 
 
 @pytest.mark.parametrize("chat_starts_first", [False, True])
-def test_interactive_chats_start_with_a_full_background_pool(tmp_path, chat_starts_first):
+def test_interactive_chats_run_with_a_full_background_pool(tmp_path, chat_starts_first):
     with client(tmp_path, Research("wait")) as http:
-        assert http.get("/api/state").json()["preferences"]["background_concurrency"] == 3
+        assert http.get("/api/state").json()["preferences"]["background_concurrency"] == 100
+        http.patch("/api/preferences", json={"background_concurrency": 5}).raise_for_status()
         first = post(http, "/chats", {})
         second = post(http, "/chats", {})
 
@@ -75,10 +77,10 @@ def test_interactive_chats_start_with_a_full_background_pool(tmp_path, chat_star
         front = send(first) if chat_starts_first else None
         if front:
             eventually(lambda: status(front) == "running")
-        for task in range(4):
+        for task in range(6):
             post(http, "/tonight", {"instruction": f"Compare release {task}", "ends_at": later(hours=1)})
         eventually(
-            lambda: sorted(p["status"] for p in plans(http)) == ["queued", "running", "running", "running"],
+            lambda: sorted(p["status"] for p in plans(http)) == ["queued"] + ["running"] * 5,
             timeout=3,
         )
         if front is None:
@@ -87,14 +89,14 @@ def test_interactive_chats_start_with_a_full_background_pool(tmp_path, chat_star
         next_front = send(second)
         eventually(lambda: status(next_front) == "running")
         assert status(front) == "running"
-        assert sum(p["status"] == "running" for p in plans(http)) == 3
+        assert sum(p["status"] == "running" for p in plans(http)) == 5
 
 
-@pytest.mark.parametrize("background", [1, 3])
-def test_interactive_chats_do_not_consume_background_capacity(tmp_path, background):
+@pytest.mark.parametrize("interactive,background", [(4, 1), (4, 3), (5, 5), (9, 1)])
+def test_background_limit_is_independent_of_interactive_chats(tmp_path, interactive, background):
     with client(tmp_path, Research("wait")) as http:
         http.patch("/api/preferences", json={"background_concurrency": background}).raise_for_status()
-        for _ in range(4):
+        for _ in range(interactive):
             chat = post(http, "/chats")
             run = post(http, f"/chats/{chat['id']}/messages", {"content": "Check this fixture"})["run"]
             eventually(lambda: http.get("/api/runs/" + run["id"]).json()["status"] == "running")
@@ -103,6 +105,21 @@ def test_interactive_chats_do_not_consume_background_capacity(tmp_path, backgrou
             post(http, "/tonight", {"instruction": f"Read fixture {number}", "ends_at": later(hours=1)})
         eventually(lambda: sorted(p["status"] for p in plans(http)) == ["queued"] + ["running"] * background)
         assert not http.app.state.host.helper_has_capacity()
+
+
+def test_more_than_100_interactive_chats_leave_background_capacity(tmp_path):
+    with client(tmp_path, Research("wait")) as http:
+        host = http.app.state.host
+        runs = []
+        for _ in range(101):
+            chat = post(http, "/chats")
+            runs.append(post(http, f"/chats/{chat['id']}/messages", {"content": "Wait"})["run"]["id"])
+        eventually(lambda: len(host.active) == 101, timeout=8)
+        assert host.helper_has_capacity()
+        post(http, "/tonight", {"instruction": "Read fixture", "ends_at": later(hours=1)})
+        eventually(lambda: plans(http)[0]["status"] == "running")
+        assert host.helper_has_capacity()
+        assert all(host.store.get("run", identifier)["status"] == "running" for identifier in runs)
 
 
 @pytest.mark.parametrize("use_project", [False, True])

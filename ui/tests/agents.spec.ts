@@ -6889,6 +6889,7 @@ test("setup reuses a registered project, explains idle work, and can skip import
     .toMatchObject({role:"Maintainer",initiative:"high"});
   await expect(setup.getByRole("button",{name:"Continue"})).toBeEnabled();
   const limits = setup.locator(".setup-limits");
+  await expect(limits).toContainText("100 at once");
   await expect(limits).toContainText("No daily limit");
   await limits.locator("summary").press("Enter");
   const perDay = limits.getByRole("combobox",{name:"Per day"});
