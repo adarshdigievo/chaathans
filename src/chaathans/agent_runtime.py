@@ -1066,7 +1066,6 @@ class Session:
         self.claude_checked_model = None
         self.copilot_retrying = False
         self.pending_retry_error = None
-        self.retry_quote = []
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1504,7 +1503,6 @@ class Session:
         finally:
             self.prompt_deadline = None
             self.pending_retry_error = None
-            self.retry_quote.clear()
             self.copilot_retrying = False
 
     async def notify(self, method, params):
@@ -1575,8 +1573,6 @@ class Session:
                 message_id = update.get("messageId")
                 if self.copilot_retrying and not text.strip():
                     self.record_progress()
-                    if self.retry_quote and not message_id:
-                        self.retry_quote.append(text)
                     return
                 if isinstance(message_id, str) and message_id and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that
@@ -1592,12 +1588,11 @@ class Session:
                     return
                 if self.provider == "copilot" and not message_id:
                     from . import copilot_adapter
-                    # The CLI can end a successful prompt with an error chunk.
-                    # Keep a possible quote until more answer text or end_turn.
+                    # A later answer can supersede a retry error. Only retain
+                    # the local summary, never the untagged provider payload.
                     error = copilot_adapter.response_failure(text)
                     if error and self.copilot_retrying:
                         self.pending_retry_error = error
-                        self.retry_quote = [text]
                         return
                     if not error and text.lstrip().startswith("Error: Execution failed:"):
                         self.provider_error = "Copilot could not complete the request. Retry this turn."
@@ -1608,18 +1603,18 @@ class Session:
                             self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
-                    if self.retry_quote:
-                        text = "".join(self.retry_quote) + text
                 event = {"type": "delta"}
                 named = isinstance(message_id, str) and bool(message_id)
                 if named:
                     event["message_id"] = message_id
                 same_block = not self.after_progress or message_id != self.current_message_id
-                if named and message_id in self.message_texts and same_block:
+                continuing_message = named and message_id in self.message_texts and same_block
+                if continuing_message:
                     # A late delta belongs to its original message, even after the final answer starts.
                     parts = self.message_texts[message_id]
                 else:
-                    distinct = self.after_progress or (named and self.current_message_id is not None)
+                    distinct = (self.after_progress or self.pending_retry_error is not None
+                                or (named and self.current_message_id is not None))
                     if self.text and distinct:
                         event["new_message"] = True
                         self.text = []
@@ -1631,10 +1626,10 @@ class Session:
                         self.current_message_id = message_id
                         self.message_texts[message_id] = parts
                 if parts is self.text:
-                    # A late chunk for another message cannot settle this retry.
-                    self.pending_retry_error = None
-                    self.retry_quote.clear()
-                    self.copilot_retrying = False
+                    # Late deltas for a known ID belong to its existing answer.
+                    if not continuing_message:
+                        self.pending_retry_error = None
+                        self.copilot_retrying = False
                     self.after_progress = False
                 parts.append(text)
                 await self.emit({**event, "text": text})
@@ -1644,13 +1639,11 @@ class Session:
                 text = block.get("text")
                 if isinstance(text, str) and text:
                     self.after_progress = True
-                    self.retry_quote.clear()
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
-                self.retry_quote.clear()
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):

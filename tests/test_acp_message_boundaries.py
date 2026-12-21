@@ -171,7 +171,10 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
         assert "message_parts" not in http.get(url, params={"view":"activity"}).json()
 
 
-@pytest.mark.parametrize("case", ["cancelled", "tool", "thought", "late_before", "late_after", "blank_before", "blank_after"])
+@pytest.mark.parametrize("case", [
+    "cancelled", "tool", "thought", "late_before", "late_after", "blank_before", "blank_after",
+    "current_before", "current_after", "recovery",
+])
 def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -190,11 +193,15 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
         await chunk("First", "a")
         await chunk("Second", "b")
         await chunk("Info: Request failed due to a transient API error. Retrying...")
+        if case == "current_before":
+            await chunk("!", "b")
         if case == "blank_before":
             await chunk("  ", "empty")
         if case == "late_before":
             await chunk("!", "a")
         await chunk("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+        if case == "current_after":
+            await chunk("!", "b")
         if case == "blank_after":
             await chunk("\n", "empty")
         if case == "late_after":
@@ -203,13 +210,13 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
             await update("tool_call", toolCallId="tool", title="Read file", kind="read")
         if case == "thought":
             await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
-        if case in {"tool", "thought"}:
+        if case in {"tool", "thought", "recovery"}:
             await chunk("Clean answer")
         return {"stopReason": "cancelled" if case == "cancelled" else "end_turn"}
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case.startswith(("late", "blank")):
+    if case.startswith(("late", "blank", "current")):
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
         if case.startswith("late"):
@@ -253,10 +260,13 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
             chunks = (error, " is the quoted warning.")
             if mode == "untagged":
                 chunks = ("".join(chunks),)
-        for text in chunks:
+        for index, text in enumerate(chunks):
+            # Only an explicit answer frame distinguishes a quote from a raw
+            # provider diagnostic immediately following a real retry notice.
+            tagged = (mode == "quoted" or (mode == "retry_quote" and index > 0)
+                      or (mode == "tagged" and text == chunks[-1]))
             await session.notify("session/update", {"sessionId": session.id, "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "messageId": "answer" if mode == "quoted" or (mode == "tagged" and text == chunks[-1]) else None,
+                "sessionUpdate": "agent_message_chunk", "messageId": "answer" if tagged else None,
                 "content": {"type": "text", "text": text},
             }})
         return {"stopReason": "end_turn"}
