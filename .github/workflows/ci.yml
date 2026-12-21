@@ -40,6 +40,9 @@ jobs:
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py
+      - name: Test desktop and review gateway certificate settings
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q desktop/test/test_service_tls.py tests/test_review_worker.py::test_apple_gateway_keeps_custom_trust_out_of_guest_commands
 
   test:
     name: Python ${{ matrix.python }}
