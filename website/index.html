@@ -29,14 +29,14 @@
     <script defer src="site.js"></script>
   </head>
   <body>
-    <a class="skip" href="#needs">Skip the play</a>
+    <a tabindex="0" class="skip" href="#needs">Skip the play</a>
     <header class="bar">
       <a class="b" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill-rule="evenodd" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.800C33.2 33.2 27.5 36 20 36S6.800 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.800Zm5.3 17.8c2.9-4.1 6.2-5.7 10.2-5.7 3.9 0 7.4 1.9 9.7 5.5-2.6 3.9-6.2 5.8-10.1 5.8-3.7 0-7.1-1.800-9.8-5.6Z"/><circle cx="21.4" cy="22.2" r="2.9"/></svg>Chaathans</a>
-      <button class="menu-btn" type="button" hidden aria-expanded="false" aria-controls="menu" aria-label="Menu"><i data-icon="menu"></i><i data-icon="x"></i></button>
+      <button tabindex="0" class="menu-btn" type="button" hidden aria-expanded="false" aria-controls="menu" aria-label="Menu"><i data-icon="menu"></i><i data-icon="x"></i></button>
       <nav id="menu" aria-label="Main">
-        <a class="name" href="name/index.html">The name</a>
-        <a class="ic" href="https://github.com/adarshdigievo/chaathans" aria-label="GitHub"><i data-icon="github"></i><span>GitHub</span></a>
-        <a class="ic dl" href="#get" aria-label="Download"><i data-icon="download"></i><span>Download</span></a>
+        <a tabindex="0" class="name" href="name/index.html">The name</a>
+        <a tabindex="0" class="ic" href="https://github.com/adarshdigievo/chaathans" aria-label="GitHub"><i data-icon="github"></i><span>GitHub</span></a>
+        <a tabindex="0" class="ic dl" href="#get" aria-label="Download"><i data-icon="download"></i><span>Download</span></a>
       </nav>
     </header>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -52,13 +52,12 @@
 <main id="top">
 <div class="play" id="play"><div class="house">
   <div class="screen"><svg id="stage" viewBox="0 0 1440 560" preserveAspectRatio="xMidYMax slice" role="img" aria-label="A shadow puppet play. An imp with one large eye looks after a tree that stands for your project."></svg>
-    <button type="button" id="motion" hidden>Pause motion</button>
   </div>
   <div class="band">
     <div class="cues" id="cues" role="group" aria-label="Scenes"></div>
     <section class="cap on"><h1>Proactive coding agent</h1>
           <div><p>Chaathans watches your GitHub projects and puts your coding agent on new reviews, issues and pull requests. You approve the result.</p>
-          <div class="cta"><a class="btn" href="#get"><i data-icon="download"></i>Download</a><a class="btn l" href="https://github.com/adarshdigievo/chaathans"><i data-icon="github"></i>GitHub</a></div></div></section>
+          <div class="cta"><a tabindex="0" class="btn" href="#get"><i data-icon="download"></i>Download</a><a tabindex="0" class="btn l" href="https://github.com/adarshdigievo/chaathans"><i data-icon="github"></i>GitHub</a></div></div></section>
     <section class="cap"><h2>Someone reviews your code.</h2>
           <div><p>Chaathans spots it. If you maintain the project, it spots new issues and pull requests too.</p>
           </div></section>
@@ -73,7 +72,7 @@
           </div></section>
     <section class="cap"><h2>Then you decide.</h2>
           <div><p id="line">A fix is ready. The app no longer crashes on empty files.</p>
-          <div class="cta"><button class="btn" id="ok"><i data-icon="check"></i><span>Apply the fix</span></button><button class="btn l" id="no"><i data-icon="x"></i>Decline</button></div></div></section>
+          <div class="cta"><button tabindex="0" class="btn" id="ok"><i data-icon="check"></i><span>Apply the fix</span></button><button tabindex="0" class="btn l" id="no"><i data-icon="x"></i>Decline</button></div></div></section>
   </div>
 </div></div>
 
@@ -125,7 +124,7 @@
 <section class="get" id="get" tabindex="-1"><div class="sec">
   <h2>Download</h2>
   <p class="own">Use your existing Codex, Claude Code, GitHub Copilot or Google Antigravity subscription. Chaathans connects to your agent through ACP.</p>
-  <div class="os"><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>macOS</b>Apple Silicon or Intel</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Windows</b>64-bit, alpha</a><a href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Linux</b>.deb or AppImage, alpha</a></div>
+  <div class="os"><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>macOS</b>Apple Silicon or Intel</a><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Windows</b>64-bit, alpha</a><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Linux</b>.deb or AppImage, alpha</a></div>
   <div class="cli"><p>Or run it in your browser with Python 3.11+, Node.js 22+, npm and uv. Open the private link it prints, on the same computer.</p><pre tabindex="0">uv tool install chaathans
 chaathans agents install
 chaathans serve</pre></div>

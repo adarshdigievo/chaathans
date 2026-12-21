@@ -92,7 +92,7 @@ def test_interactive_chats_run_with_a_full_background_pool(tmp_path, chat_starts
         assert sum(p["status"] == "running" for p in plans(http)) == 5
 
 
-@pytest.mark.parametrize("interactive,background", [(5, 5), (9, 1)])
+@pytest.mark.parametrize("interactive,background", [(4, 1), (4, 3), (5, 5), (9, 1)])
 def test_background_limit_is_independent_of_interactive_chats(tmp_path, interactive, background):
     with client(tmp_path, Research("wait")) as http:
         http.patch("/api/preferences", json={"background_concurrency": background}).raise_for_status()
@@ -100,6 +100,7 @@ def test_background_limit_is_independent_of_interactive_chats(tmp_path, interact
             chat = post(http, "/chats")
             run = post(http, f"/chats/{chat['id']}/messages", {"content": "Check this fixture"})["run"]
             eventually(lambda: http.get("/api/runs/" + run["id"]).json()["status"] == "running")
+        assert http.app.state.host.helper_has_capacity()
         for number in range(background + 1):
             post(http, "/tonight", {"instruction": f"Read fixture {number}", "ends_at": later(hours=1)})
         eventually(lambda: sorted(p["status"] for p in plans(http)) == ["queued"] + ["running"] * background)

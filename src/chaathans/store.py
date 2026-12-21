@@ -29,9 +29,10 @@ def project_policy(item, level):
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def lock_workspace(handle):

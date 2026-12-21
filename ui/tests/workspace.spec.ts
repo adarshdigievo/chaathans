@@ -636,6 +636,23 @@ test("the workspace header opens the matching PR and clears it when the active c
 
 test.describe("project sidebar visibility", () => {
   test.use({sidebarFixture: true, fixtureAgent: true});
+  test("duplicate project tabs include their folder qualifiers", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const tabs = page.getByRole("tablist",{name:"Open tabs"});
+    for (const parent of ["main","work"]) {
+      await page.getByRole("button",{name:"New chat in Juniper · " + parent,exact:true}).click();
+    }
+    for (const parent of ["main","work"]) {
+      const label = "Juniper · " + parent;
+      const tab = tabs.getByRole("tab",{name:label,exact:true});
+      await expect(tab).toHaveText(label);
+      await expect(tab).toHaveAttribute("title",label);
+      await expect(page.getByRole("button",{name:"Close tab for " + label})).toBeVisible();
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected","true");
+    }
+  });
+
   test("an approved chat customization reorders and pages sidebar chat lists", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const api = new URL("/api/",page.url()).href;
@@ -846,8 +863,8 @@ test("sidebar project actions have separate hit targets beside a two-line label"
     await folder.getByRole("button",{name:"New chat in " + name}).tap();
     await expect(mobile).toHaveURL(/#\/new\?project=/);
     const tabs = mobile.getByRole("tablist",{name:"Open tabs"});
-    const tab = tabs.getByRole("tab",{name:"juniper-python",exact:true});
-    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for juniper-python"}));
+    const tab = tabs.getByRole("tab",{name,exact:true});
+    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for " + name, exact:true}));
     await mobile.keyboard.press("Escape");
     await expect(tab).toBeFocused();
   } finally { await phone.close(); }
@@ -2619,8 +2636,9 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
   await page.keyboard.press("Control+k");
   await input.fill("Juniper release");
-  await expect(dialog.getByRole("option")).toHaveCount(1);
-  await expect(dialog.getByRole("option")).toHaveAccessibleName("Release review Juniper SDK");
+  // A project path may itself contain "release". Check the scoped chat matches.
+  await expect(options).toHaveCount(1);
+  await expect(options).toHaveAccessibleName("Release review Juniper SDK");
   await input.fill("unfindable-composer");
   await expect(dialog.getByRole("status")).toContainText("No matches");
   await input.press("Enter");
@@ -3231,7 +3249,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
     // Older persisted outcomes can lack a transcript message. Exercise real list, watch-target and receipt APIs.
     execFileSync(python,["-c",[
       "import sqlite3,sys,json",
-      "sensor,worker=json.load(sys.stdin)",
+      "sensor,worker=json.load(sys.stdin.buffer)",
       "with sqlite3.connect(sys.argv[1]) as db:",
       "    db.executemany(\"INSERT INTO objects(kind,id,data) VALUES('run',?,?)\", [(r['id'],json.dumps(r)) for r in (sensor,worker)])",
       "    db.execute(\"UPDATE objects SET data=json_set(data,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(worker['id'],worker['chat_id']))",
@@ -4333,7 +4351,7 @@ test("maintainer experiments link evidence to file decisions, save feedback and 
   execFileSync(python, ["-c",[
     "import json, sqlite3, sys",
     "with sqlite3.connect(sys.argv[1]) as db:",
-    "    for kind, row in json.load(sys.stdin):",
+    "    for kind, row in json.load(sys.stdin.buffer):",
     "        db.execute('INSERT INTO objects(kind,id,data) VALUES(?,?,?)',(kind,row['id'],json.dumps(row)))",
     "        if kind == 'run':",
     "            db.execute(\"UPDATE objects SET data=json_set(data,'$.origin','watch','$.watch_kind','initiative','$.experiment_run_id',?,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(row['id'],row['id'],row['chat_id']))",
@@ -5533,6 +5551,30 @@ test.describe("Independent feedback receipts", () => {
 
 test.describe("Side conversations", () => {
   test.use({fixtureAgent:true});
+  test("keeps the compact surface menu inside the side chat", async ({workspace,page}, info) => {
+    await page.emulateMedia({colorScheme:"dark"});
+    await page.goto(workspace.url);
+    const response = await page.request.post(new URL("/api/chats", page.url()).href, {data:{title:"Five-minute Chaathans tour on Windows",provider:"test"}});
+    const {id} = await response.json();
+    await page.goto(new URL("#/chat?id=" + id, page.url()).href);
+    await page.getByRole("button",{name:"Open side chat",exact:true}).click();
+    await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
+    await page.getByRole("separator",{name:"Inspector width"}).press("Home");
+    await expect(page.getByRole("heading",{name:"Side chat",exact:true})).toBeVisible();
+    const trigger = page.getByRole("button",{name:"Open a surface"});
+    await trigger.click();
+    const menu = page.getByRole("menu",{name:"Workspace surfaces"});
+    await expect(menu).toBeInViewport({ratio:1});
+    await page.locator(".inspector-side").screenshot({path:info.outputPath("side-chat-menu.png")});
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.setViewportSize({width:390,height:360});
+    await trigger.click();
+    await expect(menu).toBeInViewport({ratio:1});
+    await expect(menu.getByRole("menuitem",{name:"Side chat"})).toBeFocused();
+    await page.getByRole("menuitem",{name:"Activity"}).click();
+    await expect(page.getByRole("heading",{name:"Activity",exact:true})).toBeVisible();
+  });
   test("slash command opens and reuses the side chat without steering the running main task", async ({workspace,page}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
