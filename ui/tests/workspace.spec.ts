@@ -1566,6 +1566,13 @@ test("Windows caption space follows the docked inspector", async ({page,workspac
   expect(await close.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(40);
   await expect(page.locator(".open-projects")).toHaveCSS("margin-right","-32px");
   await page.evaluate(() => document.documentElement.style.setProperty("--caption-width","140px"));
+  // At 879px the dock becomes a modal sheet, still under the native window controls.
+  await page.setViewportSize({width:879,height:800});
+  await expect(page.locator(".inspector-sheet")).toBeVisible();
+  await expect.poll(() => close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 140;
+  })).toBe(true);
   await close.click();
   await expect.poll(rightGap).toBe(140);
 });

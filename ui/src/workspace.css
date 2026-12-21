@@ -258,6 +258,8 @@ html {
     }
     .inspector-header > .icon { margin-right: calc((1 - var(--stack-caption)) * var(--caption-width)); }
   }
+  /* The modal sheet reaches the right edge even when there is no dock. */
+  .inspector-sheet .inspector-header { padding-top: calc(10px + env(titlebar-area-height, 40px)); }
   .open-projects { margin-right: calc(-1 * var(--heading-gap)); }
   .workbar, .side-title { min-height: max(40px, env(titlebar-area-height, 0px)); }
   .workbar::before, .boot::before {
