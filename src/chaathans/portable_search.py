@@ -66,16 +66,17 @@ def rows(db, tokens, scope="", scope_values=()):
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
             json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
             AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
-            json_extract(m.data,'$.content')
+            json_extract(m.data,'$.content'), NULL
         FROM ({candidates}) hits JOIN objects m ON m.seq=hits.message
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE coalesce(json_extract(c.data,'$.archived'),0)=0 {scope} ORDER BY m.seq DESC LIMIT 12
     """, (*params, *scope_values))
 
 
-def excerpt(body, prefixes, query):
+def excerpt(body, prefixes, query, match_at=None):
     if len(body) <= 320:
         return body
+    source = body
     body = unicodedata.normalize("NFC", body)
     # Match the same folded words as the index. Track source positions because
     # case folding and decomposition can expand or remove individual characters.
@@ -112,6 +113,9 @@ def excerpt(body, prefixes, query):
                     start, end = first, last
                     break
         if start is None:
-            start = end = 0
+            # unicode61 can start a token after a combining mark that folding
+            # removes. Map the first actual FTS hit into the normalized body.
+            offset = max(0, match_at or 0)
+            start = end = len(unicodedata.normalize("NFC", source[:offset]))
     lo = max(0, start - 60, min(start, end - 270))
     return ("… " if lo else "") + body[lo:lo+270] + (" …" if lo+270 < len(body) else "")

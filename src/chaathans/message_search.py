@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import sqlite3
 import unicodedata
 
@@ -94,6 +95,7 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
     # unicode61 can split a decomposed kana at its combining mark. Reject
     # spurious multi-word hits before they displace genuine results.
     if store.uses_fts5:
+        marker = secrets.token_hex(16)
         for term in dict.fromkeys(tokens):
             if unicodedata.normalize("NFD", term) != term:
                 scope += " AND chaathans_has_prefix(json_extract(m.data,'$.content'),?)"
@@ -102,24 +104,28 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
                json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
                AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
-               json_extract(m.data,'$.content')
+               json_extract(m.data,'$.content'),
+               CASE WHEN length(message_index.body) > 320
+                    THEN instr(highlight(message_index, 0, ?, ''), ?) - 1 END
         FROM message_index
         JOIN objects m ON m.seq=message_index.rowid
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
     """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
-        (match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+        (marker, marker, match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
     prefixes = tuple(portable_search.normalized(token) for token in tokens)
     # FTS token windows can hide nearby matches. Use the same character
     # window for both indexes, always redacting before cropping for agents.
-    def excerpt(body):
+    def excerpt(body, match_at):
         if agent_chat:
+            if match_at and match_at > 0:
+                match_at = len(SECRET.sub("[redacted]", body[:match_at]))
             body = SECRET.sub("[redacted]", body)
-        return " ".join(portable_search.excerpt(body, prefixes, query).split())
+        return " ".join(portable_search.excerpt(body, prefixes, query, match_at).split())
 
     return [
         dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
-             snippet=excerpt(snippet))
-        for m, c, role, title, project, answer, snippet in rows
+             snippet=excerpt(snippet, match_at))
+        for m, c, role, title, project, answer, snippet, match_at in rows
         if not answer or not elicitation.answer_restriction(json.loads(answer))
     ]

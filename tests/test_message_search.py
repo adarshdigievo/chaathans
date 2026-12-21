@@ -272,3 +272,21 @@ def test_portable_search_maps_combining_and_expanding_prefixes_to_the_source(tmp
             assert len(hit["snippet"]) <= 320
     finally:
         db.close()
+
+
+def test_fts_excerpt_keeps_a_match_after_a_combining_mark(tmp_path):
+    db = Store(tmp_path)
+    try:
+        if not db.uses_fts5:
+            pytest.skip("requires SQLite FTS5")
+        chat = db.add("chat", title="Notes")
+        body = "noise " * 100 + "password=" + "x" * 400 + " カ\u3099イト\u3099.txt" + " noise" * 80
+        db.add("message", chat_id=chat["id"], role="user", content=body)
+        hit, = search(db, "イト")
+        assert "ガイド.txt" in hit["snippet"]
+        assert len(hit["snippet"]) <= 320
+        safe, = search(db, "イト", agent_chat=chat["id"])
+        assert "[redacted] ガイド.txt" in safe["snippet"]
+        assert "xxxx" not in safe["snippet"]
+    finally:
+        db.close()
