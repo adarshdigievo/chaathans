@@ -171,7 +171,7 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
         assert "message_parts" not in http.get(url, params={"view":"activity"}).json()
 
 
-@pytest.mark.parametrize("case", ["cancelled", "tool", "thought", "late_before", "late_after"])
+@pytest.mark.parametrize("case", ["cancelled", "tool", "thought", "late_before", "late_after", "blank_before", "blank_after"])
 def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -190,9 +190,13 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
         await chunk("First", "a")
         await chunk("Second", "b")
         await chunk("Info: Request failed due to a transient API error. Retrying...")
+        if case == "blank_before":
+            await chunk("  ", "empty")
         if case == "late_before":
             await chunk("!", "a")
         await chunk("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+        if case == "blank_after":
+            await chunk("\n", "empty")
         if case == "late_after":
             await chunk("!", "a")
         if case == "tool":
@@ -205,10 +209,11 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case.startswith("late"):
+    if case.startswith(("late", "blank")):
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
-        assert "".join(session.message_texts["a"]) == "First!"
+        if case.startswith("late"):
+            assert "".join(session.message_texts["a"]) == "First!"
     elif case == "cancelled":
         assert asyncio.run(session.request_prompt([]))["stopReason"] == "cancelled"
     else:

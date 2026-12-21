@@ -1573,6 +1573,11 @@ class Session:
                 if self.conn is not None and not self.conn.prompt_open:
                     return
                 message_id = update.get("messageId")
+                if self.copilot_retrying and not text.strip():
+                    self.record_progress()
+                    if self.retry_quote and not message_id:
+                        self.retry_quote.append(text)
+                    return
                 if isinstance(message_id, str) and message_id and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that
                     # prefix, but never revive an old reply after a fresh ID appeared.
@@ -1589,10 +1594,6 @@ class Session:
                     from . import copilot_adapter
                     # The CLI can end a successful prompt with an error chunk.
                     # Keep a possible quote until more answer text or end_turn.
-                    if self.copilot_retrying and not text.strip():
-                        if self.retry_quote:
-                            self.retry_quote.append(text)
-                        return
                     error = copilot_adapter.response_failure(text)
                     if error and self.copilot_retrying:
                         self.pending_retry_error = error
