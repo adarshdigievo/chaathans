@@ -764,6 +764,77 @@ test("appearance previews, saves and restores the three fonts on a real host", a
   await expect(page.locator("html")).toHaveCSS("font-size","13px");
 });
 
+test("settings section icons and labels line up in narrow workspaces", async ({page,workspace},info) => {
+  await page.setViewportSize({width:664,height:830});
+  await page.goto(workspace.url+"#/settings");
+  const nav = page.getByRole("navigation",{name:"Settings sections"});
+  const browser = nav.getByRole("button",{name:"Computer & browser"});
+  await browser.click();
+  await expect(browser).toHaveAttribute("aria-current","page");
+  await page.screenshot({path:info.outputPath("settings-narrow.png")});
+  async function measure() {
+    return nav.locator(":scope > button").evaluateAll(buttons => buttons.map(button => {
+      const icon = button.querySelector("svg")!;
+      const range = document.createRange();
+      range.setStartAfter(icon);
+      range.setEnd(button,button.childNodes.length);
+      const lines = Array.from(range.getClientRects());
+      return {icon:icon.getBoundingClientRect().left, labels:lines.map(line=>line.left),
+        overflow:button.scrollWidth > button.clientWidth + 1};
+    }));
+  }
+  const normal = await measure();
+  expect(normal.every(row=>row.labels.length === 1 && !row.overflow)).toBe(true);
+  await nav.getByRole("button",{name:"Appearance"}).click();
+  await page.getByRole("combobox",{name:"Interface font size"}).selectOption("20");
+  await page.getByRole("button",{name:"Apply fonts"}).click();
+  await expect(page.locator("html")).toHaveCSS("font-size","20px");
+  await browser.click();
+  const large = await measure();
+  const navWidth = await nav.evaluate(el => el.clientWidth / el.parentElement!.clientWidth);
+  expect(navWidth).toBeLessThan(0.34);
+  for (const rows of [normal,large]) {
+    expect(rows.every(row=>!row.overflow && row.icon === rows[0].icon)).toBe(true);
+    expect(rows.flatMap(row=>row.labels).every(x=>Math.abs(x-rows[0].labels[0]) < 1)).toBe(true);
+  }
+  await page.screenshot({path:info.outputPath("settings-large-text.png")});
+  await page.setViewportSize({width:390,height:844});
+  await expect(browser).toBeHidden();
+  await expect(nav.getByRole("combobox",{name:"Settings section"})).toHaveValue("Computer & browser");
+});
+
+test("recent responses aligns Retry with the error and reloads the feed", async ({page,workspace},info) => {
+  await page.setViewportSize({width:664,height:760});
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Retry policy"});
+  const message = "Recent responses are temporarily unavailable. Please try again.";
+  let offline = true;
+  await page.route("**/api/responses/recent",route=>offline
+    ? route.fulfill({status:503,json:{detail:message}})
+    : route.fulfill({json:[{id:"answer",chat_id:chat.id,preview:"All tests passed.",at:stamp}]}));
+  await page.reload();
+  await page.getByRole("button",{name:"Recent responses",exact:true}).click();
+  const panel = page.getByRole("dialog",{name:"Recent responses"});
+  const alert = panel.getByRole("alert");
+  await expect(alert).toContainText(message);
+  await panel.screenshot({path:info.outputPath("retry.png")});
+  const boxes = await alert.evaluate(el => {
+    function bounds(node: Node) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const {left,top,bottom} = range.getBoundingClientRect();
+      return {left,top,bottom};
+    }
+    return {message:bounds(el.firstChild!),retry:bounds(el.querySelector("button")!)};
+  });
+  expect(Math.abs(boxes.message.left-boxes.retry.left)).toBeLessThan(1);
+  expect(boxes.retry.top).toBeGreaterThan(boxes.message.bottom);
+  offline = false;
+  await alert.getByRole("button",{name:"Retry"}).click();
+  await expect(alert).toHaveCount(0);
+  await expect(panel.getByText("All tests passed.")).toBeVisible();
+});
+
 test("the response bell opens the exact reply in a project or one-off chat", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const folder = join(workspace.dir,"Catalog");
