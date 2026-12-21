@@ -161,7 +161,7 @@ At Medium or High initiative, your signed-in agent can suggest a task, watch, re
 
 ### Background concurrency
 
-Chaathans can run up to 100 interactive turns across different chats and up to 100 background turns by default. They share 101 slots, so even 100 background turns leave room to start a chat. Messages in the same chat still run in order.
+Independent chats can run at the same time without a workspace-wide limit. Messages in the same chat still run in order. Background runs have a separate limit of 100 by default.
 
 To change the background limit, open **Settings → Workspace → Background run limits → At once** and choose 1–100. Existing workspaces keep their saved limit. Lower it if your computer or provider cannot handle that many simultaneous runs. Your availability controls notifications.
 

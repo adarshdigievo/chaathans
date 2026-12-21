@@ -59,8 +59,7 @@ def test_saved_background_limit_survives_restart_and_controls_dispatch(tmp_path)
 
 
 @pytest.mark.parametrize("chat_starts_first", [False, True])
-def test_interactive_chat_shares_a_full_background_pool(tmp_path, chat_starts_first, monkeypatch):
-    monkeypatch.setattr("chaathans.host.MAX_ACTIVE_TURNS", 6)
+def test_interactive_chats_run_with_a_full_background_pool(tmp_path, chat_starts_first):
     with client(tmp_path, Research("wait")) as http:
         assert http.get("/api/state").json()["preferences"]["background_concurrency"] == 100
         http.patch("/api/preferences", json={"background_concurrency": 5}).raise_for_status()
@@ -88,16 +87,15 @@ def test_interactive_chat_shares_a_full_background_pool(tmp_path, chat_starts_fi
             front = send(first)
         eventually(lambda: status(front) == "running")
         next_front = send(second)
-        assert status(next_front) == "queued"
-        post(http, f"/runs/{front}/cancel")
         eventually(lambda: status(next_front) == "running")
+        assert status(front) == "running"
         assert sum(p["status"] == "running" for p in plans(http)) == 5
 
 
 @pytest.mark.parametrize("interactive,background", [(5, 5), (9, 1)])
-def test_background_work_can_fill_free_capacity_during_interactive_chats(tmp_path, interactive, background, monkeypatch):
-    monkeypatch.setattr("chaathans.host.MAX_ACTIVE_TURNS", 10)
+def test_background_limit_is_independent_of_interactive_chats(tmp_path, interactive, background):
     with client(tmp_path, Research("wait")) as http:
+        http.patch("/api/preferences", json={"background_concurrency": background}).raise_for_status()
         for _ in range(interactive):
             chat = post(http, "/chats")
             run = post(http, f"/chats/{chat['id']}/messages", {"content": "Check this fixture"})["run"]
@@ -108,21 +106,19 @@ def test_background_work_can_fill_free_capacity_during_interactive_chats(tmp_pat
         assert not http.app.state.host.helper_has_capacity()
 
 
-def test_default_allows_100_interactive_chats_and_reserves_background_capacity(tmp_path):
+def test_more_than_100_interactive_chats_leave_background_capacity(tmp_path):
     with client(tmp_path, Research("wait")) as http:
         host = http.app.state.host
         runs = []
         for _ in range(101):
             chat = post(http, "/chats")
             runs.append(post(http, f"/chats/{chat['id']}/messages", {"content": "Wait"})["run"]["id"])
-        eventually(lambda: len(host.active) == 100)
+        eventually(lambda: len(host.active) == 101, timeout=8)
         assert host.helper_has_capacity()
         post(http, "/tonight", {"instruction": "Read fixture", "ends_at": later(hours=1)})
         eventually(lambda: plans(http)[0]["status"] == "running")
-        assert not host.helper_has_capacity()
-        assert host.store.get("run", runs[-1])["status"] == "queued"
-        post(http, f"/runs/{runs[0]}/cancel")
-        eventually(lambda: host.store.get("run", runs[-1])["status"] == "running")
+        assert host.helper_has_capacity()
+        assert all(host.store.get("run", identifier)["status"] == "running" for identifier in runs)
 
 
 @pytest.mark.parametrize("use_project", [False, True])

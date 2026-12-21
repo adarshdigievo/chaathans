@@ -9,12 +9,11 @@ from chaathans.watches import Watches
 from test_core_api import mark_project_idle, Runtime, client, eventually, post
 
 
-def test_unlimited_experiments_share_daily_budget_but_not_turn_slots(tmp_path, monkeypatch):
+def test_unlimited_experiments_share_daily_budget_but_not_turn_slots(tmp_path):
     class HoldingRuntime(Runtime):
         async def run_agent(self, *, prompt, **kwargs):
             return await super().run_agent(prompt=prompt + " wait here", **kwargs)
 
-    monkeypatch.setattr("chaathans.host.MAX_ACTIVE_TURNS", 3)
     with client(tmp_path / "profile", HoldingRuntime()) as http:
         host = http.app.state.host
 
