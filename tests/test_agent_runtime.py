@@ -231,7 +231,8 @@ def native(tmp_path, monkeypatch):
     }
 
 
-def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(native, monkeypatch):
+@pytest.mark.parametrize("cancel", [False, True])
+def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(native, monkeypatch, cancel):
     root = native["session_dir"]
     root.mkdir()
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
@@ -242,17 +243,64 @@ def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(nat
         if "chaathans-connection-" in directory.name:
             attempts.append(directory.name)
             if len(attempts) == 1:
+                if cancel:
+                    asyncio.current_task().cancel()
                 error = PermissionError("Sharing violation")
                 error.winerror = 32
                 raise error
         cleanup(directory)
 
     monkeypatch.setattr(runtime.tempfile.TemporaryDirectory, "cleanup", locked_once)
-    assert asyncio.run(runtime.inspect_connection("claude"))["models"] == 1
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(runtime.inspect_connection("claude"))
+    else:
+        assert asyncio.run(runtime.inspect_connection("claude"))["models"] == 1
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert not os.path.exists(attempts[0])
     methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
     assert methods.count("session/new") == 1
+
+
+def test_claude_load_preserves_required_update_error(native, monkeypatch):
+    from chaathans.acp_transport import connection_error
+
+    async def request(*args, **kwargs):
+        raise connection_error({"code": -32603, "data": {"details": "This Claude Code is too old to read MCP servers"}})
+
+    async def emit(event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", native["cwd"], native["session_dir"], False, False, {})
+        monkeypatch.setattr(session, "session_request", request)
+        with pytest.raises(AgentError, match="Update Claude Code"):
+            await session.restore_session("old", {}, {"resume_session": False, "load_session": True}, emit)
+
+    asyncio.run(run())
+
+
+def test_claude_full_mode_preserves_startup_connection_error(native, monkeypatch):
+    original = runtime.Connection.request
+
+    async def request(connection, method, params, **kwargs):
+        if method == "session/set_config_option":
+            raise runtime.AgentConnectionFailed("Connection failed.")
+        return await original(connection, method, params, **kwargs)
+
+    async def emit(event):
+        pass
+
+    async def run():
+        try:
+            with pytest.raises(runtime.AgentConnectionFailed):
+                await runtime.run_agent(**{**native, "provider": "claude"}, prompt="inspect-mode", emit=emit,
+                                        extensions={"native_owner_tools": True, "permission_mode": "full"})
+        finally:
+            await runtime.close_sessions()
+
+    monkeypatch.setattr(runtime.Connection, "request", request)
+    asyncio.run(run())
 
 
 def test_claude_connection_with_older_installed_cli(native, tmp_path):
@@ -1118,11 +1166,12 @@ def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypa
     assert inputs == [{"configOptions": [{"[redacted]": "[redacted]"}, {"configOptions": {"[redacted]": "x"}}]}]
 
 
-def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch):
+@pytest.mark.parametrize("credential", ["id", "configOptions", "currentValue", "mode", "default"])
+def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch, credential):
     root = native["session_dir"]
     root.mkdir()
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"], "permissionChoices": ["default", "auto"]}]))
-    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("id",))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: (credential,))
 
     async def emit(event):
         pass

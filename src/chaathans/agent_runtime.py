@@ -26,7 +26,8 @@ from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
-    AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentStartupOffline, Connection, process_group, safe_message,
+    AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
+    Connection, process_group, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1356,6 +1357,8 @@ class Session:
                     "session/set_config_option",
                     {"sessionId": self.id, "configId": "mode", "value": mode},
                 )
+            except (AgentAuthenticationRequired, AgentConnectionFailed, AgentUpdateRequired, AgentDisconnected):
+                raise
             except AgentError as exc:
                 if mode != "bypassPermissions":
                     raise
@@ -1444,7 +1447,7 @@ class Session:
             try:
                 # Leave self.id unset while load replays old messages.
                 state = await self.session_request("session/load", params, timeout=90)
-            except (AgentAuthenticationRequired, AgentConnectionFailed):
+            except (AgentAuthenticationRequired, AgentConnectionFailed, AgentUpdateRequired, AgentDisconnected):
                 raise
             except AgentError as exc:
                 await emit({"type": "notice", "text": f"Native history could not be loaded. {exc}"})
@@ -2706,6 +2709,7 @@ async def connection_directory():
     finally:
         # On Windows an exiting CLI child can briefly hold the working directory.
         # Retry only cleanup, without opening another session or repeating sign-in.
+        cancelled = None
         for delay in (0.05, 0.1, 0.2, 0.4, None):
             try:
                 temp.cleanup()
@@ -2713,7 +2717,14 @@ async def connection_directory():
             except PermissionError as exc:
                 if delay is None or getattr(exc, "winerror", None) != 32:
                     raise
-                await asyncio.sleep(delay)
+                try:
+                    await asyncio.sleep(delay)
+                except asyncio.CancelledError as exc:
+                    # TemporaryDirectory may already have detached its finalizer.
+                    # Finish the bounded retry before propagating cancellation.
+                    cancelled = exc
+        if cancelled is not None:
+            raise cancelled
 
 
 async def inspect_connection(provider, registered=None, *, registry_agent=None, auth_method=None):

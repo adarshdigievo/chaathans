@@ -27,6 +27,10 @@ class AgentError(RuntimeError):
         self.code = code
 
 
+class AgentUpdateRequired(AgentError):
+    """The installed CLI cannot support the requested secure startup."""
+
+
 class AgentDisconnected(AgentError):
     def __init__(self):
         super().__init__("The adapter disconnected. Check that its CLI can start, then retry.")
@@ -65,7 +69,7 @@ def connection_error(error):
         # forward raw details, which can contain private configuration.
         details = data.get("details")
         if isinstance(details, str) and "too old to read MCP servers" in details:
-            return AgentError("Update Claude Code to load MCP servers securely, then retry.", code=-32603)
+            return AgentUpdateRequired("Update Claude Code to load MCP servers securely, then retry.", code=-32603)
     return AgentAuthenticationRequired.from_error(error)
 
 
@@ -95,11 +99,22 @@ def redact_credential(value, secret, *, options=None, config_option=False):
     if isinstance(value, list):
         return [redact_credential(item, secret, options=options, config_option=value is options) for item in value]
     if isinstance(value, dict):
-        return {
-            (key if config_option and key == "id" else key.replace(secret, "[redacted]")):
-            redact_credential(item, secret, options=options)
-            for key, item in value.items()
-        }
+        result = {}
+        for key, item in value.items():
+            # Preserve only protocol syntax and known permission constants.
+            # Never exempt free-form values or nested tool payloads.
+            option_list = key == "configOptions" and isinstance(item, list) and item is options
+            field = config_option and key in ("id", "category", "currentValue")
+            name = key if option_list or field else key.replace(secret, "[redacted]")
+            selector = key in ("id", "category") and item in ("mode", "model")
+            mode = key == "currentValue" and value.get("id") == "mode" and item in (
+                "default", "auto", "bypassPermissions"
+            )
+            if config_option and (selector or mode):
+                result[name] = item
+            else:
+                result[name] = redact_credential(item, secret, options=options)
+        return result
     return value
 
 
