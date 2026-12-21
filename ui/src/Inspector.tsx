@@ -291,7 +291,9 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId 
       : href.startsWith("/") && href.includes(marker) ? href.split(marker).at(-1) : undefined;
     if (relative) {
       let file: string;
-      try { file = decodeURIComponent(relative); } catch { return <span>{children}</span>; }
+      // Strip Markdown section anchors before decoding so %23 stays part of the filename.
+      try { file = decodeURIComponent(relative.split("#", 1)[0]); } catch { return <span>{children}</span>; }
+      if (!file) return <span>{children}</span>;
       return <a download={file.split("/").at(-1)} href={"/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file)}>{children}</a>;
     }
   }

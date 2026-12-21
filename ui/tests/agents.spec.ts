@@ -8166,12 +8166,18 @@ test("a completed handoff downloads its file from the originating chat", async (
   const body = "Reviewed local change\n";
   await writeFile(join(folder, "PR draft.md"), body);
   await overlay(page, () => {});
-  const message = {id:"handoff", role:"assistant", content:"[PR draft](task-files/review/PR%20draft.md)", created_at:stamp};
+  await writeFile(join(folder, "PR#1.md"), "Literal number sign");
+  const message = {id:"handoff", role:"assistant",
+    content:"[PR draft](task-files/review/PR%20draft.md#testing) and [Numbered file](task-files/review/PR%231.md)", created_at:stamp};
   await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, messages:[message], runs:[]}}));
   await page.goto(origin(page) + "/#/chat?id=" + chat.id);
   const link = page.getByRole("link", {name:"PR draft"});
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("download", "PR draft.md");
+  const numbered = page.getByRole("link", {name:"Numbered file"});
+  await expect(numbered).toHaveAttribute("download", "PR#1.md");
+  const file = await page.request.get(new URL((await numbered.getAttribute("href"))!, page.url()).href);
+  expect(await file.text()).toBe("Literal number sign");
   const [download] = await Promise.all([page.waitForEvent("download", {timeout:8000}), link.click()]);
   expect(download.suggestedFilename()).toBe("PR draft.md");
   const stream = await download.createReadStream();
