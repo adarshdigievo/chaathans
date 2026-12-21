@@ -198,6 +198,25 @@ class Store:
         self.uses_fts5 = install(self.db)
         experiment_results.backfill_verdicts(self.db)
 
+        # Older reassessments lost the GitHub provider. Repair parents before
+        # children, without copying the parent's head or its last status check.
+        reassessments = self.db.execute("""
+            SELECT id, data FROM objects WHERE kind='run' AND json_extract(data,'$.reassessment_of') IS NOT NULL
+              AND json_extract(data,'$.provider') IS NULL AND json_extract(data,'$.origin')='watch'
+              AND json_extract(data,'$.github_work')='feedback_fix' AND json_extract(data,'$.remote_kind')='pr'
+            ORDER BY seq
+        """).fetchall()
+        for identifier, data in reassessments:
+            child = json.loads(data)
+            parent = self.db.execute("SELECT data FROM objects WHERE kind='run' AND id=?",
+                                     (child["reassessment_of"],)).fetchone()
+            source = json.loads(parent[0]) if parent else {}
+            if source.get("provider") == "github-inbox" and all(
+                child.get(k) and child[k] == source.get(k)
+                for k in ("watch_id", "project_id", "chat_id", "repository", "subject_number", "remote_kind")
+            ):
+                self.update("run", identifier, provider=source["provider"], touch=False)
+
         # Removing an automatic experiment watch was the original per-project opt-out.
         self.db.execute("""
             UPDATE objects SET data=json_set(data,'$.local_experiments','off')

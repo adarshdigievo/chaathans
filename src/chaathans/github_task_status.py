@@ -96,25 +96,52 @@ def last_owner_review(endpoint, login, head, since):
     return None
 
 
-def resolve(store, sensor, reason, stamp):
+def revision_writers(store, sensor, watch, runs):
+    """Private revisions of a watched draft have their own immutable source records."""
+    sources = {
+        s["id"] for s in store.items("github_feedback_source", chat_id=sensor["chat_id"])
+        if s.get("watch_id") == watch["id"] and s.get("project_id") == sensor["project_id"]
+        and s.get("remote_kind") == "pr" and s.get("subject_number") == sensor["subject_number"]
+        and str(s.get("repository")).casefold() == sensor["repository"].casefold()
+        and str(s.get("account")).casefold() == watch["account"].casefold()
+        and s.get("revision") == sensor.get("revision")
+    }
+    return {r["id"] for r in runs if r.get("github_feedback_approval_id") and r.get("source_run_id") in sources
+            and r.get("project_id") == sensor["project_id"]}
+
+
+def resolve(store, sensor, reason, stamp, *, revision_expired=False, cancelled=None):
     chat_id = sensor["chat_id"]
     chat = store.get("chat", chat_id)
     if chat.get("archived") or chat.get("project_id") != sensor["project_id"]:
         return
-    source_ids = {sensor["id"]}
-    source_ids.update(r["id"] for r in store.items("run", chat_id=chat_id)
-                      if r.get("source_run_id") == sensor["id"])
+    watch = store.get("watch", sensor["watch_id"])
+    runs = store.items("run", chat_id=chat_id)
+    assessments = [r for r in runs if r.get("source_run_id") == sensor["id"]]
+    writers = {sensor["id"], *(r["id"] for r in assessments)}
+    if revision_expired:
+        writers.update(revision_writers(store, sensor, watch, runs))
     expired = set()
-    for a in store.items("approval", chat_id=chat_id, status="pending"):
-        if (a.get("run_id") in source_ids and not a.get("applying") and
+    for a in store.items("approval", chat_id=chat_id):
+        # Held drafts must not return to the inbox when a delayed reviewer finishes.
+        if (a.get("status") in {"pending", "preparing"} and a.get("run_id") in writers and not a.get("applying") and
                 (a.get("tool") == "draft_github_reply" or a.get("feedback_target"))):
             store.update("approval", a["id"], status="stale", decided_at=stamp, description=reason)
             expired.add(a["id"])
     return_digest.retire_items(store, expired)
     store.update("run", sensor["id"], github_outdated_reason=reason, touch=False)
-    watch = store.get("watch", sensor["watch_id"])
-    for rid in source_ids - {sensor["id"]}:
-        run = store.get("run", rid)
+    for run in assessments:
+        # A saved question otherwise blocks archival forever, even after the PR merged.
+        if (run.get("status") == "waiting" and (run.get("question") or {}).get("kind") == "elicitation"
+                and not run.get("stop_requested") and not run.get("proactive_outdated")
+                and proactive_freshness.unattended(store, run, sensor, watch, chat)
+                and proactive_freshness.pending_decisions(store, run) == []):
+            store.update("run", run["id"], status="cancelled", summary=reason, question=None,
+                         detached=False, steering=False, finished_at=stamp)
+            store.event(run["id"], {"type": "status", "status": "cancelled", "text": reason})
+            proactive_freshness.retire(store, run, reason, [], stamp)
+            if cancelled is not None:
+                cancelled.append(run["id"])
         if (run.get("status") in {"completed", "failed", "blocked", "interrupted"} and not run.get("proactive_outdated")
                 and proactive_freshness.unattended(store, run, sensor, watch, chat)):
             rows = proactive_freshness.pending_decisions(store, run)
@@ -148,8 +175,9 @@ async def refresh(store, stamp):
             if account != login:
                 continue
             try:
-                data = await asyncio.to_thread(observe, login, repo, kind, n,
-                                               min((s["created_at"] for s in sensors if s.get("github_work") == "pr_review"), default=None))
+                requests = (s["created_at"] for s in sensors
+                            if s.get("github_work") == "pr_review" and not s.get("owner_authored"))
+                data = await asyncio.to_thread(observe, login, repo, kind, n, min(requests, default=None))
             except github_inbox.AccountError:
                 raise
             except (SourceError, OSError, ValueError, TypeError, KeyError):
@@ -166,10 +194,15 @@ async def refresh(store, stamp):
         return
     except (SourceError, OSError, ValueError, TypeError, KeyError):
         return
+    cancelled = []
     with store.transaction():
         for sensors, (state, head, reviewed) in observed:
             for sensor in sensors:
-                row = store.db.execute("SELECT data FROM objects WHERE kind='watch' AND id=?", (sensor["watch_id"],)).fetchone()
+                # Dispatch can refresh a feedback snapshot to a new head during the network read.
+                row = store.db.execute("""
+                    SELECT w.data FROM objects w JOIN objects s ON s.kind='run' AND s.id=?
+                    WHERE w.kind='watch' AND w.id=? AND json_extract(s.data,'$.revision') IS ?
+                """, (sensor["id"], sensor["watch_id"], sensor.get("revision"))).fetchone()
                 watch = json.loads(row[0]) if row else {}
                 if (not watch.get("enabled") or watch.get("workspace_removed_at") or
                         str(watch.get("account", "")).casefold() != login or watch.get("project_id") != sensor["project_id"]
@@ -178,9 +211,12 @@ async def refresh(store, stamp):
                     continue
                 label = "Pull request" if sensor["remote_kind"] == "pr" else "Issue"
                 if state in {"merged", "closed"}:
-                    resolve(store, sensor, f"{label} {state} on GitHub.", stamp)
+                    resolve(store, sensor, f"{label} {state} on GitHub.", stamp, revision_expired=sensor["remote_kind"] == "pr",
+                            cancelled=cancelled)
                 elif sensor.get("github_work") in {"pr_review", "feedback_fix"} and isinstance(head, str) and re.fullmatch("[0-9a-f]{40}", head):
                     if re.fullmatch("[0-9a-f]{40}", sensor.get("revision") or "") and sensor["revision"] != head:
-                        resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp)
+                        resolve(store, sensor, "A newer commit replaced this pull request revision.", stamp, revision_expired=True,
+                                cancelled=cancelled)
                     elif sensor["github_work"] == "pr_review" and reviewed and reviewed >= datetime.fromisoformat(sensor["created_at"]):
-                        resolve(store, sensor, "You reviewed this revision on GitHub.", stamp)
+                        resolve(store, sensor, "You reviewed this revision on GitHub.", stamp, cancelled=cancelled)
+    return cancelled

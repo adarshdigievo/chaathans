@@ -1013,7 +1013,12 @@ class Host:
                             (proactive_freshness.refresh, (self.store, stamp)),
                             (pr_ci.refresh_pending, (self.store, stamp))):
             try:
-                await check(*args)
+                result = await check(*args)
+                if check is github_task_status.refresh:
+                    # Only disconnect suspended sessions after their retirement commits.
+                    for identifier in result or ():
+                        if task := self.active.get(identifier):
+                            task.cancel()
             except Exception:
                 logging.getLogger("chaathans").exception("Could not refresh %s", check.__module__)
 
@@ -1712,6 +1717,8 @@ class Host:
         store = self.store
         with store.transaction():
             current = store.get("run", run["id"])
+            if current["status"] == "cancelled" and current.get("proactive_outdated"):
+                return  # Reconciliation already recorded the reason and closed the question.
             if status != "cancelled" and current.get("stop_requested"):
                 status, summary, details = "cancelled", "You stopped this run.", {}
             if current.get("auto_review") and current.get("ends_at") and current["ends_at"] <= now():
