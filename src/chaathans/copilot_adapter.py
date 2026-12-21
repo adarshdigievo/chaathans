@@ -15,6 +15,29 @@ from . import acp_workspace
 from .acp_transport import AgentError
 
 
+def is_notice(text):
+    return text.startswith((
+        "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
+        "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
+        "Info: Response was interrupted due to a server error.",
+    )) or text.strip() == "Info: Request failed due to a transient API error. Retrying..." or bool(re.fullmatch(
+        r"Warning: [\d,]+ of [\d,]+ skills exceeded the [\d,]+-character skill prompt budget "
+        r".*SKILL_CHAR_BUDGET.*", text.strip(),
+    ))
+
+
+def response_failure(text):
+    """Copilot can send a terminal provider error as text and then signal end_turn."""
+    match = re.fullmatch(
+        r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (\d+) times?"
+        r"(?: \(total retry wait time: [\d.]+ seconds?\))? Last error: (.+)", text.strip(), re.S,
+    )
+    if match:
+        code = re.match(r"([45]\d{2})\b", match[2])
+        status = f" (HTTP {code[1]})" if code else ""
+        return f"Copilot could not get a model response{status} after {match[1]} retries. Retry this turn."
+
+
 async def github_reachable():
     """Copilot can report ACP auth_required when its account lookup is offline."""
     # Only public github.com accounts are supported. A missing CA bundle or
@@ -202,6 +225,9 @@ def launch(cli, directory, project, *, native_tools=False, read_only=False, revi
     directory = Path(directory)
     argv, env = _launcher(cli, directory, project)
     if native_tools:
+        # Owner chats combine Copilot's native catalog and enabled workspace skills.
+        budget = os.environ.get("SKILL_CHAR_BUDGET", "")
+        env["SKILL_CHAR_BUDGET"] = budget if re.fullmatch(r"[0-9]{1,9}", budget) else "32000"
         return argv, env, {"cwd": str(project), "mcpServers": []}
     if public_search:
         work = directory / "workspace"

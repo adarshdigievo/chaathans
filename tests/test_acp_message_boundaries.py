@@ -1,10 +1,12 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_core_api import Runtime, client, eventually, post
 
 from chaathans import artifacts
+from chaathans.acp_transport import AgentError
 from chaathans.agent_runtime import Session
 
 
@@ -85,6 +87,31 @@ def test_codex_setup_warning_is_an_inspector_notice_before_the_review(tmp_path):
     assert "".join(session.text) == "I verified both figures."
 
 
+def test_copilot_skill_warning_is_a_notice_but_an_answer_quoting_it_is_preserved(tmp_path):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "fixture"
+    warning = ("Warning: 7 of 36 skills exceeded the 15,000-character skill prompt budget and were "
+               "partially or completely redacted. Set SKILL_CHAR_BUDGET to adjust (too many skills "
+               "can degrade model performance).")
+    events = []
+
+    async def record(event):
+        events.append(event)
+
+    async def stream():
+        session.emit = record
+        for message, text in [(None, warning), ("answer", warning), ("answer", " That's the warning.")]:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": message,
+                "content": {"type": "text", "text": text},
+            }})
+
+    asyncio.run(stream())
+    assert [e["type"] for e in events] == ["notice", "delta", "delta"]
+    assert events[0]["text"] == warning
+    assert "".join(session.text) == warning + " That's the warning."
+
+
 @pytest.mark.parametrize("final", ["All checks passed.", "", "Checking."])
 def test_terminal_only_final_answer_preserves_the_intermediate_reply(tmp_path, final):
     class TerminalResult(Runtime):
@@ -134,3 +161,36 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
         assert "message_parts" not in http.get(url, params={"view":"activity", "after":first}).json()
         store.update("message", a, content="Owner-corrected stored answer")
         assert "message_parts" not in http.get(url, params={"view":"activity"}).json()
+
+
+@pytest.mark.parametrize("mode", ["exhausted", "wrapped", "recovered", "quoted"])
+def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    retry = "Info: Request failed due to a transient API error. Retrying..."
+    error = ("Error: Failed to get response from the AI model; retried 5 times "
+             "(total retry wait time: 14.65 seconds) Last error: 502 Bad Gateway")
+    if mode == "wrapped":
+        error = error.replace("Error: ", "Error: Execution failed: ")
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in (retry, error if mode != "recovered" else "Reviewed successfully."):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": "answer" if mode == "quoted" else None,
+                "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if mode in {"exhausted", "wrapped"}:
+        with pytest.raises(AgentError, match="HTTP 502.*5 retries"):
+            asyncio.run(session.request_prompt([]))
+        assert [e["type"] for e in events] == ["notice"] and not session.text
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == ("Reviewed successfully." if mode == "recovered" else retry + error)

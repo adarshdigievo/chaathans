@@ -250,6 +250,25 @@ def test_owner_chat_uses_native_tools_and_installs_only_enabled_extensions(tmp_p
     assert (state / "workspace-proposals/chat-search-capable").is_file()
 
 
+@pytest.mark.parametrize("budget", [None, "24000", "bad-value"])
+def test_skill_budget_is_configurable_only_for_owner_chat(tmp_path, monkeypatch, budget):
+    monkeypatch.setattr(copilot, "selected_account", lambda: {"host": "github.com", "login": "owner"})
+    if budget is None:
+        monkeypatch.delenv("SKILL_CHAR_BUDGET", raising=False)
+    else:
+        monkeypatch.setenv("SKILL_CHAR_BUDGET", budget)
+    state, project = tmp_path / "session", tmp_path / "project"
+    state.mkdir()
+    project.mkdir()
+    _, owner, _ = copilot.launch(sys.executable, state, project, native_tools=True)
+    _, restricted, _ = copilot.launch(sys.executable, state, project)
+    if budget == "24000":
+        assert owner["SKILL_CHAR_BUDGET"] == budget
+    else:
+        assert int(owner["SKILL_CHAR_BUDGET"]) > 15000
+    assert "SKILL_CHAR_BUDGET" not in restricted
+
+
 @pytest.mark.parametrize(("title", "search", "git"), [
     (True, True, True), (True, False, False), (False, True, False), (False, False, True),
 ])

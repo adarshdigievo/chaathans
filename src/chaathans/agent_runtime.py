@@ -1577,16 +1577,17 @@ class Session:
                 if self.provider == "codex" and not self.text and codex_setup_notice(text):
                     await self.emit({"type": "notice", "text": text.strip()})
                     return
-                if self.provider == "copilot" and not message_id and text.startswith("Error: Execution failed: "):
-                    self.provider_error = safe_message(text.strip())
-                    return
-                if self.provider == "copilot" and not message_id and text.startswith((
-                    "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
-                    "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
-                    "Info: Response was interrupted due to a server error.",
-                )):
-                    await self.emit({"type": "notice", "text": text.strip()})
-                    return
+                if self.provider == "copilot" and not message_id:
+                    from . import copilot_adapter
+                    if error := copilot_adapter.response_failure(text):
+                        self.provider_error = error
+                        return
+                    if text.startswith("Error: Execution failed: "):
+                        self.provider_error = safe_message(text.strip())
+                        return
+                    if copilot_adapter.is_notice(text):
+                        await self.emit({"type": "notice", "text": text.strip()})
+                        return
                 event = {"type": "delta"}
                 named = isinstance(message_id, str) and bool(message_id)
                 if named:
