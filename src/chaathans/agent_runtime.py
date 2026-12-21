@@ -1064,6 +1064,7 @@ class Session:
         self.expected_permission = self.reported_permission = None
         self.claude_auto_offered = False
         self.claude_checked_model = None
+        self.copilot_retrying = False
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1490,6 +1491,7 @@ class Session:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
                 self.provider_error = None
+                self.copilot_retrying = False
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
@@ -1579,15 +1581,21 @@ class Session:
                     return
                 if self.provider == "copilot" and not message_id:
                     from . import copilot_adapter
-                    if error := copilot_adapter.response_failure(text):
+                    # Untagged answers can quote the same diagnostic. Only promote a
+                    # retry error after the CLI announced a retry in this prompt.
+                    error = copilot_adapter.response_failure(text)
+                    if error and self.copilot_retrying:
                         self.provider_error = error
                         return
-                    if text.startswith("Error: Execution failed: "):
+                    if not error and text.startswith("Error: Execution failed: "):
                         self.provider_error = safe_message(text.strip())
                         return
                     if copilot_adapter.is_notice(text):
+                        if text.strip() == copilot_adapter.RETRY_NOTICE:
+                            self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
+                self.copilot_retrying = False
                 event = {"type": "delta"}
                 named = isinstance(message_id, str) and bool(message_id)
                 if named:

@@ -14,15 +14,18 @@ from pathlib import Path
 from . import acp_workspace
 from .acp_transport import AgentError
 
+RETRY_NOTICE = "Info: Request failed due to a transient API error. Retrying..."
+
 
 def is_notice(text):
     return text.startswith((
         "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
         "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
         "Info: Response was interrupted due to a server error.",
-    )) or text.strip() == "Info: Request failed due to a transient API error. Retrying..." or bool(re.fullmatch(
+    )) or text.strip() == RETRY_NOTICE or bool(re.fullmatch(
         r"Warning: [\d,]+ of [\d,]+ skills exceeded the [\d,]+-character skill prompt budget "
-        r".*SKILL_CHAR_BUDGET.*", text.strip(),
+        r"and were partially or completely redacted\. Set SKILL_CHAR_BUDGET to adjust "
+        r"\(too many skills can degrade model performance\)\.", text.strip(),
     ))
 
 
@@ -227,7 +230,7 @@ def launch(cli, directory, project, *, native_tools=False, read_only=False, revi
     if native_tools:
         # Owner chats combine Copilot's native catalog and enabled workspace skills.
         budget = os.environ.get("SKILL_CHAR_BUDGET", "")
-        env["SKILL_CHAR_BUDGET"] = budget if re.fullmatch(r"[0-9]{1,9}", budget) else "32000"
+        env["SKILL_CHAR_BUDGET"] = budget if re.fullmatch(r"[0-9]+", budget) else "32000"
         return argv, env, {"cwd": str(project), "mcpServers": []}
     if public_search:
         work = directory / "workspace"

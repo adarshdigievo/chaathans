@@ -100,16 +100,17 @@ def test_copilot_skill_warning_is_a_notice_but_an_answer_quoting_it_is_preserved
 
     async def stream():
         session.emit = record
-        for message, text in [(None, warning), ("answer", warning), ("answer", " That's the warning.")]:
+        for message, text in [(None, warning), (None, warning + " That's the warning."),
+                              ("answer", warning), ("answer", " That's the warning.")]:
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "messageId": message,
                 "content": {"type": "text", "text": text},
             }})
 
     asyncio.run(stream())
-    assert [e["type"] for e in events] == ["notice", "delta", "delta"]
+    assert [e["type"] for e in events] == ["notice", "delta", "delta", "delta"]
     assert events[0]["text"] == warning
-    assert "".join(session.text) == warning + " That's the warning."
+    assert "".join(session.text) == (warning + " That's the warning.") * 2
 
 
 @pytest.mark.parametrize("final", ["All checks passed.", "", "Checking."])
@@ -163,7 +164,7 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
         assert "message_parts" not in http.get(url, params={"view":"activity"}).json()
 
 
-@pytest.mark.parametrize("mode", ["exhausted", "wrapped", "recovered", "quoted"])
+@pytest.mark.parametrize("mode", ["exhausted", "wrapped", "recovered", "quoted", "untagged", "split"])
 def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -178,7 +179,12 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         events.append(event)
 
     async def request(*args, **kwargs):
-        for text in (retry, error if mode != "recovered" else "Reviewed successfully."):
+        chunks = (retry, error if mode != "recovered" else "Reviewed successfully.")
+        if mode in {"untagged", "split"}:
+            chunks = (error, " is the quoted warning.")
+            if mode == "untagged":
+                chunks = ("".join(chunks),)
+        for text in chunks:
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "messageId": "answer" if mode == "quoted" else None,
                 "content": {"type": "text", "text": text},
@@ -193,4 +199,5 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         assert [e["type"] for e in events] == ["notice"] and not session.text
     else:
         asyncio.run(session.request_prompt([]))
-        assert "".join(session.text) == ("Reviewed successfully." if mode == "recovered" else retry + error)
+        expected = {"recovered": "Reviewed successfully.", "quoted": retry + error}
+        assert "".join(session.text) == expected.get(mode, error + " is the quoted warning.")
