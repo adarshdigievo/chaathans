@@ -483,7 +483,10 @@ export function App() {
   useEffect(() => {
     if (route.view !== "chat" || chat?.archived || chat?.id !== restoredFocus.current) return;
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
-    if (input) { restoredFocus.current = ""; input.focus(); }
+    if (input) {
+      restoredFocus.current = "";
+      if (!document.activeElement?.closest('[role="menu"], [role="dialog"]')) input.focus();
+    }
   }, [chat?.id, chat?.archived, route.view, detail?.id]);
   // A project opened from another window can arrive before the next workspace snapshot.
   const activeProjectId = chat ? chat.project_id || undefined : route.project;

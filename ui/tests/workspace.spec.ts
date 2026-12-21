@@ -573,19 +573,29 @@ test.describe("workspace recovery", () => {
     });
   });
 
-  test("opening a saved chat waits for its transcript before showing the composer", async ({page, workspace}) => {
+  for (const restored of [false,true]) test((restored ? "restoring an archived chat" : "opening a saved chat") +
+    " waits for its transcript before showing the composer", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const baseUrl = new URL("/api/", page.url()).href;
     const chat = await (await page.request.post(baseUrl + "chats", {data:{title:"Saved conversation", provider:"test"}})).json();
     const prompt = "A message from earlier";
     expect((await page.request.post(baseUrl + "chats/" + chat.id + "/messages", {data:{content:prompt}})).ok()).toBeTruthy();
+    if (restored) {
+      await expect.poll(async () => {
+        const detail = await (await page.request.get(baseUrl+"chats/"+chat.id)).json();
+        return detail.runs[0]?.status;
+      }).toBe("completed");
+      expect((await page.request.patch(baseUrl+"chats/"+chat.id,{data:{archived:true}})).ok()).toBeTruthy();
+      await page.goto(new URL("#/archive",page.url()).href);
+    }
     await page.reload();
     const composer = page.getByRole("textbox", {name:"Message", exact:true});
-    await expect(composer).toBeEditable();
+    if (!restored) await expect(composer).toBeEditable();
 
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
     await page.route("**/api/chats/" + chat.id, async route => {
+      if (route.request().method() !== "GET") return route.continue();
       await pending;
       await route.continue();
     });
@@ -593,7 +603,8 @@ test.describe("workspace recovery", () => {
     const saved = page.getByRole("button", {name:"Saved conversation", exact:true});
     const pin = page.getByRole("menuitem", {name:"Pin to sidebar", exact:true});
     try {
-      await saved.click();
+      if (restored) await page.getByRole("button",{name:/^Restore Saved conversation/}).click();
+      else await saved.click();
       await expect(opening).toBeVisible();
       await expect(composer).toBeHidden();
       await saved.click({button:"right"});
