@@ -590,16 +590,22 @@ test.describe("workspace recovery", () => {
       await route.continue();
     });
     const opening = page.getByText("Opening chat…", {exact:true});
+    const saved = page.getByRole("button", {name:"Saved conversation", exact:true});
+    const pin = page.getByRole("menuitem", {name:"Pin to sidebar", exact:true});
     try {
-      await page.getByRole("button", {name:"Saved conversation", exact:true}).click();
+      await saved.click();
       await expect(opening).toBeVisible();
       await expect(composer).toBeHidden();
+      await saved.click({button:"right"});
+      await expect(pin).toBeFocused();
     } finally {
       release();
     }
     await expect(page.locator(".transcript .message.user").getByText(prompt, {exact:true})).toBeVisible();
     await expect(opening).toBeHidden();
     await expect(composer).toBeEditable();
+    await expect(pin).toBeFocused();
+    await pin.click();
   });
 
   test("restoring the last conversation skips the new chat screen", async ({page, workspace}) => {
