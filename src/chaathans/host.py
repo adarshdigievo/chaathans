@@ -2642,21 +2642,25 @@ class Host:
                         await emit(fragment)
                 return await emit(event)
 
-            # Snapshotting yields to the owner. A new turn or policy change can
-            # supersede this correction while the project is being read.
-            if revision:
+            # Snapshotting and adapter startup both yield to the owner. Check
+            # again immediately before submitting the correction to the agent.
+            def authorize_revision():
                 reason = review_loop.stop_reason(self, parent)
-                if not reason and permission_modes.for_retry(title_chat, run) != mode:
+                current_chat = store.get("chat", run["chat_id"])
+                if not reason and permission_modes.for_retry(current_chat, run) != mode:
                     reason = "Chat permissions changed while preparing this revision."
                 if not reason and project and file_edits != "review":
                     current = store.get("project", run["project_id"])
                     if (current.get("file_edits") or self.preferences().get("file_edits")) == "review":
                         reason = "File edits now require review."
                 if reason:
-                    self.finish(run, "cancelled", reason, started_at=None)
-                    return
+                    raise review_loop.Superseded(reason)
+
+            if revision:
+                authorize_revision()
             try:
                 result = await dispatch(
+                    **({"before_prompt": authorize_revision} if revision else {}),
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
                     **({"request_chat_title": True} if request_title else {}),
                     **({"registry_agent": registry_agent} if registry_agent else {}),
@@ -2800,6 +2804,8 @@ class Host:
                 usage=result.get("usage", store.get("run", identifier).get("usage")),
                 **answer_source,
             )
+        except review_loop.Superseded as exc:
+            self.finish(run, "cancelled", str(exc), started_at=None)
         except asyncio.CancelledError:
             if (self.stopping or identifier in self.deferred_questions) and self.hold_question(
                 identifier

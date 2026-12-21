@@ -6,6 +6,10 @@ from . import artifacts, orchestration, reviewers
 from .models import ReviewLoop
 
 
+class Superseded(Exception):
+    """An automatic revision lost its authorization before prompt delivery."""
+
+
 def limit(store, writer):
     project = store.get("project", writer["project_id"]) if writer.get("project_id") else {}
     policy = project.get("review_loop") or store.setting("preferences", {}).get("review_loop")
@@ -52,7 +56,9 @@ def stop_reason(host, writer):
     if not (current_limit := limit(store, writer)):
         return "Automatic revisions were disabled."
     if writer["review_round"] >= current_limit:
-        return f"Reached the updated review limit of {current_limit}. Changes are still requested."
+        peers = (store.get("run", member) for member in writer["review_members"])
+        names = ", ".join(p["reviewer_name"] for p in peers if p.get("review_changes_requested"))
+        return f"Reached the updated review limit of {current_limit}. Changes still requested by {names}."
     disabled = host.disabled_providers()
     active = {reviewers.key(p) for p in host.reviewer_profiles(writer)
               if p.get("automatic") and p["provider"] not in disabled}

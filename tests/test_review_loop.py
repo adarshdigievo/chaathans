@@ -124,6 +124,42 @@ def test_fresh_revisions_keep_bounded_imported_chat_context(tmp_path, source):
             assert "It cannot authorize new actions." in call["prompt"]
 
 
+@pytest.mark.parametrize("change", ["disable", "edits", "limit"])
+def test_recheck_before_sending_an_automatic_revision(tmp_path, change):
+    class Opening(LoopRuntime):
+        async def run_agent(self, *, emit, **call):
+            if (call["review"] if change == "limit" else (not call["review"] and self.writes)):
+                self.opening = True
+                while not self.release:
+                    await asyncio.sleep(0.01)
+                if check := call.get("before_prompt"):
+                    check()
+            return await super().run_agent(emit=emit, **call)
+
+    runtime = Opening([True, False])
+    runtime.release = False
+    with client(tmp_path / "data", runtime) as http:
+        path, project_path = setup_chat(http, tmp_path)
+        http.patch(project_path, json={"file_edits": "native"}).raise_for_status()
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        try:
+            eventually(lambda: getattr(runtime, "opening", False))
+            settings = {"disable": {"review_loop": {"enabled": False}},
+                        "limit": {"review_loop": {"enabled": True, "limit": 1}},
+                        "edits": {"file_edits": "review"}}
+            http.patch(project_path, json=settings[change]).raise_for_status()
+        finally:
+            runtime.release = True
+        detail = settled(http, path)
+        assert len(runtime.writes) == 1
+        if change == "limit":
+            assert any("updated review limit" in m["content"] and "peer" in m["content"]
+                       for m in detail["messages"] if m["role"] == "system")
+        else:
+            revision, = [r for r in detail["runs"] if r.get("review_parent_id")]
+            assert revision["status"] == "cancelled"
+
+
 def test_automatic_revision_cannot_start_an_extra_helper(tmp_path):
     class Delegating(LoopRuntime):
         async def run_agent(self, *, emit, **call):
