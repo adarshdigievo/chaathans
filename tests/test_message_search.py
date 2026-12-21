@@ -239,6 +239,21 @@ def test_search_matches_decomposed_filenames_and_long_prefixes(tmp_path, monkeyp
         db.close()
 
 
+@pytest.mark.parametrize("query", ["ガイド イド", "イド ガイド"])
+def test_fts_overlapping_prefixes_keep_each_token_start(tmp_path, query):
+    db = Store(tmp_path)
+    try:
+        if not db.uses_fts5:
+            pytest.skip("Requires FTS5")
+        chat = db.add("chat", title="Files")
+        filename = "ガイド カ\u3099イド.txt"
+        msg = db.add("message", chat_id=chat["id"], role="user", content="old " * 110 + filename)
+        hit, = search(db, query)
+        assert hit["message_id"] == msg["id"] and hit["snippet"].endswith(".txt")
+    finally:
+        db.close()
+
+
 def test_fts_short_probes_verify_real_token_starts_before_limiting_results(tmp_path):
     db = Store(tmp_path)
     try:

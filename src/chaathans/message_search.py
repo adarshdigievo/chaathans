@@ -108,6 +108,11 @@ def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None)
             unicodedata.normalize("NFC", form[:i]) + form[i:] for i in range(len(form), -1, -1)
         )
         probes = (term[:first] + variant + term[first+1:stop] for variant in variants)
+        if len(tokens) > 1:
+            # A decomposed phrase can overlap a second term. SQLite merges
+            # overlapping highlights, hiding the second token's start. Use
+            # single-word probes and check full prefixes at those starts.
+            probes = dict.fromkeys(re.match(r"[^\W_]+", probe)[0] for probe in probes)
         return "(" + " OR ".join(f'"{probe}"*' for probe in probes) + ")"
 
     match = " AND ".join(prefix(t) for t in tokens)
