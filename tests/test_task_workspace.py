@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import ssl
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -156,6 +157,48 @@ def test_unavailable_connection_cannot_boot_or_resolve_key(tmp_path, monkeypatch
                 None,
             )
         )
+
+
+def test_verification_distinguishes_tls_failure_from_provider_502(tmp_path, monkeypatch):
+    events = []
+    replies = []
+
+    def connect(args):
+        if args["path"] == "/first":
+            raise ssl.SSLCertVerificationError("https://example.test/?api_key=private-key")
+        return {"status": 502, "body": {"error": "Upstream unavailable"}}
+
+    class Worker:
+        root = tmp_path
+
+        async def start(self, inputs):
+            for path in ("/first", "/second"):
+                replies.append(await self.task_connection({"path": path}))
+
+        def command_args(self, argv):
+            return argv
+
+        async def close(self):
+            pass
+
+    async def command(*args, **kwargs):
+        return 1, b"HTTP 502", False
+
+    async def emit(event):
+        events.append(event)
+
+    monkeypatch.setattr(task_workspace.review_worker, "open_worker", lambda root: Worker())
+    monkeypatch.setattr(task_workspace.review_engine, "command", command)
+    result = asyncio.run(task_workspace.verify(
+        tmp_path, tmp_path, {"command": "check", "connection": "test"}, {"test": connect}, emit
+    ))
+    assert result["live_http_statuses"] == [None, 502]
+    assert replies[0]["status"] == 502
+    assert "TLS certificate" in replies[0]["body"]["error"]
+    assert replies[1]["body"] == {"error": "Upstream unavailable"}
+    assert "TLS certificate" in events[0]["content"]
+    assert "TLS certificate" in result["live_errors"][0]
+    assert "private-key" not in json.dumps([result, events, replies])
 
 
 def test_read_only_connection_is_an_owner_reference(tmp_path):
