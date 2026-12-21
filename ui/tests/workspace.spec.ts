@@ -1514,6 +1514,21 @@ test("Windows caption buttons leave space for all six project chat tools", async
   const firstTool = (await files.boundingBox())!;
   expect(label.x + label.width).toBeLessThanOrEqual(firstTool.x);
   expect(firstTool.y).toBeGreaterThanOrEqual(40);
+  // At lower Electron zoom the caption grows in both dimensions. The
+  // narrow dock puts the tools on a separate row below the close button.
+  for (const [width, height, dock] of [[284,83,420], [340,100,450]]) {
+    await page.locator(".with-inspector").evaluate((el, [w,h,d]) => {
+      document.documentElement.style.setProperty("--caption-width", w+"px");
+      document.documentElement.style.setProperty("--caption-height", h+"px");
+      (el as HTMLElement).style.setProperty("--inspector-width", d+"px");
+    }, [width,height,dock]);
+    const blocked = await page.locator(".inspector-header button").evaluateAll((buttons,[w,h]) =>
+      buttons.filter(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width && rect.right > innerWidth-w && rect.top < h;
+      }).map(button => button.getAttribute("aria-label")), [width,height]);
+    expect(blocked).toEqual([]);
+  }
 });
 
 test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
