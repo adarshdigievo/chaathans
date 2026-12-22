@@ -135,6 +135,7 @@ for line in sys.stdin:
         elif text=="ask":
             send(id="q",method="elicitation/create",params={"sessionId":sid,"mode":"form","message":"Which colour?","requestedSchema":{"type":"object","properties":{"colour":{"type":"string"}}}})
         elif text=="permission":
+            (root/"observed-mode").write_text(mode)
             send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":{"toolCallId":"t","kind":"edit","title":"Write File","rawInput":{"file_path":str(Path.cwd()/"a.txt"),"content":"blue"}},"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"allow_always","name":"Always","optionId":"always"},{"kind":"reject_once","name":"Reject","optionId":"deny"}]})
         elif text.splitlines()[0] in {"isolated-command-loop","paired-command-loop"}:
             import subprocess
@@ -309,6 +310,52 @@ def test_redaction_keeps_permission_updates_visible_to_the_session(tmp_path, sec
         assert session.reported_permission == "acceptEdits"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("notification", [
+    {"sessionUpdate": "config_option_update"},
+    {"sessionUpdate": "config_option_update", "configOptions": None},
+    {"sessionUpdate": "current_mode_update", "currentModeId": "default"},
+])
+def test_credentialed_unchanged_permission_keeps_reader_alive(tmp_path, notification):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def run():
+        session = runtime.Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.expected_permission = session.reported_permission = "default"
+        session.id = "fixture"
+        session.conn = AsyncMock(prompt_open=True)
+        stream = asyncio.StreamReader()
+        params = {"sessionId": session.id, "update": notification}
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}).encode() + b"\n")
+        stream.feed_data(b'{"jsonrpc":"2.0","id":7,"result":{"text":"ready"}}\n')
+        stream.feed_eof()
+        decoder = runtime.Connection(SimpleNamespace(stdout=stream), session.notify, None, credential="d")
+        pending = asyncio.get_running_loop().create_future()
+        decoder.pending[7] = ("session/prompt", pending)
+        assert await pending == {"text": "rea[redacted]y"}
+        await decoder.reader
+        session.conn.send.assert_not_awaited()
+        assert session.reported_permission == "default"
+
+    asyncio.run(run())
+
+
+def test_permission_redaction_still_scrubs_custom_values_and_nested_inputs():
+    from chaathans.acp_transport import redact_payload
+
+    message = {"method": "session/update", "params": {
+        "sessionId": "fixture", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "private-default"},
+    }}
+    assert redact_payload(message, "params", None, "private")["update"]["currentModeId"] == "[redacted]-default"
+    message = {"method": "session/request_permission", "params": {
+        "options": [{"kind": "allow_once", "optionId": "allow_once", "name": "allow_once"}],
+        "toolCall": {"rawInput": {"options": [{"kind": "allow_once"}]}},
+    }}
+    clean = redact_payload(message, "params", None, "allow_once")
+    assert clean["options"] == [{"kind": "allow_once", "optionId": "[redacted]", "name": "[redacted]"}]
+    assert clean["toolCall"]["rawInput"]["options"] == [{"kind": "[redacted]"}]
 
 
 def test_claude_load_preserves_required_update_error(native, monkeypatch):
@@ -1218,7 +1265,8 @@ def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypa
     ]}]
 
 
-@pytest.mark.parametrize("credential", ["id", "configOptions", "currentValue", "mode", "default", "value", "options"])
+@pytest.mark.parametrize("credential", ["id", "configOptions", "currentValue", "mode", "default", "value", "options",
+                                        "optionId", "allow_once", "sessionId", "auto"])
 def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch, credential):
     root = native["session_dir"]
     root.mkdir()
@@ -1237,6 +1285,7 @@ def test_claude_permission_round_trip_with_protocol_key_as_credential(native, mo
             call = runtime.run_agent(**{**native, "provider": "claude"}, model="fixture", prompt="permission",
                                      extensions={"native_owner_tools": True}, emit=emit, ask=ask)
             assert (await asyncio.wait_for(call, timeout=10))["text"] == "accept"
+            assert (root / "observed-mode").read_text() == "auto"
         finally:
             await runtime.close_sessions()
 

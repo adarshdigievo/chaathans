@@ -1549,7 +1549,7 @@ class Session:
                 current = update.get("currentModeId")
             elif kind == "config_option_update":
                 option_id = "allow_all" if self.provider == "copilot" else "mode"
-                current = next((o.get("currentValue") for o in update.get("configOptions", [])
+                current = next((o.get("currentValue") for o in (update.get("configOptions") or [])
                                 if isinstance(o, dict) and o.get("id") == option_id), None)
             if isinstance(current, str):
                 self.reported_permission = current

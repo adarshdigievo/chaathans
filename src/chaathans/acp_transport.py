@@ -77,6 +77,12 @@ def safe_message(value):
     return SECRET.sub("[redacted]", str(value))[:1000]
 
 
+# Fixed ACP permission identifiers are compared locally. Free-form mode labels,
+# tool inputs, model names and custom mode IDs still go through redaction.
+PERMISSION_MODES = ("default", "auto", "acceptEdits", "bypassPermissions", "plan", "dontAsk",
+                    "agent-full-access", "read-only", "agent-read-only", "permission-profile:chaathans-workspace")
+
+
 def redact_payload(message, field, request_method, secret):
     """Decode permission notifications before scrubbing their user-controlled values."""
     payload = message[field]
@@ -88,8 +94,8 @@ def redact_payload(message, field, request_method, secret):
     if (field == "params" and message.get("method") == "session/request_permission"
             and isinstance(payload, dict) and isinstance(payload.get("options"), list)):
         # Keep the protocol key separate from an identically named tool input.
-        clean = redact_credential({k: v for k, v in payload.items() if k != "options"}, secret)
-        clean["options"] = redact_credential(payload["options"], secret)
+        clean = redact_credential({k: v for k, v in payload.items() if k != "options"}, secret, session=True)
+        clean["options"] = [redact_credential(entry, secret, permission=True) for entry in payload["options"]]
         return clean
     if (field == "params" and message.get("method") == "session/update"
             and "id" not in message and isinstance(payload, dict)):
@@ -100,15 +106,21 @@ def redact_payload(message, field, request_method, secret):
             # such as "config" must not change the notification type or hide it.
             clean = {"sessionUpdate": kind}
             if kind == "config_option_update":
-                options = update.get("configOptions")
-                clean["configOptions"] = redact_credential(options, secret, options=options)
+                if "configOptions" in update:
+                    options = update["configOptions"]
+                    clean["configOptions"] = redact_credential(options, secret, options=options)
             else:
-                clean["currentModeId"] = redact_credential(update.get("currentModeId"), secret)
+                mode = update.get("currentModeId")
+                clean["currentModeId"] = mode if mode in PERMISSION_MODES else redact_credential(mode, secret)
             return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
-    return redact_credential(payload, secret, options=options)
+    session = (field == "params" and message.get("method") == "session/update") or (
+        field == "result" and request_method in ("session/new", "session/load", "session/resume")
+    )
+    return redact_credential(payload, secret, options=options, session=session)
 
 
-def redact_credential(value, secret, *, options=None, config_option=False, choice=False):
+def redact_credential(value, secret, *, options=None, config_option=False, choice=False,
+                      session=False, permission=False, mode_choice=False):
     if isinstance(value, str):
         return value.replace(secret, "[redacted]")
     if isinstance(value, list):
@@ -120,15 +132,16 @@ def redact_credential(value, secret, *, options=None, config_option=False, choic
             # Never exempt free-form values or nested tool payloads.
             option_list = key == "configOptions" and isinstance(item, list) and item is options
             if (config_option or choice) and key == "options" and isinstance(item, list):
-                result[key] = [redact_credential(entry, secret, choice=True) for entry in item]
+                modes = mode_choice or (config_option and value.get("id") == "mode")
+                result[key] = [redact_credential(entry, secret, choice=True, mode_choice=modes) for entry in item]
                 continue
             field = (config_option and key in ("id", "category", "currentValue")) or (choice and key == "value")
-            name = key if option_list or field else key.replace(secret, "[redacted]")
+            routing = (session and key == "sessionId") or (permission and key in ("optionId", "kind"))
+            name = key if option_list or field or routing else key.replace(secret, "[redacted]")
             selector = key in ("id", "category") and item in ("mode", "model")
-            mode = key == "currentValue" and value.get("id") == "mode" and item in (
-                "default", "auto", "acceptEdits", "bypassPermissions"
-            )
-            if config_option and (selector or mode):
+            mode = (config_option and key == "currentValue" and value.get("id") == "mode") or (mode_choice and key == "value")
+            decision = permission and key == "kind" and item in ("allow_once", "reject_once", "allow_always", "reject_always")
+            if (config_option and selector) or (mode and item in PERMISSION_MODES) or decision:
                 result[name] = item
             else:
                 result[name] = redact_credential(item, secret, options=options)
