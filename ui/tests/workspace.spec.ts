@@ -642,6 +642,29 @@ test.describe("workspace recovery", () => {
     }
   });
 
+  test("switching new chats between projects focuses the new composer", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const projects = ["First notes", "Second notes"];
+    for (const name of projects) {
+      const path = join(workspace.dir, name);
+      await mkdir(path);
+      expect((await page.request.post(new URL("/api/projects", page.url()).href, {data:{path}})).ok()).toBeTruthy();
+    }
+    await page.reload();
+    const message = page.getByRole("textbox", {name:"Message", exact:true});
+    for (const name of projects) {
+      const previous = await message.elementHandle();
+      await page.getByRole("button", {name:"New chat in " + name, exact:true}).press("Enter");
+      // WebKit can leave focus on the old textarea until the new scope mounts.
+      await previous.waitForElementState("hidden");
+      await expect(message).toBeEditable();
+      await expect(message).toBeFocused();
+      await expect(message).toHaveValue("");
+      await page.keyboard.type(name);
+      await expect(message).toHaveValue(name);
+    }
+  });
+
   test("restoring the last conversation skips the new chat screen", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const url = new URL("/api/chats", page.url()).href;

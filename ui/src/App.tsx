@@ -217,7 +217,7 @@ export function App() {
   const openingFocus = useRef<Element | null>(null);
   useLayoutEffect(() => {
     openingFocus.current = document.activeElement;
-  }, [route.view, route.id]);
+  }, [route.view, route.id, route.project]);
   useEffect(() => {
     const query = matchMedia("(max-width: 719px)");
     function viewportChanged() {
