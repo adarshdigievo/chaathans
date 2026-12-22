@@ -1243,6 +1243,23 @@ def test_native_notification_deltas_and_tool_boundaries(native):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("credential", ["id", "options", "category", "currentValue", "value"])
+def test_public_options_preserve_schema_but_scrub_nested_payloads(tmp_path, credential):
+    from types import SimpleNamespace
+
+    session = runtime.Session("claude", tmp_path, tmp_path, False, False, {})
+    session.conn = SimpleNamespace(credentials=(credential,))
+    session.options = [{
+        "category": "model", "id": "model", "currentValue": "fixture",
+        "options": [{"value": "fixture", "name": credential, "extra": {credential: credential}}],
+    }]
+    public, = session.public_options()
+    assert public["category"] == public["id"] == "model"
+    assert public["currentValue"] == "fixture"
+    assert public["options"] == [{"value": "fixture", "name": "[redacted]", "extra": {"[redacted]": "[redacted]"}}]
+    assert session.options[0]["options"][0]["name"] == credential
+
+
 @pytest.mark.parametrize("credential", ["model", "ode"])
 def test_model_selector_is_private_to_the_session(native, monkeypatch, credential):
     root = native["session_dir"]

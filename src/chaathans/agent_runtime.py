@@ -2254,7 +2254,7 @@ class Session:
         # Scrub the copy that goes into events and persisted run history.
         options = self.options
         for secret in getattr(self.conn, "credentials", ()):
-            options = redact_credential(options, secret)
+            options = redact_credential(options, secret, options=options, public=True)
         return options
 
     def session_options(self, config, models=None, *, previous=(), modes=None):

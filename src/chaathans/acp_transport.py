@@ -120,11 +120,12 @@ def redact_payload(message, field, request_method, secret):
 
 
 def redact_credential(value, secret, *, options=None, config_option=False, choice=False,
-                      session=False, permission=False, mode_choice=False):
+                      session=False, permission=False, mode_choice=False, public=False):
     if isinstance(value, str):
         return value.replace(secret, "[redacted]")
     if isinstance(value, list):
-        return [redact_credential(item, secret, options=options, config_option=value is options) for item in value]
+        return [redact_credential(item, secret, options=options, config_option=value is options, public=public)
+                for item in value]
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
@@ -133,15 +134,17 @@ def redact_credential(value, secret, *, options=None, config_option=False, choic
             option_list = key == "configOptions" and isinstance(item, list) and item is options
             if (config_option or choice) and key == "options" and isinstance(item, list):
                 modes = mode_choice or (config_option and value.get("id") == "mode")
-                result[key] = [redact_credential(entry, secret, choice=True, mode_choice=modes) for entry in item]
+                result[key] = [redact_credential(entry, secret, choice=True, mode_choice=modes, public=public)
+                               for entry in item]
                 continue
-            field = (config_option and key in ("id", "category", "currentValue")) or (choice and key == "value")
+            field = ((config_option and key in ("id", "category", "currentValue", "name", "type", "description"))
+                     or (choice and key in ("value", "name", "description", "group")))
             routing = (session and key == "sessionId") or (permission and key in ("optionId", "kind"))
             name = key if option_list or field or routing else key.replace(secret, "[redacted]")
             selector = key in ("id", "category") and item in ("mode", "model")
             mode = (config_option and key == "currentValue" and value.get("id") == "mode") or (mode_choice and key == "value")
             decision = permission and key == "kind" and item in ("allow_once", "reject_once", "allow_always", "reject_always")
-            if (config_option and selector) or (mode and item in PERMISSION_MODES) or decision:
+            if not public and ((config_option and selector) or (mode and item in PERMISSION_MODES) or decision):
                 result[name] = item
             else:
                 result[name] = redact_credential(item, secret, options=options)
