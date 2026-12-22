@@ -1013,7 +1013,12 @@ class Host:
                             (proactive_freshness.refresh, (self.store, stamp)),
                             (pr_ci.refresh_pending, (self.store, stamp))):
             try:
-                await check(*args)
+                result = await check(*args)
+                if check is github_task_status.refresh:
+                    # Only disconnect suspended sessions after their retirement commits.
+                    for identifier in result or ():
+                        if task := self.active.get(identifier):
+                            task.cancel()
             except Exception:
                 logging.getLogger("chaathans").exception("Could not refresh %s", check.__module__)
 
@@ -1712,6 +1717,8 @@ class Host:
         store = self.store
         with store.transaction():
             current = store.get("run", run["id"])
+            if current["status"] == "cancelled" and current.get("proactive_outdated"):
+                return  # Reconciliation already recorded the reason and closed the question.
             if status != "cancelled" and current.get("stop_requested"):
                 status, summary, details = "cancelled", "You stopped this run.", {}
             if current.get("auto_review") and current.get("ends_at") and current["ends_at"] <= now():
@@ -1820,6 +1827,16 @@ class Host:
         goals.cancel_marked(self, stopped)
         return finished
 
+    def cancel_obsolete_feedback(self, run):
+        if run.get("github_work") != "feedback_fix" or not run.get("watch_id") or not run.get("source_run_id"):
+            return False
+        current = self.store.get("run", run["id"])
+        watch = self.store.get("watch", current["watch_id"])
+        if reason := proactive_freshness.queued_reason(self.store, current, watch):
+            self.finish(current, "cancelled", reason, proactive_outdated=reason)
+            return True
+        return False
+
     async def execute(self, identifier):
         store = self.store
         run = store.get("run", identifier)
@@ -1872,6 +1889,8 @@ class Host:
                     self.finish(run, "blocked", str(exc))
                     return
             providers = await self.providers()
+            if self.cancel_obsolete_feedback(run):
+                return
             # Settings can change while the native client catalog is loading.
             if run.get("review_requester") == "configuration" and self.cancel_superseded_review(store.get("run", identifier)):
                 return
@@ -2587,6 +2606,9 @@ class Host:
                 return await emit(event)
 
             try:
+                # A GitHub poll can complete during any of the preparation awaits.
+                if self.cancel_obsolete_feedback(run):
+                    return
                 result = await dispatch(
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
                     **({"request_chat_title": True} if request_title else {}),

@@ -687,7 +687,14 @@ async def prepare(store, run):
         if current != revision:
             discussion.append({"kind": "coverage", "title": "PR updated since collection",
                                "content": f"Feedback arrived at {revision}. Validate it against the current head {current}."})
+        # A status poll can finish while we fetch the new head. Retire the old
+        # reason only if that poll verified exactly the revision we just read.
+        latest = store.get("run", sensor["id"])
+        if (latest.get("revision") != revision or latest.get("github_resolved")
+                or (latest.get("github_outdated_reason") and latest.get("github_replacement_revision") != current.lower())):
+            raise SourceError("The pull request changed during feedback preparation. Check its current status.")
         sensor = store.update("run", sensor["id"], revision=current, check_report=False,
+                              github_outdated_reason=None, github_replacement_revision=None,
                               observed_revision=sensor.get("observed_revision") or revision,
                               source_fixture=artifacts.save(store.directory, json.dumps(source).encode()),
                               verified_source_revision=current if source else None,
