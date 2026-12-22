@@ -16,11 +16,10 @@ def candidates(store, stamp):
     """Oldest first so even a large backlog, or an inaccessible item, cannot starve another."""
     before = (datetime.fromisoformat(stamp) - timedelta(minutes=10)).isoformat(timespec="milliseconds")
     rows = store.db.execute("""
-        SELECT s.id,s.data,w.data FROM objects s
+        SELECT s.id,s.data,w.data FROM github_task_sources s
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(s.data,'$.chat_id')
         JOIN objects w ON w.kind='watch' AND w.id=json_extract(s.data,'$.watch_id')
-        WHERE s.kind='run' AND json_extract(s.data,'$.provider')='github-inbox'
-          AND json_extract(s.data,'$.remote_kind') IN ('pr','issue')
+        WHERE json_extract(s.data,'$.remote_kind') IN ('pr','issue')
           AND json_extract(s.data,'$.github_resolved') IS NULL
           AND coalesce(json_extract(s.data,'$.github_checked_at'),'') <= ?
           AND NOT coalesce(json_extract(c.data,'$.archived'),0)
@@ -162,11 +161,17 @@ def resolve(store, sensor, reason, stamp, *, closed_pr=False, replacement=None, 
     store.update("run", sensor["id"], github_resolved=reason, touch=False)
     # A chat can contain multiple deliveries. Retire only a wholly resolved automated chat.
     other_open = store.db.execute("""
-        SELECT 1 FROM objects WHERE kind='run' AND json_extract(data,'$.chat_id')=?
-        AND json_extract(data,'$.provider')='github-inbox' AND json_extract(data,'$.github_resolved') IS NULL LIMIT 1
+        SELECT 1 FROM github_task_sources WHERE json_extract(data,'$.chat_id')=?
+        AND json_extract(data,'$.github_resolved') IS NULL LIMIT 1
     """, (chat_id,)).fetchone()
     if not other_open and not chat_lifecycle.owner_engaged(store, chat):
         store.update("chat", chat_id, archived=True, archived_at=stamp, archive_reason=reason)
+
+
+def waiting_questions(store, sensor):
+    return {r["id"]: r["question"] for r in store.items("run", chat_id=sensor["chat_id"])
+            if r.get("source_run_id") == sensor["id"] and r.get("status") == "waiting"
+            and (r.get("question") or {}).get("kind") == "elicitation"}
 
 
 async def refresh(store, stamp):
@@ -187,17 +192,33 @@ async def refresh(store, stamp):
             try:
                 requests = (s["created_at"] for s in sensors
                             if s.get("github_work") == "pr_review" and not s.get("owner_authored"))
-                data = await asyncio.to_thread(observe, login, repo, kind, n, min(requests, default=None))
+                target = (login, repo, kind, n, min(requests, default=None))
+                data = await asyncio.to_thread(observe, *target)
             except github_inbox.AccountError:
                 raise
             except (SourceError, OSError, ValueError, TypeError, KeyError):
                 continue
-            observed.append((sensors, data))
+            observed.append((sensors, data, target))
         if not observed:
             return
         verified, _ = await asyncio.to_thread(github_inbox.gh_json, "/user")
         if str(verified["login"]).casefold() != login:
             return
+        # An unanswered question cannot be recovered after disconnect. Confirm
+        # any observation that could end one, after the rest of the batch.
+        confirmed = []
+        for sensors, data, target in observed:
+            state, head, reviewed = data
+            questions = {s["id"]: waiting_questions(store, s) for s in sensors}
+            if any(questions.values()) and (state != "open" or reviewed or any(
+                    commit_sha(head) != commit_sha(s.get("revision")) for s in sensors)):
+                current = await asyncio.to_thread(observe, *target)
+                user, _ = await asyncio.to_thread(github_inbox.gh_json, "/user")
+                if str(user["login"]).casefold() != login:
+                    return
+                if current != data:
+                    continue
+            confirmed.append((sensors, data, questions))
     except github_inbox.AccountError as error:
         if error.status == "rate_limited":
             store.set_setting("github-role-retry-at", max(store.setting("github-role-retry-at", ""), next_time(error.retry_after)))
@@ -206,8 +227,10 @@ async def refresh(store, stamp):
         return
     cancelled = []
     with store.transaction():
-        for sensors, (state, head, reviewed) in observed:
+        for sensors, (state, head, reviewed), questions in confirmed:
             for sensor in sensors:
+                if waiting_questions(store, sensor) != questions[sensor["id"]]:
+                    continue
                 # Dispatch can refresh a feedback snapshot to a new head during the network read.
                 row = store.db.execute("""
                     SELECT w.data FROM objects w JOIN objects s ON s.kind='run' AND s.id=?

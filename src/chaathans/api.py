@@ -1024,16 +1024,16 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                         chat = db().get("chat", run["chat_id"])
                         if (chat.get("archived") or chat.get("project_id") != watch.get("project_id")
                                 or sensor.get("project_id") != chat["project_id"] or sensor.get("watch_id") != watch["id"]
-                                or sensor.get("provider") != "github-inbox" or sensor.get("chat_id") != chat["id"]
+                                or not db().github_source(sensor) or sensor.get("chat_id") != chat["id"]
                                 or sensor.get("remote_kind") != "pr"):
                             raise Problem(409, "Restore this PR chat in its original project to reassess the feedback.")
                         # The new observation needs its own status checks. Keep the GitHub identity
                         # and original feedback, but never inherit the previous revision's resolution.
-                        keep = ("provider", "chat_id", "project_id", "watch_id", "remote_kind", "repository", "subject_number",
+                        keep = ("chat_id", "project_id", "watch_id", "remote_kind", "repository", "subject_number",
                                 "account", "owner_authored", "revision", "github_work", "title", "evidence", "feedback_target",
                                 "review_id", "feedback_group", "reviewer", "review_state", "review_sha", "remote_url")
                         sensor = db().add("run", **{key: sensor[key] for key in keep if key in sensor},
-                                          origin="watch", status="completed", reassessment_of=sensor["id"],
+                                          provider="github-inbox", origin="watch", status="completed", reassessment_of=sensor["id"],
                                           summary="Original PR feedback selected for reassessment.")
                     queued = orchestration.queue_watch(db(), watch, sensor, manual_trigger=True)
                     if not queued:

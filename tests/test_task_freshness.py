@@ -120,7 +120,8 @@ def test_reopen_recovers_chained_reassessments_without_inheriting_old_resolution
     with closing(Store(tmp_path)) as s:
         assert s.get("run", original["id"]) == original
         assert not s.get("run", unrelated["id"]).get("provider")
-        assert s.get("run", latest["id"])["updated_at"] == latest["updated_at"]
+        assert s.get("run", first["id"]) == first
+        assert s.get("run", latest["id"]) == latest
         monkeypatch.setattr(github_inbox, "gh_json", lambda url: ({"login":"different"}, {}))
         asyncio.run(github_task_status.refresh(s, "2026-01-01T00:00:00+00:00"))
         assert [s.get("approval", i)["status"] for i in (reply,edit)] == ["pending","pending"]
