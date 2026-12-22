@@ -27,7 +27,7 @@ from .native_sessions import claude_history, list_native_sessions as list_native
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
-    Connection, process_group, safe_message,
+    Connection, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1562,7 +1562,7 @@ class Session:
         if kind == "config_option_update":
             self.options = self.session_options(update.get("configOptions"), previous=self.options)
             if self.emit:
-                await self.emit({"type": "config_options", "options": self.options})
+                await self.emit({"type": "config_options", "options": self.public_options()})
             return
         if not self.emit:
             return
@@ -2249,6 +2249,14 @@ class Session:
             raise AgentError("The agent changed its permission mode. Reconnect the chat before sending this command.")
         return [{"type": "text", "text": text}]
 
+    def public_options(self):
+        # The transport preserves selectors for permission and model checks.
+        # Scrub the copy that goes into events and persisted run history.
+        options = self.options
+        for secret in getattr(self.conn, "credentials", ()):
+            options = redact_credential(options, secret)
+        return options
+
     def session_options(self, config, models=None, *, previous=(), modes=None):
         options = config_options(config, models, previous=previous)
         if self.provider == "claude":
@@ -2406,7 +2414,7 @@ class Session:
                 "session_id": self.id,
                 "provider": self.provider,
                 "steering": self.steering,
-                "options": self.options,
+                "options": self.public_options(),
                 **({"execution_environment": "isolated_linux"} if self.worker else {}),
                 **({"worker_directory": str(self.directory)} if self.work == self.directory / "workspace" else {}),
                 **({"requested_effort": effort, "applied_effort": applied_effort} if effort_changed else {}),

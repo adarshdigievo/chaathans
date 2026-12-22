@@ -112,6 +112,9 @@ for line in sys.stdin:
         scripted=root/"review-responses.json"
         if scripted.exists():
             answers=json.loads(scripted.read_text());chunk(answers.pop(0));scripted.write_text(json.dumps(answers));finish()
+        elif text=="config-selection":
+            update("config_option_update", configOptions=config)
+            chunk("done");finish()
         elif text=="tool-config-payload":
             update("tool_call",toolCallId="fixture",kind="read",title="Read",
                    rawInput={"configOptions":[{"id":"id"},{"configOptions":{"id":"x"}},{"options":[{"value":"x"}]}]})
@@ -1238,6 +1241,32 @@ def test_native_notification_deltas_and_tool_boundaries(native):
             await runtime.close_sessions()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("credential", ["model", "ode"])
+def test_model_selector_is_private_to_the_session(native, monkeypatch, credential):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"], "permissionChoices": ["default", "auto"]}]))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: (credential,))
+    events = {}
+
+    async def emit(event):
+        if event["type"] in ("session", "config_options"):
+            events[event["type"]] = event["options"]
+
+    async def run():
+        try:
+            await runtime.run_agent(**{**native, "provider": "claude"}, model="fixture", prompt="config-selection",
+                                    extensions={"native_owner_tools": True}, emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert set(events) == {"session", "config_options"}
+    for options in events.values():
+        assert credential not in json.dumps(options)
+        assert options[0]["category"] == "model".replace(credential, "[redacted]")
 
 
 def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypatch):
