@@ -37,6 +37,124 @@ class Quota(Runtime):
         }
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows native import keys")
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_windows_usage_identity_keeps_old_native_chat_keys(provider):
+    from types import SimpleNamespace
+    from chaathans.native_history import NativeHistory
+
+    runtime = SimpleNamespace()
+    history = NativeHistory(SimpleNamespace(runtime=runtime, store=SimpleNamespace(setting=lambda *_: "salt")))
+    old = asyncio.run(history.account({"id": provider}))
+    runtime.allowance_identity = lambda _: "new usage key"
+    new = asyncio.run(history.account({"id": provider, "allowance_account": "tag"}, refresh=True))
+    assert new == old
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only hard links")
+def test_read_only_login_is_never_made_writable_by_cleanup(tmp_path, monkeypatch):
+    import stat
+
+    auth = tmp_path / "auth.json"
+    auth.write_text("{}")
+    auth.chmod(stat.S_IREAD)
+    probes = []
+
+    async def probe(*args, **kwargs):
+        probes.append(kwargs["cwd"])
+        raise OSError("fixture")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    try:
+        assert asyncio.run(acp_allowance.inspect("codex", sys.executable, None, None, {}, auth)) is None
+        assert auth.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        assert auth.stat().st_nlink == 1
+        assert not probes and list(tmp_path.iterdir()) == [auth]
+    finally:
+        auth.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delayed handle release")
+def test_probe_retries_busy_directory_without_chmod(tmp_path, monkeypatch):
+    from chaathans import windows_data
+
+    attempts = []
+    remove = windows_data.remove_stage
+
+    def busy(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            error = PermissionError("Child is still exiting")
+            error.winerror = 32
+            raise error
+        remove(path)
+
+    async def exercise():
+        async with acp_allowance.probe_directory(tmp_path) as folder:
+            assert Path(folder).is_dir()
+        assert attempts == [Path(folder)] * 2
+        assert not Path(folder).exists()
+
+    monkeypatch.setattr(windows_data, "remove_stage", busy)
+    asyncio.run(exercise())
+
+
+def test_probe_teardown_survives_caller_cancellation(monkeypatch):
+    async def exercise():
+        entered = asyncio.Event()
+        reaped = asyncio.Event()
+
+        async def stop(process):
+            entered.set()
+            await asyncio.sleep(0.03)
+            reaped.set()
+
+        monkeypatch.setattr(acp_allowance, "stop_process_group", stop)
+        task = asyncio.create_task(acp_allowance.stop_probe(object()))
+        await entered.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert reaped.is_set()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job cleanup")
+def test_windows_probe_reaps_sdk_child_after_wrapper_exit(tmp_path, monkeypatch):
+    import _winapi
+
+    pid = tmp_path / "sdk-child"
+    spawn = asyncio.create_subprocess_exec
+
+    async def probe(*argv, **kwargs):
+        script = """
+import subprocess, sys
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-I", "-c", "import time;time.sleep(10)"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+Path(sys.argv[1]).write_text(str(child.pid))
+print('{"five_hour":{"utilization":23}}')
+"""
+        return await spawn(sys.executable, "-I", "-c", script, str(pid), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    env = dict(os.environ)
+    result = asyncio.run(acp_allowance.inspect("claude", "fake", sys.executable, tmp_path, env, None))
+    assert result["windows"][0]["remaining_percent"] == 77
+    try:
+        child = _winapi.OpenProcess(0x00100000, False, int(pid.read_text()))  # SYNCHRONIZE
+    except OSError as error:
+        assert error.winerror == 87  # No such process
+    else:
+        try:
+            assert _winapi.WaitForSingleObject(child, 1500) == _winapi.WAIT_OBJECT_0
+        finally:
+            _winapi.CloseHandle(child)
+
+
 def test_antigravity_native_windows_keep_model_scopes_and_units(monkeypatch):
     monkeypatch.setattr(antigravity_quota.time, "time", lambda: 1000)
     report = antigravity_quota.report({

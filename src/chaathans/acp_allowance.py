@@ -6,6 +6,7 @@ import json
 import math
 import os
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -259,6 +260,58 @@ async def copilot_quota(cli, directory):
             await process.wait()
 
 
+@contextlib.asynccontextmanager
+async def probe_directory(parent):
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="chaathans-allowance-") as tmp:
+            yield tmp
+        return
+    from .windows_data import remove_stage
+
+    # TemporaryDirectory can chmod the target of a hard link during cleanup.
+    tmp = tempfile.mkdtemp(prefix="chaathans-allowance-", dir=parent)
+    try:
+        yield tmp
+    finally:
+        # Job termination can briefly leave the last child's cwd locked.
+        async def remove():
+            for delay in (0.01, 0.03, 0.1, 0.25, 0.5):
+                try:
+                    remove_stage(Path(tmp))
+                    return
+                except OSError as error:
+                    if getattr(error, "winerror", None) not in (5, 32, 145):
+                        raise
+                    await asyncio.sleep(delay)
+            remove_stage(Path(tmp))
+
+        await finish_cleanup(remove())
+
+
+async def stop_probe(process, job=None):
+    if job is not None:
+        from . import windows_probe
+        windows_probe.close(job)
+        await finish_cleanup(process.wait())
+    else:
+        await finish_cleanup(stop_process_group(process))
+
+
+async def finish_cleanup(operation):
+    teardown = asyncio.create_task(operation)
+    # The outer usage timeout can fire while the CLI is already shutting down.
+    # Keep the directory alive until the child has actually been reaped.
+    cancelled = None
+    while not teardown.done():
+        try:
+            await asyncio.shield(teardown)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    teardown.result()
+    if cancelled is not None:
+        raise cancelled
+
+
 async def inspect(provider, cli, node, agents, env, auth_file):
     if provider == "copilot":
         with tempfile.TemporaryDirectory(prefix="chaathans-quota-") as tmp:
@@ -274,7 +327,9 @@ async def inspect(provider, cli, node, agents, env, auth_file):
     # Windows hard links work without Developer Mode and must stay on the
     # same volume as the login, even when TEMP points to another drive.
     parent = auth_file.absolute().parent if provider == "codex" and os.name == "nt" else None
-    with tempfile.TemporaryDirectory(prefix="chaathans-allowance-", dir=parent) as tmp:
+    if parent and auth_file.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+        return None
+    async with probe_directory(parent) as tmp:
         if provider == "codex":
             link = Path(tmp) / "auth.json"
             if os.name == "nt":
@@ -291,7 +346,11 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                 str(agents),
                 cli,
             ]
-        process = None
+        process = job = None
+        launch = process_group()
+        if os.name == "nt":
+            from . import windows_probe
+            launch["creationflags"] |= windows_probe.CREATE_SUSPENDED
         try:
             async with asyncio.timeout(12):
                 process = await asyncio.create_subprocess_exec(
@@ -301,8 +360,10 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                     stdin=-1,
                     stdout=-1,
                     stderr=-3,
-                    **process_group(),
+                    **launch,
                 )
+                if os.name == "nt":
+                    job = windows_probe.start(process.pid)
                 if provider == "claude":
                     process.stdin.close()
                     stdout = bytearray()
@@ -346,5 +407,5 @@ async def inspect(provider, cli, node, agents, env, auth_file):
         except (OSError, ValueError, TypeError, TimeoutError, KeyError):
             return None
         finally:
-            if process and process.returncode is None:
-                await stop_process_group(process)
+            if process and (job is not None or process.returncode is None):
+                await stop_probe(process, job)
