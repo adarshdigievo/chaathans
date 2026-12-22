@@ -853,6 +853,8 @@ export function App() {
       const saved = draftStorage.getItem(key) || "";
       const separator = !saved || saved.endsWith("\n\n") ? "" : saved.endsWith("\n") ? "\n" : "\n\n";
       draftStorage.setItem(key, saved + separator + text);
+      // The explicit draft action supersedes the original navigation opener.
+      openingFocus.current = document.activeElement;
       restoredFocus.current = id;
     } catch {
       setToast("Could not add this selection to the saved draft. Try again when the chat opens.");

@@ -491,7 +491,8 @@ test.describe("streamed chat chronology", () => {
 });
 test.describe("workspace recovery", () => {
   test.use({fixtureAgent: true});
-  test("diff discussions append while a saved chat is opening", async ({page,workspace}) => {
+  for (const moved of [false, true]) test("diff discussions append while a saved chat is opening" +
+    (moved ? " and keep a later keyboard selection" : " and focus the composer"), async ({page,workspace}) => {
     await page.goto(workspace.url);
     const host = new URL(page.url()).origin;
     const folder = join(workspace.dir,"Project");
@@ -518,13 +519,15 @@ test.describe("workspace recovery", () => {
       await changes.getByRole("button",{name:/example\.txt/}).click();
       for (const hunk of ["0","1"]) {
         await changes.getByLabel("Diff hunk").selectOption(hunk);
-        await changes.getByRole("button",{name:"Discuss hunk"}).click();
+        await changes.getByRole("button",{name:"Discuss hunk"}).press("Enter");
       }
+      if (moved) await changes.getByLabel("Diff hunk").focus();
     } finally {
       resume();
     }
     const message = page.getByRole("textbox",{name:"Message",exact:true});
     await expect(message).toHaveValue(/^My notes[\s\S]+\+two[\s\S]+\+four/);
+    await expect(moved ? page.getByLabel("Diff hunk") : message).toBeFocused();
   });
 
   test("a rejected first message survives reload before its transcript arrives", async ({page,workspace}) => {
