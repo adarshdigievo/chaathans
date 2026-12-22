@@ -1858,7 +1858,8 @@ export function Composer({
       const separator = text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
       if (!seed.onlyIfEmpty || !text) update(seed.appendTo && text ? text + separator + seed.text : seed.text);
       if (seed.context) updateContext(seed.context.slice(0, MAX_CONTEXT_CHATS));
-      input.current?.focus();
+      // A source chat can deliver its suggested draft long after navigation.
+      if (!seed.onlyIfEmpty || canFocusComposer(openingFocus.current)) input.current?.focus();
     }
   }, [seed?.key]);
   // A chat archived or removed elsewhere drops out of the references.

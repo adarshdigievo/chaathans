@@ -932,9 +932,25 @@ test("Appearance opens a verified source checkout with a reusable unsent draft",
   await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
   await expect(dialog.getByRole("alert")).toBeVisible();
   await dialog.getByLabel("Project folder").fill(checkout);
-  await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/chats/*", async route => {
+    if (route.request().method() === "GET") await pending;
+    await route.continue();
+  });
+  const pin = page.getByRole("menuitem", { name:"Pin to sidebar", exact:true });
+  try {
+    await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
+    await expect(page.getByText("Opening chat…", {exact:true})).toBeVisible();
+    await page.getByRole("button", {name:"Customize Chaathans", exact:true}).click({button:"right"});
+    await expect(pin).toBeFocused();
+  } finally {
+    release();
+  }
   const composer = page.locator(".composer textarea");
   await expect(composer).toHaveValue(/Test the change and build a local preview/);
+  await expect(pin).toBeFocused();
+  await page.keyboard.press("Escape");
   const chatUrl = page.url();
   await composer.fill("Move the project actions closer to the title.");
   dialog = await openDialog();
