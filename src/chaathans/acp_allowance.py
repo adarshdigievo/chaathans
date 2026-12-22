@@ -260,6 +260,42 @@ async def copilot_quota(cli, directory):
             await process.wait()
 
 
+@contextlib.contextmanager
+def windows_probe_path(parent):
+    if parent is None:
+        yield tempfile.mkdtemp(prefix="chaathans-allowance-")
+        return
+    from .store import lock_workspace
+    from .windows_data import check_path, remove_stage
+
+    # One recovery slot per resolved login directory. The lease is separate
+    # from the CLI home so a crash releases it without losing the marker.
+    root = parent / ".chaathans-usage"
+    marker = root / "owner"
+    stage = root / "probe"
+    signature = b"Chaathans Codex usage v1"
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        check_path(root)
+        if check_path(marker).st_nlink != 1:
+            raise RuntimeError("Unexpected usage probe marker.")
+        mode = "r+b"
+    else:
+        mode = "x+b"
+    with marker.open(mode) as lease:
+        lock_workspace(lease)
+        if mode == "x+b":
+            lease.write(signature)
+            lease.flush()
+        elif lease.read(len(signature) + 1) != signature:
+            raise RuntimeError("Unknown usage probe marker.")
+        if stage.exists():
+            remove_stage(stage)
+        stage.mkdir(mode=0o700)
+        yield str(stage)
+
+
 @contextlib.asynccontextmanager
 async def probe_directory(parent):
     if os.name != "nt":
@@ -269,32 +305,42 @@ async def probe_directory(parent):
     from .windows_data import remove_stage
 
     # TemporaryDirectory can chmod the target of a hard link during cleanup.
-    tmp = tempfile.mkdtemp(prefix="chaathans-allowance-", dir=parent)
-    try:
-        yield tmp
-    finally:
+    async def remove(tmp):
         # Job termination can briefly leave the last child's cwd locked.
-        async def remove():
-            for delay in (0.01, 0.03, 0.1, 0.25, 0.5):
-                try:
-                    remove_stage(Path(tmp))
-                    return
-                except OSError as error:
-                    if getattr(error, "winerror", None) not in (5, 32, 145):
-                        raise
-                    await asyncio.sleep(delay)
-            remove_stage(Path(tmp))
+        for delay in (0.01, 0.03, 0.1, 0.25, 0.5):
+            try:
+                remove_stage(Path(tmp))
+                return
+            except OSError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 145):
+                    raise
+                await asyncio.sleep(delay)
+        remove_stage(Path(tmp))
 
-        await finish_cleanup(remove())
+    with windows_probe_path(parent) as tmp:
+        try:
+            yield tmp
+        finally:
+            await finish_cleanup(remove(tmp))
 
 
 async def stop_probe(process, job=None):
     if job is not None:
         from . import windows_probe
         windows_probe.close(job)
-        await finish_cleanup(process.wait())
-    else:
-        await finish_cleanup(stop_process_group(process))
+    async def discard_output():
+        # An oversized response can pause the pipe. asyncio may then keep
+        # wait() pending even after the OS has terminated the entire job.
+        if process.stdout is not None:
+            with contextlib.suppress(OSError):
+                while await process.stdout.read(65536):
+                    pass
+
+    async def reap():
+        stop = process.wait() if job is not None else stop_process_group(process)
+        await asyncio.gather(stop, discard_output())
+
+    await finish_cleanup(reap())
 
 
 async def finish_cleanup(operation):
@@ -326,14 +372,17 @@ async def inspect(provider, cli, node, agents, env, auth_file):
         return None
     # Windows hard links work without Developer Mode and must stay on the
     # same volume as the login, even when TEMP points to another drive.
-    parent = auth_file.absolute().parent if provider == "codex" and os.name == "nt" else None
+    parent = None
+    if provider == "codex" and os.name == "nt":
+        auth_file = auth_file.resolve(strict=True)
+        parent = auth_file.parent
     if parent and auth_file.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
         return None
     async with probe_directory(parent) as tmp:
         if provider == "codex":
             link = Path(tmp) / "auth.json"
             if os.name == "nt":
-                link.hardlink_to(auth_file.absolute())
+                link.hardlink_to(auth_file)
             else:
                 link.symlink_to(auth_file.absolute())
             env.update(CODEX_HOME=tmp, HOME=tmp)

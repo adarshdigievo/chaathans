@@ -74,6 +74,68 @@ def test_read_only_login_is_never_made_writable_by_cleanup(tmp_path, monkeypatch
         auth.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link recovery")
+def test_recover_abandoned_login_only_after_lease_released(tmp_path):
+    auth = tmp_path / "auth.json"
+    auth.write_text("old")
+    with acp_allowance.windows_probe_path(tmp_path) as home:
+        link = Path(home) / "auth.json"
+        link.hardlink_to(auth)
+        with pytest.raises(OSError):
+            with acp_allowance.windows_probe_path(tmp_path):
+                pytest.fail("A second probe took over an active login")
+        assert link.samefile(auth)
+    # Simulate host exit before normal cleanup and external login rotation.
+    auth.unlink()
+    auth.write_text("new")
+
+    async def recover():
+        async with acp_allowance.probe_directory(tmp_path) as fresh:
+            assert Path(fresh) == link.parent
+            assert not link.exists()
+            assert auth.read_text() == "new"
+
+    asyncio.run(recover())
+    assert not link.parent.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link recovery")
+def test_probe_does_not_remove_unknown_folders(tmp_path):
+    root = tmp_path / ".chaathans-usage"
+    stage = root / "probe"
+    stage.mkdir(parents=True)
+    (root / "owner").write_bytes(b"unrelated")
+    sentinel = stage / "keep.txt"
+    sentinel.write_text("keep")
+    with pytest.raises(RuntimeError):
+        with acp_allowance.windows_probe_path(tmp_path):
+            pytest.fail("Accepted an unrelated marker")
+    assert sentinel.read_text() == "keep"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link volume")
+def test_login_staging_uses_resolved_file_and_directory(tmp_path, monkeypatch):
+    original = tmp_path / "auth.json"
+    original.write_text("{}")
+    resolved = tmp_path / "other volume" / "auth.json"
+    resolved.parent.mkdir()
+    resolved.write_text("{}")
+    resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda p, **kw: resolved if p == original else resolve(p, **kw))
+    checked = []
+
+    async def probe(*args, **kwargs):
+        directory = Path(kwargs["cwd"])
+        assert directory.is_relative_to(resolved.parent)
+        assert (directory / "auth.json").samefile(resolved)
+        checked.append(directory)
+        raise OSError("fixture")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    asyncio.run(acp_allowance.inspect("codex", sys.executable, None, None, {}, original))
+    assert len(checked) == 1 and not checked[0].exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows delayed handle release")
 def test_probe_retries_busy_directory_without_chmod(tmp_path, monkeypatch):
     from chaathans import windows_data
@@ -110,7 +172,8 @@ def test_probe_teardown_survives_caller_cancellation(monkeypatch):
             reaped.set()
 
         monkeypatch.setattr(acp_allowance, "stop_process_group", stop)
-        task = asyncio.create_task(acp_allowance.stop_probe(object()))
+        from types import SimpleNamespace
+        task = asyncio.create_task(acp_allowance.stop_probe(SimpleNamespace(stdout=None)))
         await entered.wait()
         task.cancel()
         await asyncio.sleep(0)
@@ -119,6 +182,32 @@ def test_probe_teardown_survives_caller_cancellation(monkeypatch):
             await task
         assert reaped.is_set()
 
+    asyncio.run(exercise())
+
+
+def test_oversized_usage_output_cannot_block_process_teardown(tmp_path, monkeypatch):
+    spawn = asyncio.create_subprocess_exec
+    children = []
+
+    async def probe(*argv, **kwargs):
+        script = "import sys,time; sys.stdout.buffer.write(b'x' * 2000000); time.sleep(3)"
+        child = await spawn(sys.executable, "-I", "-c", script, **kwargs)
+        children.append(child)
+        return child
+
+    async def exercise():
+        task = asyncio.create_task(acp_allowance.inspect("claude", "fake", sys.executable, tmp_path, dict(os.environ), None))
+        done, _ = await asyncio.wait([task], timeout=5)
+        if not done:
+            # Rescue a regressed reader so a failing test cannot stall the suite.
+            task.cancel()
+            await children[0].stdout.read()
+            await asyncio.gather(task, return_exceptions=True)
+            pytest.fail("Oversized stdout blocked quota probe cleanup")
+        assert await task is None
+        assert len(children) == 1 and children[0].returncode is not None
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
     asyncio.run(exercise())
 
 
