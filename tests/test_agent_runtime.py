@@ -114,7 +114,7 @@ for line in sys.stdin:
             answers=json.loads(scripted.read_text());chunk(answers.pop(0));scripted.write_text(json.dumps(answers));finish()
         elif text=="tool-config-payload":
             update("tool_call",toolCallId="fixture",kind="read",title="Read",
-                   rawInput={"configOptions":[{"id":"id"},{"configOptions":{"id":"x"}}]})
+                   rawInput={"configOptions":[{"id":"id"},{"configOptions":{"id":"x"}},{"options":[{"value":"x"}]}]})
             chunk("done");finish()
         elif text=="inspect-mode":
             (root/"observed-mode").write_text(mode);chunk(mode);finish()
@@ -260,6 +260,55 @@ def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(nat
     assert not os.path.exists(attempts[0])
     methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
     assert methods.count("session/new") == 1
+
+
+def test_connection_cleanup_failure_keeps_the_pending_cancellation(monkeypatch):
+    original = runtime.tempfile.TemporaryDirectory.cleanup
+    locked = []
+
+    def fail(directory):
+        if not locked:
+            asyncio.current_task().cancel()
+        locked.append(directory)
+        error = PermissionError("Sharing violation")
+        error.winerror = 32
+        raise error
+
+    async def run():
+        async with runtime.connection_directory():
+            pass
+
+    monkeypatch.setattr(runtime.tempfile.TemporaryDirectory, "cleanup", fail)
+    try:
+        with pytest.raises(asyncio.CancelledError) as caught:
+            asyncio.run(run())
+        assert isinstance(caught.value.__cause__, PermissionError)
+    finally:
+        if locked:
+            original(locked[0])
+
+
+@pytest.mark.parametrize("secret", ["config", "config_option_update", "sessionUpdate", "update", "sessionId", "acceptEdits"])
+def test_redaction_keeps_permission_updates_visible_to_the_session(tmp_path, secret):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def run():
+        session = runtime.Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.expected_permission = "default"
+        session.id = "fixture"
+        session.conn = AsyncMock(prompt_open=True)
+        stream = asyncio.StreamReader()
+        options = [{"id": "mode", "currentValue": "acceptEdits", "name": secret}]
+        params = {"sessionId": session.id, "update": {"sessionUpdate": "config_option_update", "configOptions": options}}
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}).encode() + b"\n")
+        stream.feed_eof()
+        decoder = runtime.Connection(SimpleNamespace(stdout=stream), session.notify, None, credential=secret)
+        await decoder.reader
+        session.conn.send.assert_awaited_once_with({"method": "session/cancel", "params": {"sessionId": session.id}})
+        assert session.reported_permission == "acceptEdits"
+
+    asyncio.run(run())
 
 
 def test_claude_load_preserves_required_update_error(native, monkeypatch):
@@ -1148,7 +1197,7 @@ def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypa
     root = native["session_dir"]
     root.mkdir()
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
-    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("id",))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("id", "options", "value"))
     inputs = []
 
     async def emit(event):
@@ -1163,10 +1212,13 @@ def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypa
             await runtime.close_sessions()
 
     asyncio.run(run())
-    assert inputs == [{"configOptions": [{"[redacted]": "[redacted]"}, {"configOptions": {"[redacted]": "x"}}]}]
+    assert inputs == [{"configOptions": [
+        {"[redacted]": "[redacted]"}, {"configOptions": {"[redacted]": "x"}},
+        {"[redacted]": [{"[redacted]": "x"}]},
+    ]}]
 
 
-@pytest.mark.parametrize("credential", ["id", "configOptions", "currentValue", "mode", "default"])
+@pytest.mark.parametrize("credential", ["id", "configOptions", "currentValue", "mode", "default", "value", "options"])
 def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch, credential):
     root = native["session_dir"]
     root.mkdir()

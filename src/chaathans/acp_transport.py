@@ -77,23 +77,38 @@ def safe_message(value):
     return SECRET.sub("[redacted]", str(value))[:1000]
 
 
-def config_option_list(message, field, request_method):
-    """Only real ACP option entries need the literal 'id' key for mode confirmation."""
+def redact_payload(message, field, request_method, secret):
+    """Decode permission notifications before scrubbing their user-controlled values."""
     payload = message[field]
-    if not isinstance(payload, dict):
-        return None
-    if field == "result" and request_method in (
+    options = None
+    if isinstance(payload, dict) and field == "result" and request_method in (
         "session/new", "session/load", "session/resume", "session/set_config_option",
     ):
-        return payload.get("configOptions")
-    if field == "params" and message.get("method") == "session/update" and "id" not in message:
+        options = payload.get("configOptions")
+    if (field == "params" and message.get("method") == "session/request_permission"
+            and isinstance(payload, dict) and isinstance(payload.get("options"), list)):
+        # Keep the protocol key separate from an identically named tool input.
+        clean = redact_credential({k: v for k, v in payload.items() if k != "options"}, secret)
+        clean["options"] = redact_credential(payload["options"], secret)
+        return clean
+    if (field == "params" and message.get("method") == "session/update"
+            and "id" not in message and isinstance(payload, dict)):
         update = payload.get("update")
-        if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
-            return update.get("configOptions")
-    return None
+        kind = update.get("sessionUpdate") if isinstance(update, dict) else None
+        if kind in ("config_option_update", "current_mode_update"):
+            # Pass only the fields consumed by the permission observer. A credential
+            # such as "config" must not change the notification type or hide it.
+            clean = {"sessionUpdate": kind}
+            if kind == "config_option_update":
+                options = update.get("configOptions")
+                clean["configOptions"] = redact_credential(options, secret, options=options)
+            else:
+                clean["currentModeId"] = redact_credential(update.get("currentModeId"), secret)
+            return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
+    return redact_credential(payload, secret, options=options)
 
 
-def redact_credential(value, secret, *, options=None, config_option=False):
+def redact_credential(value, secret, *, options=None, config_option=False, choice=False):
     if isinstance(value, str):
         return value.replace(secret, "[redacted]")
     if isinstance(value, list):
@@ -104,11 +119,14 @@ def redact_credential(value, secret, *, options=None, config_option=False):
             # Preserve only protocol syntax and known permission constants.
             # Never exempt free-form values or nested tool payloads.
             option_list = key == "configOptions" and isinstance(item, list) and item is options
-            field = config_option and key in ("id", "category", "currentValue")
+            if (config_option or choice) and key == "options" and isinstance(item, list):
+                result[key] = [redact_credential(entry, secret, choice=True) for entry in item]
+                continue
+            field = (config_option and key in ("id", "category", "currentValue")) or (choice and key == "value")
             name = key if option_list or field else key.replace(secret, "[redacted]")
             selector = key in ("id", "category") and item in ("mode", "model")
             mode = key == "currentValue" and value.get("id") == "mode" and item in (
-                "default", "auto", "bypassPermissions"
+                "default", "auto", "acceptEdits", "bypassPermissions"
             )
             if config_option and (selector or mode):
                 result[name] = item
@@ -239,8 +257,7 @@ class Connection:
                     for field in ("params", "error", "result"):
                         if field in msg:
                             for secret in self.credentials:
-                                options = config_option_list(msg, field, request_method)
-                                msg[field] = redact_credential(msg[field], secret, options=options)
+                                msg[field] = redact_payload(msg, field, request_method, secret)
                 if "method" in msg:
                     if "id" in msg:
                         task = asyncio.create_task(self.serve(msg))

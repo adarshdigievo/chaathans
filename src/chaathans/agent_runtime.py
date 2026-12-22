@@ -2704,18 +2704,22 @@ async def discover_options(provider, model="", review=False):
 @contextlib.asynccontextmanager
 async def connection_directory():
     temp = tempfile.TemporaryDirectory(prefix="chaathans-connection-")
+    cancelled = None
     try:
         yield Path(temp.name).resolve()
+    except asyncio.CancelledError as exc:
+        cancelled = exc
     finally:
         # On Windows an exiting CLI child can briefly hold the working directory.
         # Retry only cleanup, without opening another session or repeating sign-in.
-        cancelled = None
         for delay in (0.05, 0.1, 0.2, 0.4, None):
             try:
                 temp.cleanup()
                 break
-            except PermissionError as exc:
+            except OSError as exc:
                 if delay is None or getattr(exc, "winerror", None) != 32:
+                    if cancelled is not None:
+                        raise cancelled from exc
                     raise
                 try:
                     await asyncio.sleep(delay)
