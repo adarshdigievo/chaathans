@@ -491,6 +491,199 @@ test.describe("streamed chat chronology", () => {
 });
 test.describe("workspace recovery", () => {
   test.use({fixtureAgent: true});
+  for (const moved of [false, true]) test("diff discussions append while a saved chat is opening" +
+    (moved ? " and keep a later keyboard selection" : " and focus the composer"), async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    const folder = join(workspace.dir,"Project");
+    await mkdir(folder);
+    const project = await (await page.request.post(host+"/api/projects",{data:{path:folder}})).json();
+    const chat = await (await page.request.post(host+"/api/chats",{data:{project_id:project.id,title:"Review"}})).json();
+    const key = "chaathans.draft."+chat.id;
+    await page.evaluate(key => localStorage.setItem(key,"My notes"),key);
+    await page.route("**/api/projects/"+project.id+"/changes",route=>route.fulfill({json:{
+      is_git:true, groups:{unstaged:[{path:"example.txt",status:"M"}]},
+    }}));
+    await page.route("**/api/projects/"+project.id+"/diff?*",route=>route.fulfill({json:{
+      path:"example.txt",content:"@@ -1 +1 @@\n-one\n+two\n@@ -20 +20 @@\n-three\n+four",
+    }}));
+    let resume!: () => void;
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/api/chats/"+chat.id, async route=>{await held;await route.continue();});
+    try {
+      await page.goto(host+"/#/chat?id="+chat.id);
+      await page.reload();
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await page.getByRole("button",{name:"Open project diff",exact:true}).click();
+      const changes = page.getByRole("region",{name:"Project changes"});
+      await changes.getByRole("button",{name:/example\.txt/}).click();
+      for (const hunk of ["0","1"]) {
+        await changes.getByLabel("Diff hunk").selectOption(hunk);
+        await changes.getByRole("button",{name:"Discuss hunk"}).press("Enter");
+      }
+      if (moved) await changes.getByLabel("Diff hunk").focus();
+    } finally {
+      resume();
+    }
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    await expect(message).toHaveValue(/^My notes[\s\S]+\+two[\s\S]+\+four/);
+    await expect(moved ? page.getByLabel("Diff hunk") : message).toBeFocused();
+  });
+
+  test("a rejected first message survives reload before its transcript arrives", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{provider:"test"}});
+    await page.reload();
+    const editor = page.getByRole("textbox",{name:"Message",exact:true});
+    await editor.fill("Keep this rejected message");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/\/api\/chats\/[^/]+$/, async route => {
+      if (route.request().method() === "GET") await pending;
+      await route.continue();
+    });
+    await page.route("**/api/chats/*/messages", route => route.fulfill({status:409,json:{detail:"Try later"}}));
+    try {
+      await editor.press("Enter");
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await page.reload();
+    } finally { release(); }
+    await expect(editor).toHaveValue("Keep this rejected message");
+  });
+
+  test.describe("touch restore", () => {
+    test.use({hasTouch:true});
+    test("archived chat focuses the composer after a delayed transcript", async ({page,workspace}) => {
+      await page.goto(workspace.url);
+      const host = new URL(page.url()).origin;
+      const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Slow restore"}})).json();
+      const path = host+"/api/chats/"+chat.id;
+      await page.request.patch(path,{data:{archived:true}});
+      await page.goto(host+"/#/archive");
+      await page.reload();
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      await page.route(path, async route => {
+        if (route.request().method() === "GET") await pending;
+        await route.continue();
+      });
+      try {
+        await page.getByRole("button",{name:/^Restore Slow restore/}).tap();
+        await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      } finally { release(); }
+      await expect(page.getByRole("textbox",{name:"Message",exact:true})).toBeFocused();
+    });
+  });
+
+  for (const restored of [false,true]) for (const target of ["side chat", "sidebar menu", "keyboard selection"]) test(
+    (restored ? "restoring an archived chat" : "opening a saved chat") +
+    " waits for its transcript without stealing focus from the " + target,
+    async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const baseUrl = new URL("/api/", page.url()).href;
+    const chat = await (await page.request.post(baseUrl + "chats", {data:{title:"Saved conversation", provider:"test"}})).json();
+    const prompt = "A message from earlier";
+    expect((await page.request.post(baseUrl + "chats/" + chat.id + "/messages", {data:{content:prompt}})).ok()).toBeTruthy();
+    if (restored) {
+      await expect.poll(async () => {
+        const detail = await (await page.request.get(baseUrl+"chats/"+chat.id)).json();
+        return detail.runs[0]?.status;
+      }).toBe("completed");
+      expect((await page.request.patch(baseUrl+"chats/"+chat.id,{data:{archived:true}})).ok()).toBeTruthy();
+      await page.goto(new URL("#/archive",page.url()).href);
+    }
+    await page.reload();
+    const composer = page.getByRole("textbox", {name:"Message", exact:true});
+    if (!restored) await expect(composer).toBeEditable();
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/chats/" + chat.id, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      await pending;
+      await route.continue();
+    });
+    const opening = page.getByText("Opening chat…", {exact:true});
+    const saved = page.getByRole("button", {name:"Saved conversation", exact:true});
+    const pin = page.getByRole("menuitem", {name:"Pin to sidebar", exact:true});
+    const draft = page.getByRole("textbox", {name:"Side message"});
+    try {
+      if (restored) await page.getByRole("button",{name:/^Restore Saved conversation/}).click();
+      else await saved.click();
+      await expect(opening).toBeVisible();
+      await expect(composer).toBeHidden();
+      if (target === "keyboard selection") {
+        await saved.focus();
+        await page.keyboard.press("Tab");
+        await expect(saved).not.toBeFocused();
+        await page.locator(":focus").evaluate(el => el.setAttribute("data-test-focus", "selected"));
+      } else if (target === "side chat") {
+        await page.getByRole("button", {name:"Open side chat", exact:true}).click();
+        await draft.fill("Side question");
+        await expect(draft).toBeFocused();
+      } else {
+        await saved.click({button:"right"});
+        await expect(pin).toBeFocused();
+      }
+    } finally {
+      release();
+    }
+    await expect(page.locator(".transcript .message.user").getByText(prompt, {exact:true})).toBeVisible();
+    await expect(opening).toBeHidden();
+    await expect(composer).toBeEditable();
+    if (target === "keyboard selection") {
+      await expect(page.locator('[data-test-focus="selected"]')).toBeFocused();
+    } else if (target === "side chat") {
+      await expect(draft).toBeFocused();
+      await page.keyboard.type(" here");
+      await expect(draft).toHaveValue("Side question here");
+      await expect(composer).toHaveValue("");
+    } else {
+      await expect(pin).toBeFocused();
+      await pin.click();
+    }
+  });
+
+  test("switching new chats between projects focuses the new composer", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const projects = ["First notes", "Second notes"];
+    for (const name of projects) {
+      const path = join(workspace.dir, name);
+      await mkdir(path);
+      expect((await page.request.post(new URL("/api/projects", page.url()).href, {data:{path}})).ok()).toBeTruthy();
+    }
+    await page.reload();
+    const message = page.getByRole("textbox", {name:"Message", exact:true});
+    for (const name of projects) {
+      const previous = await message.elementHandle();
+      await page.getByRole("button", {name:"New chat in " + name, exact:true}).press("Enter");
+      // WebKit can leave focus on the old textarea until the new scope mounts.
+      await previous.waitForElementState("hidden");
+      await expect(message).toBeEditable();
+      await expect(message).toBeFocused();
+      await expect(message).toHaveValue("");
+      await page.keyboard.type(name);
+      await expect(message).toHaveValue(name);
+    }
+  });
+
+  test("restoring the last conversation skips the new chat screen", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const url = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(url, {data:{title:"Restore me", provider:"test"}})).json();
+    await page.addInitScript(id => {
+      localStorage.setItem("chaathans.lastRoute", "#/chat?id=" + id);
+      // Catch even a single render before the browser dispatches hashchange.
+      new MutationObserver(() => {
+        if (document.querySelector(".chat-view.fresh")) sessionStorage.setItem("saw-new-chat", "yes");
+      }).observe(document, {childList:true, subtree:true});
+    }, chat.id);
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp("#/chat\\?id=" + chat.id + "$"));
+    await expect(page.getByRole("textbox", {name:"Message", exact:true})).toBeEditable();
+    expect(await page.evaluate(() => sessionStorage.getItem("saw-new-chat"))).toBeNull();
+  });
   test("a failed refresh keeps the transcript and unsent draft through manual reconnect", async ({page, workspace}) => {
     await page.addInitScript(() => Object.defineProperty(window, "chaathansDesktop", {value: {
       platform: "darwin", reconnectWorkspace: async () => { sessionStorage.setItem("host-retried", "yes"); },
@@ -759,9 +952,25 @@ test("Appearance opens a verified source checkout with a reusable unsent draft",
   await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
   await expect(dialog.getByRole("alert")).toBeVisible();
   await dialog.getByLabel("Project folder").fill(checkout);
-  await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/chats/*", async route => {
+    if (route.request().method() === "GET") await pending;
+    await route.continue();
+  });
+  const pin = page.getByRole("menuitem", { name:"Pin to sidebar", exact:true });
+  try {
+    await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
+    await expect(page.getByText("Opening chat…", {exact:true})).toBeVisible();
+    await page.getByRole("button", {name:"Customize Chaathans", exact:true}).click({button:"right"});
+    await expect(pin).toBeFocused();
+  } finally {
+    release();
+  }
   const composer = page.locator(".composer textarea");
   await expect(composer).toHaveValue(/Test the change and build a local preview/);
+  await expect(pin).toBeFocused();
+  await page.keyboard.press("Escape");
   const chatUrl = page.url();
   await composer.fill("Move the project actions closer to the title.");
   dialog = await openDialog();
@@ -4140,6 +4349,9 @@ test("top tabs keep pinned chats and projects through directional closes and a f
 });
 
 test("a first-commit worktree keeps Unicode paths, real file previews and hunk drafts usable on a narrow screen", async ({page,workspace},info)=>{
+  // Inspecting a real worktree starts several Git processes on each reopen.
+  test.slow(process.platform === "win32", "Native Git process startup on Windows");
+  const expectGit = expect.configure({timeout: 15_000});
   await page.goto(workspace.url);
   const host=new URL(page.url()).origin;
   const projectDir=join(workspace.dir,"Atlas");
@@ -4155,7 +4367,8 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await page.goto(host+"/#/chat?id="+chat.id); await page.reload();
   await page.getByRole("button",{name:"Open project diff"}).press("Enter");
   const view=page.getByRole("region",{name:"Project changes"});
-  await expect(view.getByText("No changes to viewable project files.")).toBeVisible();
+  await expect(view).toBeVisible();
+  await expectGit(view.getByText("No changes to viewable project files.")).toBeVisible();
   const base=Array.from({length:48},(_,i)=>i===0 ? "# Measurements" : "Observation "+i);
   await writeFile(join(directory,leaf),base.join("\n")+"\n"); git("add","--",relative);
   base[3]="First draft update"; base[39]="Calibration Δ";
@@ -4172,7 +4385,7 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await view.getByRole("button",{name:"Clear file filter"}).click();
   const staged=view.getByRole("region",{name:"Staged",exact:true}).getByRole("button",{name:/第 2 章/});
   const unstaged=view.getByRole("region",{name:"Unstaged",exact:true}).getByRole("button",{name:/第 2 章/});
-  await staged.press("Enter"); await expect(view.getByLabel("Unified diff")).toContainText("+# Measurements");
+  await staged.press("Enter"); await expectGit(view.getByLabel("Unified diff")).toContainText("+# Measurements");
   await staged.press("Space"); await expect(view.getByLabel("Unified diff")).toHaveCount(0);
   await unstaged.press("Enter"); await view.getByLabel("Diff hunk").selectOption("1");
   await expect(view.getByLabel("Unified diff")).toContainText("+Calibration Δ");
@@ -4218,7 +4431,7 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(files.getByRole("alert")).not.toContainText(projectDir);
   await expect(empty).toHaveCount(0);
   await tools.getByRole("button",{name:"Diff",exact:true}).click();
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("1");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("1");
   await view.getByLabel("Diff hunk").selectOption("0");
   await view.getByRole("button",{name:"Discuss hunk"}).press("Enter");
   await expect(panel).toHaveCount(0); await expect(draft).toBeFocused();
@@ -4226,11 +4439,11 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(draft).toHaveValue(/First draft update/);
   await page.getByRole("button",{name:"Workspace inspector"}).press("Enter");
   await expect(panel.getByRole("heading",{name:"Diff",exact:true})).toBeVisible();
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("0");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("0");
   await expect(view.getByLabel("Unified diff")).toContainText("First draft update");
   base[3]="Revised units"; await writeFile(join(directory,leaf),base.join("\n")+"\n");
   await panel.getByRole("button",{name:"Refresh changes"}).press("Enter");
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("-1");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("-1");
   await expect(view.getByLabel("Unified diff")).toContainText("+Revised units");
   await expect(view.getByRole("button",{name:/empty.txt/})).toHaveCount(0);
   await page.keyboard.press("Escape"); await expect(panel).toHaveCount(0);
@@ -4818,8 +5031,8 @@ test.describe("suggested next prompts", () => {
     }, {times:1});
     try {
       await page.goto(thread);
-      await expect(editor).toHaveAttribute("aria-busy", "true");
-      await expect(editor).not.toBeEditable();
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await expect(editor).toHaveCount(0);
     } finally {
       resume();
     }
@@ -5790,6 +6003,34 @@ test.describe("Side conversations", () => {
     await expect(commands.getByRole("option", {name:/^\/goal\b.*Chaathans/i})).toBeVisible();
     await expect(commands.getByRole("option", {name:/^\/side\b.*Chaathans/i, disabled:false})).toHaveCount(0);
   });
+  test("a rejected side question is saved before a slow parent opens without stealing side focus", async ({workspace,page}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{provider:"test"}});
+    await page.reload();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/chats/*/messages", r => r.fulfill({status:503,json:{detail:"Temporary send failure"}}));
+    await page.route(/\/api\/chats\/[^/]+$/, async route => {
+      const parentId = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("id");
+      if (parentId && route.request().url().endsWith("/"+parentId)) await pending;
+      await route.continue();
+    });
+    const command = "/side Check the trace";
+    const composer = page.getByRole("textbox",{name:"Message",exact:true});
+    const side = page.getByRole("textbox",{name:"Side message"});
+    try {
+      await composer.fill(command);
+      await composer.press("Enter");
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      const parent = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("id");
+      expect.soft(await page.evaluate(id => localStorage.getItem("chaathans.draft."+id),parent)).toBe(command);
+      await side.fill("Keep typing here");
+    } finally { release(); }
+    await expect(composer).toHaveValue(command);
+    await expect(side).toBeFocused();
+  });
+
   test("a rejected side question in a new chat can be retried once from its saved draft", async ({workspace,page}) => {
     await page.setViewportSize({width:390,height:780});
     await page.goto(workspace.url);

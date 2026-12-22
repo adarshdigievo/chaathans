@@ -353,6 +353,20 @@ html {
   padding-inline: 0;
   margin-inline: auto;
 }
+.chat-opening {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-opening { animation: show-chat-opening 120ms 150ms backwards; }
+}
+@keyframes show-chat-opening {
+  from { opacity: 0; }
+}
 .chat-view .transcript-scroll {
   /* Keep absolutely positioned transcript labels inside the scrollable pane. */
   position: relative;
