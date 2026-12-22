@@ -1704,13 +1704,7 @@ class Session:
                 async with self.question_lock:
                     if self.ask is not owner or (self.conn is not None and not self.conn.prompt_open):
                         return {"action": "cancel"}
-                    answer = await self.ask_owner(
-                        {
-                            "kind": "elicitation",
-                            "message": params.get("message", ""),
-                            "requestedSchema": schema,
-                        }
-                    )
+                    answer = await self.ask_owner(elicitation.form_question(self.provider, params))
                 if isinstance(answer, dict):
                     return {"action": "accept", "content": answer}
                 if answer == "decline":

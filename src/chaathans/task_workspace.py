@@ -4,6 +4,7 @@ import asyncio
 import base64
 import os
 import re
+import ssl
 import tempfile
 from pathlib import Path
 
@@ -206,6 +207,7 @@ async def verify(directory, area, args, connections, emit):
     worker = review_worker.open_worker(directory / "review-worker")
     try:
         requests = []
+        live_errors = []
         if connection:
 
             async def live_request(arguments):
@@ -213,7 +215,13 @@ async def verify(directory, area, args, connections, emit):
                     raise ValueError("Live check request limit reached.")
                 position = len(requests)
                 requests.append(None)
-                response = await asyncio.to_thread(connections[connection], arguments)
+                try:
+                    response = await asyncio.to_thread(connections[connection], arguments)
+                except ssl.SSLCertVerificationError:
+                    # The worker's 502 is local. Never expose a credentialed URL from the exception.
+                    reason = "The host could not verify the service's TLS certificate. No HTTP request was sent."
+                    live_errors.append(f"Request {position + 1}: {reason}")
+                    return {"status": 502, "body": {"error": reason}}
                 requests[position] = response["status"]
                 return response
 
@@ -263,6 +271,8 @@ async def verify(directory, area, args, connections, emit):
         result = {"exit_code": code, "output": redacted(raw), "truncated": clipped}
         if connection:
             result["live_http_statuses"] = requests
+        if live_errors:
+            result["live_errors"] = live_errors
         await emit(
             {
                 "type": "evidence",
@@ -271,6 +281,7 @@ async def verify(directory, area, args, connections, emit):
                 "title": "Isolated verification",
                 "content": f"Exit {code}. "
                 + (f"{connection} HTTP statuses: {requests}. " if connection else "")
+                + " ".join(live_errors)
                 + "\n"
                 + result["output"][:2000],
                 "exit_code": code,

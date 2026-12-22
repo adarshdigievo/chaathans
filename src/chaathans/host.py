@@ -22,7 +22,7 @@ from .preview_services import PreviewServices
 from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline
 from . import experiment_patterns, experiment_results, experiment_workspace, goals, initiative, provider_signin
 from .interface_extensions import appearance_patch, settings_value
-from .models import DEFAULT_BACKGROUND_CONCURRENCY, Typography
+from .models import MAX_BACKGROUND_TURNS, Typography
 from . import memory, proactive_freshness, pr_followup_evidence
 from .memory import requested_rule, save_rule
 from .orchestration import turn_title
@@ -116,7 +116,8 @@ DEFAULTS = {
     "reviewer_provider": None,
     "reviewer_model": None,
     "reviewer_effort": None,
-    "background_concurrency": DEFAULT_BACKGROUND_CONCURRENCY,
+    "background_concurrency": MAX_BACKGROUND_TURNS,
+    "unlimited_concurrent_experiments": False,
     "background_daily_limit": 0,
     "use_expiring_allowance": False,
 }
@@ -126,6 +127,10 @@ BUSY = {"queued", "running", "waiting"}
 def is_background_run(run):
     return bool((run.get("source_run_id") and not run.get("github_feedback_approval_id"))
                 or run.get("auto_review") or run.get("helper_of") or run.get("goal_id"))
+
+
+def uses_background_slot(run, prefs):
+    return is_background_run(run) and not (prefs["unlimited_concurrent_experiments"] and run.get("experiment"))
 
 
 class Host:
@@ -635,7 +640,7 @@ class Host:
     def saved_preferences(self):
         prefs = {**DEFAULTS, **self.store.setting("preferences", {})}
         if prefs["background_concurrency"] is None:  # Older hosts accepted null.
-            prefs["background_concurrency"] = DEFAULT_BACKGROUND_CONCURRENCY
+            prefs["background_concurrency"] = MAX_BACKGROUND_TURNS
         prefs.pop("foreground_credentials", None)
         prefs.pop("interface_style", None)
         return prefs
@@ -916,18 +921,13 @@ class Host:
             waiting_chats = {r["chat_id"] for r in waiting if not r.get("review_of")}
             occupied = {r["chat_id"] for r in active if not r.get("review_of")}
             occupied.update(waiting_chats)
-            background = [r for r in active if is_background_run(r)]
+            background_count = sum(uses_background_slot(r, prefs) for r in active)
             proactive_projects = {r["project_id"] for r in active if r.get("source_run_id") and r.get("project_id")
                                   and not r.get("github_feedback_approval_id")}
             jobs = self.store.items("run", status="queued")
             jobs.sort(key=is_background_run)
             held_jobs = 0
             for run in jobs:
-                background_job = is_background_run(run)
-                # Share four workers, with at most three interactive turns and
-                # at most the configured number of background turns.
-                if len(self.active) >= 4:
-                    break
                 if not goals.dispatch_allowed(self.store, run):
                     self.finish(run, "cancelled", "This goal is no longer active.")
                     continue
@@ -940,8 +940,6 @@ class Host:
                 if not run.get("review_of") and run["chat_id"] in occupied:
                     if run["chat_id"] in waiting_chats:
                         held_jobs += 1
-                    continue
-                if not background_job and len(self.active) - len(background) >= 3:
                     continue
                 if run.get("source_run_id") and not run.get("github_feedback_approval_id"):
                     project = projects.get(run.get("project_id"), {})
@@ -980,8 +978,9 @@ class Host:
                             continue
                     if run["project_id"] in proactive_projects:
                         continue
-                if background_job:
-                    if len(background) >= prefs["background_concurrency"]:
+                uses_slot = uses_background_slot(run, prefs)
+                if is_background_run(run):
+                    if uses_slot and background_count >= prefs["background_concurrency"]:
                         continue
                     if prefs["background_daily_limit"] and not run.get("started_at"):
                         started_today = background_used(self.store, stamp[:10])
@@ -989,16 +988,17 @@ class Host:
                             continue
                     if run.get("source_run_id") and run.get("project_id"):
                         proactive_projects.add(run["project_id"])
-                    background.append(run)
                 if not run.get("review_of"):
                     occupied.add(run["chat_id"])
                 if run.get("ends_at") and run["ends_at"] <= now():
                     self.wake.set()
                     continue
                 self.launch(run)
+                if uses_slot:
+                    background_count += 1
             # Waiting for a person or the network keeps only that scope quiet.
             planner_busy = (len(jobs) > held_jobs or any(r["status"] != "waiting" for r in active)
-                            or len(self.active) >= 4 or len(background) >= prefs["background_concurrency"])
+                            or background_count >= prefs["background_concurrency"])
             self.suggestion_planner.tick(projects, planner_busy, datetime.fromisoformat(stamp), owner_holds)
             await self.role_watches.refresh(self.store, projects, loop_time)
             with contextlib.suppress(TimeoutError):
@@ -1013,7 +1013,12 @@ class Host:
                             (proactive_freshness.refresh, (self.store, stamp)),
                             (pr_ci.refresh_pending, (self.store, stamp))):
             try:
-                await check(*args)
+                result = await check(*args)
+                if check is github_task_status.refresh:
+                    # Only disconnect suspended sessions after their retirement commits.
+                    for identifier in result or ():
+                        if task := self.active.get(identifier):
+                            task.cancel()
             except Exception:
                 logging.getLogger("chaathans").exception("Could not refresh %s", check.__module__)
 
@@ -1047,13 +1052,13 @@ class Host:
         prefs = self.preferences()
         active = [self.store.get("run", identifier) for identifier in self.active]
         limit = prefs["background_daily_limit"]
-        return (len(active) < 4 and sum(is_background_run(r) for r in active) < prefs["background_concurrency"]
+        return (sum(uses_background_slot(r, prefs) for r in active) < prefs["background_concurrency"]
                 and (not limit or background_used(self.store, now()[:10]) < limit))
 
     def launch(self, run):
         identifier = run["id"]
         self.cancel_events[identifier] = asyncio.Event()
-        self.store.update("run", identifier, status="running", started_at=run.get("started_at") or now(),
+        self.store.update("run", identifier, status="running", steering=False, started_at=run.get("started_at") or now(),
                           **({"network_retry_at": None, "summary": ""} if run.get("network_retry_at") else {}),
                           **({"notebook_result": None} if run.get("notebook_target") else {}))
         task = asyncio.create_task(self.execute(identifier))
@@ -1562,6 +1567,7 @@ class Host:
                 raise Problem(
                     409,
                     "This run cannot accept a correction right now. Queue the message to send it next.",
+                    code="steering_unavailable",
                 )
             with store.transaction():
                 msg = store.add(
@@ -1714,6 +1720,8 @@ class Host:
         store = self.store
         with store.transaction():
             current = store.get("run", run["id"])
+            if current["status"] == "cancelled" and current.get("proactive_outdated"):
+                return  # Reconciliation already recorded the reason and closed the question.
             if status != "cancelled" and current.get("stop_requested"):
                 status, summary, details = "cancelled", "You stopped this run.", {}
             if current.get("auto_review") and current.get("ends_at") and current["ends_at"] <= now():
@@ -1822,6 +1830,16 @@ class Host:
         goals.cancel_marked(self, stopped)
         return finished
 
+    def cancel_obsolete_feedback(self, run):
+        if run.get("github_work") != "feedback_fix" or not run.get("watch_id") or not run.get("source_run_id"):
+            return False
+        current = self.store.get("run", run["id"])
+        watch = self.store.get("watch", current["watch_id"])
+        if reason := proactive_freshness.queued_reason(self.store, current, watch):
+            self.finish(current, "cancelled", reason, proactive_outdated=reason)
+            return True
+        return False
+
     async def execute(self, identifier):
         store = self.store
         run = store.get("run", identifier)
@@ -1874,6 +1892,8 @@ class Host:
                     self.finish(run, "blocked", str(exc))
                     return
             providers = await self.providers()
+            if self.cancel_obsolete_feedback(run):
+                return
             # Settings can change while the native client catalog is loading.
             if run.get("review_requester") == "configuration" and self.cancel_superseded_review(store.get("run", identifier)):
                 return
@@ -2482,7 +2502,6 @@ class Host:
                         session_id=event.get("session_id"),
                         **({"requested_effort": event["requested_effort"], "effort": event["applied_effort"]}
                            if "applied_effort" in event else {}),
-                        steering=bool(event.get("steering")),
                         options=event.get("options", []),
                         agent=event.get("agent", {}),
                         continuation=event.get("continuation"),
@@ -2499,6 +2518,8 @@ class Host:
                             return False
                         return await callback(text, **attachments)
                 self.steer_callbacks[identifier] = ordered_steer
+                # A session can advertise steering before it accepts a correction.
+                store.update("run", identifier, steering=True, touch=False)
 
             question_lock = asyncio.Lock()
 
@@ -2591,6 +2612,9 @@ class Host:
                 return await emit(event)
 
             try:
+                # A GitHub poll can complete during any of the preparation awaits.
+                if self.cancel_obsolete_feedback(run):
+                    return
                 result = await dispatch(
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
                     **({"request_chat_title": True} if request_title else {}),

@@ -1,24 +1,46 @@
 import { expect, test, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { resolve } from "node:path";
+import { preview, type PreviewServer } from "vite";
 
 const root = resolve(import.meta.dirname, "../../website");
-const base = "https://example.github.io/chaathans/";
+let base: string;
+let site: PreviewServer;
 const repo = "https://github.com/adarshdigievo/chaathans";
 const latest = repo + "/releases/latest";
+
+// WebKit loads video through its media stack, outside page routing. Serve the
+// original files with byte ranges on loopback, under the Pages project path.
+test.beforeAll(async () => {
+  site = await preview({
+    configFile: false,
+    envFile: false,
+    base: "/chaathans/",
+    appType: "mpa",
+    build: { outDir: root },
+    preview: { host: "127.0.0.1", port: 0, cors: false },
+    logLevel: "error",
+  });
+  const address = site.httpServer.address();
+  if (!address || typeof address === "string") throw Error("Missing test server address");
+  base = "http://127.0.0.1:" + address.port + "/chaathans/";
+});
+test.afterAll(async () => { await site?.close(); });
 
 test.beforeEach(async ({ page }) => {
   // Exercise the Pages project path without contacting any outside service.
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    // WebKit routes the name page’s local video blob through this handler.
+    if (url.protocol === "blob:" && url.origin === new URL(base).origin && request.method() === "GET") {
+      return route.continue();
+    }
     if (!url.href.startsWith(base) || request.method() !== "GET") {
       await route.abort();
       throw Error("Unexpected request from static demo: " + url);
     }
-    const file = resolve(root, url.pathname.slice(new URL(base).pathname.length) || "index.html");
-    if (!file.startsWith(root + sep)) throw Error("Outside static site");
-    await route.fulfill({ path: file });
+    await route.continue();
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
 });
@@ -103,6 +125,7 @@ test("Tab continues in Downloads after following the link or scrolling past the 
   const download = page.locator(".cap a").first();
   const installer = page.locator("#get .os a").first();
   await download.press("Enter");
+  await expect(page.locator("#get")).toBeInViewport();
   await page.keyboard.press("Tab");
   await expect(installer).toBeFocused();
   await page.goto(base);
@@ -117,7 +140,9 @@ test("Tab continues in Downloads after following the link or scrolling past the 
 
 test("a focused scene cue hands off to its caption in a short window", async ({ page }) => {
   await page.goto(base);
-  await page.getByRole("button", { name: "A second check" }).click();
+  const cue = page.getByRole("button", { name: "A second check" });
+  await cue.press("Enter");
+  await expect(cue).toBeFocused();
   await page.setViewportSize({ width: 568, height: 320 });
   const caption = page.locator(".cap").nth(4);
   await expect(caption).toBeFocused();
@@ -146,45 +171,311 @@ test("header focus follows the visible controls across the menu breakpoint", asy
   }
 });
 
-test("switching to reduced motion keeps keyboard focus in the play", async ({ page }) => {
-  for (const height of [720, 480]) {
-    await page.setViewportSize({ width: 780, height });
-    await page.emulateMedia({ reducedMotion: "no-preference" });
+test.describe("touchscreen scenes across browser engines", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("each touch sequence moves one scene and the cue buttons still work", async ({ page }) => {
     await page.goto(base);
-    const pause = page.getByRole("button", { name: "Pause motion" });
-    await pause.focus();
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await expect(pause).toBeHidden();
-    const next = height >= 600 ? page.locator("#cues [aria-current]") : page.locator(".cap .cta a").first();
-    await expect(next).toBeFocused();
-    await expect(next).toBeInViewport();
-  }
+    const cues = page.locator("#cues button");
+    await expect(page.locator("#play")).toHaveCSS("touch-action", "pinch-zoom");
+    // Simulate the same input sequence in engines without a native swipe API.
+    // The Chromium tests below also exercise real scrolling and momentum.
+    for (const direction of [1, -1]) {
+      for (let i = 1; i <= 5; i++) {
+        await page.locator("#stage").evaluate((stage, sign) => {
+          function send(type: string, distance: number) {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            const point = { clientX: 160, clientY: 350 - sign * distance };
+            Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [point] });
+            Object.defineProperty(event, "changedTouches", { value: [point] });
+            stage.dispatchEvent(event);
+          }
+          send("touchstart", 0);
+          for (const d of [3, 18, 40, 125, 260]) send("touchmove", d);
+          send("touchend", 260);
+        }, direction);
+        await expect(cues.nth(direction === 1 ? i : 5 - i)).toHaveAttribute("aria-current", "true");
+      }
+    }
+    await cues.last().tap();
+    await expect(page.locator("#ok")).toBeInViewport();
+    await expect(page.locator("#play")).toHaveCSS("touch-action", "auto");
+  });
 });
 
-test("changing motion preferences after scrolling away keeps the reading position", async ({ page }) => {
-  for (const height of [820, 480]) {
-    await page.setViewportSize({ width: 780, height });
+test.describe("touch navigation in the hero", () => {
+  test.skip(({ browserName }) => browserName !== "chromium", "Touch input uses the Chrome DevTools Protocol.");
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  // Drive actual touch input so the browser also generates native fling momentum.
+  async function swipe(page: Page, distance: number, flick = false, firstMove?: { x: number; y: number }, horizontal = 0) {
+    const session = await page.context().newCDPSession(page);
+    const y = distance > 0 ? 585 : 160;
+    const duration = flick ? 0.06 : 0.36;
+    const start = Date.now() / 1000 - duration;
+    try {
+      for (let i = 0; i <= 4; i++) {
+        await session.send("Input.dispatchTouchEvent", {
+          type: i ? "touchMove" : "touchStart",
+          touchPoints: [i === 1 && firstMove ? firstMove : { x: 196 + horizontal * i / 4, y: y - distance * i / 4 }],
+          timestamp: start + duration * i / 4,
+        });
+      }
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchEnd", touchPoints: [], timestamp: start + duration + (flick ? 0.002 : 0.14),
+      });
+    } finally {
+      await session.detach();
+    }
+  }
+
+  test("a short swipe advances immediately and each new swipe moves one scene", async ({ page }) => {
+    await page.goto(base);
+    const cues = page.locator("#cues button");
+    await swipe(page, 128);
+    await expect(cues.nth(1)).toHaveAttribute("aria-current", "true");
+    for (const i of [2, 3, 4, 5]) {
+      await swipe(page, 160);
+      await expect(cues.nth(i)).toHaveAttribute("aria-current", "true");
+    }
+    await swipe(page, -150);
+    await expect(cues.nth(4)).toHaveAttribute("aria-current", "true");
+    await swipe(page, 140);
+    await expect(cues.last()).toHaveAttribute("aria-current", "true");
+    await swipe(page, 200);
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("a fast flick cannot skip scenes or keep scrolling after release", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto(base);
-    const pause = page.locator("#motion");
-    await pause.focus();
-    await page.evaluate(() => document.fonts.ready);
-    // The sample panels collapse on startup, changing the position of Downloads.
-    await page.locator("#needs .panel").evaluateAll(async panels => {
-      await Promise.all(panels.flatMap(panel => panel.getAnimations().map(animation => animation.finished)));
+    await swipe(page, 438, true);
+    await expect(page.locator(".cap").nth(1)).toHaveCSS("opacity", "1");
+    await expect(page.locator("#cues [aria-current]")).toHaveAttribute("aria-label", "A review comes in");
+    await swipe(page, -438, true);
+    await expect(page.locator(".cap").first()).toHaveCSS("opacity", "1");
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("a flick starting slightly sideways still advances just one scene", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    // The first movement is 20px across and 10px down, then the swipe turns vertical.
+    await swipe(page, 390, true, { x: 216, y: 595 });
+    await expect(page.locator(".cap").nth(1)).toHaveCSS("opacity", "1");
+    await swipe(page, 390, true, { x: 213, y: 570 });
+    await expect(page.locator(".cap").nth(2)).toHaveCSS("opacity", "1");
+  });
+
+  test("a mostly sideways flick cannot scroll a middle scene out of view", async ({ page }) => {
+    await page.goto(base);
+    const current = page.getByRole("button", { name: "Trying an idea" });
+    await current.tap();
+    await swipe(page, 60, true, undefined, 70);
+    await expect(current).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    await swipe(page, 120);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("a swipe in the partly visible hero restores it and advances one scene", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "A second check" }).tap();
+    await page.evaluate(() => scrollTo(0, 200));
+    await swipe(page, 135);
+    await expect(page.getByRole("button", { name: "You decide" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("curved swipes on the final scene can go back or continue down the page", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const last = page.getByRole("button", { name: "You decide" });
+    await last.tap();
+    await swipe(page, -200, true, { x: 200, y: 141 });
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    await last.tap();
+    await swipe(page, 200, true, { x: 216, y: 589 });
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("a slightly drifting tap activates the cue and rotation preserves its scene", async ({ page }) => {
+    await page.goto(base);
+    const cue = page.getByRole("button", { name: "Trying an idea" });
+    const box = (await cue.boundingBox())!;
+    const session = await page.context().newCDPSession(page);
+    try {
+      for (const offset of [0, 5]) {
+        await session.send("Input.dispatchTouchEvent", {
+          type: offset ? "touchMove" : "touchStart",
+          touchPoints: [{ x: box.x + box.width / 2 + offset, y: box.y + box.height / 2 + offset }],
+        });
+      }
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally {
+      await session.detach();
+    }
+    await expect(cue).toHaveAttribute("aria-current", "true");
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(cue).toBeHidden();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(cue).toHaveAttribute("aria-current", "true");
+    await expect(page.locator(".cap.on")).toBeInViewport();
+  });
+
+  test("rotation follows the scene after swipes and the caption read in landscape", async ({ page }) => {
+    await page.goto(base);
+    for (let i = 0; i < 4; i++) await swipe(page, 130);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator("#cues")).toBeHidden();
+    await expect(page.locator(".cap").nth(4)).toBeInViewport({ ratio: 0.9 });
+    await page.locator(".cap").last().evaluate(caption => caption.scrollIntoView({ block: "center" }));
+    await expect(page.locator("#ok")).toBeInViewport();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole("button", { name: "You decide" })).toHaveAttribute("aria-current", "true");
+    await expect(page.locator("#ok")).toBeInViewport();
+  });
+
+  test("the hero reserves single-finger swipes until the final scene", async ({ page }) => {
+    await page.goto(base);
+    const play = page.locator("#play");
+    await expect(play).toHaveCSS("touch-action", "pinch-zoom");
+    await expect(play.locator(".house")).toHaveCSS("touch-action", "pinch-zoom");
+    await swipe(page, 40);
+    await expect(page.getByRole("button", { name: "A review comes in" })).toHaveAttribute("aria-current", "true");
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await expect(play).toHaveCSS("touch-action", "auto");
+  });
+
+  test("a sideways start on a partly scrolled final scene can still turn back", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.evaluate(() => scrollTo(0, 100));
+    await swipe(page, -180, true, { x: 211, y: 165 });
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("rotating in Needs you keeps the reader beyond the captions", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.locator("#needs").evaluate(section => scrollTo(0, section.offsetTop - 40));
+    await expect(page.locator("#needs")).toBeInViewport();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator("#cues")).toBeHidden();
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("dragging down in the partly visible opening scene returns to the top", async ({ page }) => {
+    await page.goto(base);
+    await page.evaluate(() => scrollTo(0, 110));
+    await swipe(page, -160, true);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await expect(page.locator("#cues button").first()).toHaveAttribute("aria-current", "true");
+  });
+
+  test("the same item stays in view when rotating below the hero in either direction", async ({ page }) => {
+    await page.goto(base);
+    const item = page.locator("#needs .item").nth(2);
+    await item.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 90));
+    await expect(item).toBeInViewport();
+    for (const [width, height] of [[844, 390], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator("#cues")).toBeVisible({ visible: height >= 600 });
+      await expect(item).toBeInViewport();
+      await expect.poll(() => item.evaluate(el => Math.abs(el.getBoundingClientRect().top - 90))).toBeLessThan(3);
+    }
+  });
+
+  test("a native pan cannot snap a partly scrolled page to the hero", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.evaluate(() => scrollTo(0, 100));
+    // Start a native exit, then reverse while still below the top.
+    await swipe(page, -60, false, { x: 196, y: 141 });
+    await expect(page.getByRole("button", { name: "You decide" })).toHaveAttribute("aria-current", "true");
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  });
+
+  test("a slow exit from the last scene scrolls only the dragged distance", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await swipe(page, 80);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(10);
+    expect(await page.evaluate(() => scrollY)).toBeLessThan(150);
+  });
+
+  test("tapping a cue while zoomed keeps the caption in view", async ({ page }) => {
+    await page.goto(base);
+    const session = await page.context().newCDPSession(page);
+    try {
+      await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+      await expect(page.locator("#play")).toHaveCSS("touch-action", "auto");
+      const top = () => page.evaluate(() => visualViewport!.pageTop);
+      await swipe(page, 210);
+      await expect.poll(top).toBeGreaterThan(100);
+      const before = await top();
+      const cue = page.getByRole("button", { name: "A review comes in" });
+      const box = (await cue.boundingBox())!;
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(cue).toHaveAttribute("aria-current", "true");
+      expect(await top()).toBeCloseTo(before, 0);
+    } finally {
+      await session.detach();
+    }
+  });
+
+  test("tapping the last cue lets the next swipe leave the hero", async ({ page }) => {
+    await page.goto(base);
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await expect(page.locator("#ok")).toBeInViewport();
+    await swipe(page, 120);
+    await expect(page.locator("#needs")).toBeInViewport();
+  });
+
+  test("scrolling back from below the hero preserves the last scene", async ({ page }) => {
+    await page.goto(base);
+    const last = page.getByRole("button", { name: "You decide" });
+    await last.tap();
+    await expect(last).toHaveAttribute("aria-current", "true");
+    await page.locator("#needs").evaluate(section => scrollTo(0, section.offsetTop + 100));
+    await swipe(page, -425, true);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await expect(last).toBeInViewport();
+    await expect(last).toHaveAttribute("aria-current", "true");
+    await swipe(page, -135);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+  });
+
+  test("a shorter stage with mobile browser bars still handles a reverse swipe", async ({ page }) => {
+    await page.goto(base);
+    await page.addStyleTag({ content: ".staged .house { height: 744px; }" });
+    await page.getByRole("button", { name: "You decide" }).tap();
+    await page.evaluate(() => {
+      const house = document.querySelector(".house")!;
+      const play = document.querySelector("#play")!;
+      scrollTo(0, play.clientHeight - house.clientHeight);
     });
-    const downloads = page.locator("#get");
-    await downloads.evaluate(section => section.scrollIntoView());
-    await expect(pause).toBeFocused();
-    await expect(pause).not.toBeInViewport();
-    const before = await page.evaluate(() => scrollY);
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await expect(pause).toBeHidden();
-    expect(await page.evaluate(() => scrollY)).toBe(before);
-    await expect(downloads).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(page.locator("#get .os a").first()).toBeFocused();
-  }
+    await swipe(page, -438, true);
+    await expect(page.getByRole("button", { name: "A second check" })).toHaveAttribute("aria-current", "true");
+    await expect(page.locator(".house")).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test("taps, small adjustments and swipes on a short screen keep their usual behavior", async ({ page }) => {
+    await page.goto(base);
+    await swipe(page, 18);
+    await expect(page.locator("#cues button").first()).toHaveAttribute("aria-current", "true");
+    await page.getByRole("button", { name: "A second check" }).tap();
+    await expect(page.locator(".cap.on")).toContainText("Another agent");
+    await page.setViewportSize({ width: 780, height: 590 });
+    await page.evaluate(() => scrollTo(0, 0));
+    await expect(page.locator("#cues")).toBeHidden();
+    await swipe(page, 180);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(40);
+  });
 });
 
 test("reduced motion stops parallax, including when changed during the play", async ({ page }) => {
@@ -208,26 +499,25 @@ test("reduced motion stops parallax, including when changed during the play", as
   await expect(far).toHaveAttribute("transform", "translate(0 0)");
 });
 
-test("visitors can pause continuous movement and still change scenes", async ({ page }) => {
+test("the play settles on its own and still responds to scene controls", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({ width: 375, height: 667 });
   await page.goto(base);
-  const animations = () => page.locator("#play").evaluate(play => play.getAnimations({ subtree: true }).length);
-  const pause = page.getByRole("button", { name: "Pause motion" });
-  await expect(pause).toBeInViewport();
-  await expect.poll(animations).toBeGreaterThan(0);
-  await pause.press("Space");
-  await expect.poll(animations).toBe(0);
+  await expect(page.getByRole("button", { name: /pause|resume/i })).toHaveCount(0);
+  await expect.poll(() => page.locator("#play").evaluate(play =>
+    play.getAnimations({ subtree: true }).length), { timeout: 9000 }).toBe(0);
+  const imp = page.locator("#imp");
+  const pose = await imp.getAttribute("transform");
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  expect(await imp.getAttribute("transform")).toBe(pose);
+  const wing = page.locator("#wing");
+  const restingWing = await wing.getAttribute("transform");
+  await page.mouse.move(230, 600, { steps: 6 });
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  expect(await wing.getAttribute("transform")).toBe(restingWing);
   await page.getByRole("button", { name: "A second check" }).click();
   await expect(page.locator(".cap.on")).toContainText("Another agent");
-  const imp = page.locator("#imp");
-  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
-  const pose = await imp.getAttribute("transform");
-  await page.mouse.move(300, 250);
-  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-  await expect(imp).toHaveAttribute("transform", pose!);
-  await page.getByRole("button", { name: "Resume motion" }).click();
-  await expect.poll(animations).toBeGreaterThan(0);
+  await expect(imp).not.toHaveAttribute("transform", pose!);
 });
 
 test("short windows keep every caption reachable across rotation", async ({ page }) => {
@@ -300,8 +590,10 @@ test("the smallest header, labels and name page work at the project path", async
   await checkHeader(page);
   await expect(page.locator("#grid article svg")).toHaveCount(8);
   await page.getByRole("link", { name: "The name", exact: true }).click();
-  await checkHeader(page);
+  await page.waitForURL(base + "name/index.html", { waitUntil: "domcontentloaded" });
   const menu = page.getByRole("banner").getByRole("button", { name: "Menu" });
+  await expect(menu).toBeVisible();
+  await checkHeader(page);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await page.getByRole("button", { name: "Play the story" }).click();
@@ -364,10 +656,10 @@ test("tabbing out of the phone menu reveals the focused play control", async ({ 
   const menu = page.getByRole("button", { name: "Menu" });
   await menu.press("Enter");
   for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
-  const pause = page.getByRole("button", { name: "Pause motion" });
-  await expect(pause).toBeFocused();
+  const start = page.getByRole("button", { name: "Start", exact: true });
+  await expect(start).toBeFocused();
   await expect(menu).toHaveAttribute("aria-expanded", "false");
-  await pause.click({ trial: true });
+  await start.click({ trial: true });
 });
 
 for (const file of ["icons.js", "menu.js"]) {
@@ -407,7 +699,7 @@ test("search engines and link previews get a title, description, image and canon
   }
 });
 
-test("the story has native playback and a transcript when scripts fail", async ({ page }) => {
+test("the story has native playback and a transcript when scripts fail", async ({ page, browserName }) => {
   await page.route("**/*.js", (route) => route.abort());
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(base);
@@ -416,7 +708,8 @@ test("the story has native playback and a transcript when scripts fail", async (
   await checkHeader(page);
   const film = page.locator("video");
   await expect(film).toHaveJSProperty("controls", true);
-  await film.press("Space");
+  if (browserName === "webkit") await film.click();
+  else await film.press("Space");
   await expect.poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
   await page.getByText("Transcript and sources").click();
   await expect(page.locator("details p").first()).toBeVisible();

@@ -26,7 +26,9 @@ def test_issue_source_spends_its_budget_on_tracked_files(repo, monkeypatch):
 
     source, _ = pr_checks.issue_source({"path": str(repo)}, {}, "org/fixture")
     assert set(source) == {"a.py"}
-    assert source["a.py"]["text"] == "original\n"
+    # core.autocrlf may normalize the fixture on commit. Compare the exact blob.
+    committed = subprocess.check_output(["git", "-C", str(repo), "show", "HEAD:a.py"])
+    assert source["a.py"]["text"].encode("utf-8") == committed
 
     (repo / "a.py").write_text("local edits\n")
     source, _ = pr_checks.issue_source({"path": str(repo)}, {}, "org/fixture")

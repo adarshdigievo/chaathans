@@ -61,7 +61,10 @@ class AppleWorker(review_worker.ReviewSession):
             path = sockets / "gateway"
             gateway = ([sys.executable, "--review-gateway"] if getattr(sys, "frozen", False) else
                        [sys.executable, "-I", review_engine.ASSETS / "gateway.py"])
-            self.proc = await asyncio.create_subprocess_exec(*gateway, path, env=review_engine.environment(self.root),
+            # The host gateway shares the service's trust settings. Keep the VM and SSH environments separate.
+            gateway_env = review_engine.environment(self.root)
+            gateway_env.update({key: os.environ[key] for key in ("SSL_CERT_FILE", "SSL_CERT_DIR") if key in os.environ})
+            self.proc = await asyncio.create_subprocess_exec(*gateway, path, env=gateway_env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=256000)
             await self.connect_gateway(model, token, emit, review)
             control = path.with_name("ssh")

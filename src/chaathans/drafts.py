@@ -9,7 +9,7 @@ from pathlib import Path
 from . import acp_workspace, artifacts, github_drafts, pr_review_source, orchestration
 from .acp_workspace import source_path
 from .experiment_results import proposal_status
-from .paths import digest, file_patch
+from .paths import digest, file_patch, publish_new_file
 from .store import Problem, now
 
 
@@ -452,7 +452,7 @@ def decide_draft(store, identifier, *, approve):
                     if proposal.get("executable"):
                         os.chmod(staged, 0o700)
                     verify_destination(store, proposal)
-                    os.link(staged, target)
+                    publish_new_file(staged, target)
                 else:
                     mode = stat.S_IMODE(target.stat().st_mode) & 0o777
                     if "executable" in proposal:

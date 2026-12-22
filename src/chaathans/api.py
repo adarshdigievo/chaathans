@@ -174,7 +174,10 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.exception_handler(Problem)
     async def problem(request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+        body = {"detail": str(exc)}
+        if exc.code:
+            body["code"] = exc.code
+        return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(OSError)
     async def filesystem_error(request, exc):
@@ -1018,17 +1021,22 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                         return {"chat_id": run["chat_id"], "run": db().get("run", prior)}
                     watch = db().get("watch", run["watch_id"])
                     sensor = db().get("run", run["source_run_id"])
-                    if reassess:
+                    # A retry after retirement must be polled independently of the resolved source.
+                    if reassess or (run.get("github_work") == "feedback_fix" and
+                                    (sensor.get("github_resolved") or sensor.get("github_outdated_reason"))):
                         chat = db().get("chat", run["chat_id"])
                         if (chat.get("archived") or chat.get("project_id") != watch.get("project_id")
-                                or sensor.get("chat_id") != chat["id"] or sensor.get("remote_kind") != "pr"):
+                                or sensor.get("project_id") != chat["project_id"] or sensor.get("watch_id") != watch["id"]
+                                or not db().github_source(sensor) or sensor.get("chat_id") != chat["id"]
+                                or sensor.get("remote_kind") != "pr"):
                             raise Problem(409, "Restore this PR chat in its original project to reassess the feedback.")
-                        # Keep the original run's evidence pinned even if the PR head has moved.
+                        # The new observation needs its own status checks. Keep the GitHub identity
+                        # and original feedback, but never inherit the previous revision's resolution.
                         keep = ("chat_id", "project_id", "watch_id", "remote_kind", "repository", "subject_number",
-                                "account", "revision", "github_work", "title", "evidence", "feedback_target",
-                                "review_id", "feedback_group", "reviewer", "remote_url")
+                                "account", "owner_authored", "revision", "github_work", "title", "evidence", "feedback_target",
+                                "review_id", "feedback_group", "reviewer", "review_state", "review_sha", "remote_url")
                         sensor = db().add("run", **{key: sensor[key] for key in keep if key in sensor},
-                                          origin="watch", status="completed", reassessment_of=sensor["id"],
+                                          provider="github-inbox", origin="watch", status="completed", reassessment_of=sensor["id"],
                                           summary="Original PR feedback selected for reassessment.")
                     queued = orchestration.queue_watch(db(), watch, sensor, manual_trigger=True)
                     if not queued:

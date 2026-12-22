@@ -17,6 +17,7 @@ export interface Typography {
 export interface Preferences {
   disabled_providers?: string[];
   background_concurrency?: number | null;
+  unlimited_concurrent_experiments?: boolean;
   background_daily_limit?: number | null;
   chat_image_previews?: boolean;
   dynamic_chat_ui?: boolean;
@@ -209,6 +210,7 @@ export interface OptionChoice {
   description?: string;
 }
 export interface RunQuestion {
+  delivery_note?: string;
   form_restriction?: string;
   id?: string;
   kind?: string;
@@ -786,6 +788,7 @@ export class RequestError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: string,
   ) {
     super(message);
   }
@@ -846,7 +849,7 @@ async function decodeResponse<T>(response: Response): Promise<T> {
         : Array.isArray(detail)
           ? detail.map((x: { msg?: string } | null) => x?.msg).filter(Boolean).join(". ") || "The request was invalid."
           : "Could not complete this request (" + response.status + ").";
-    throw new RequestError(message, response.status);
+    throw new RequestError(message, response.status, body?.code);
   }
   return body as T;
 }

@@ -23,6 +23,38 @@ class SteerRuntime(Runtime):
         return {"text": "Completed", "session_id": "fake-steering", "stop_reason": "end_turn"}
 
 
+def test_steering_waits_for_the_live_callback(tmp_path):
+    class StartingRuntime(Runtime):
+        async def run_agent(self, *, emit, on_steer_ready, cancel, **kwargs):
+            await emit({"type": "session", "session_id": "starting", "steering": True})
+            while not self.release and not cancel.is_set():
+                await asyncio.sleep(.005)
+
+            async def steer(text):
+                self.steered.append(text)
+                return True
+
+            await on_steer_ready(steer)
+            while not self.steered and not cancel.is_set():
+                await asyncio.sleep(.005)
+            return {"text": "Done", "session_id": "starting", "stop_reason": "end_turn"}
+
+    runtime = StartingRuntime()
+    with client(tmp_path / "state", runtime) as http:
+        chat = post(http, "/chats")
+        path = "/chats/" + chat["id"] + "/messages"
+        run = post(http, path, {"content": "Start"})["run"]
+
+        def current():
+            return http.get("/api/runs/" + run["id"]).json()
+
+        eventually(lambda: current().get("session_id") == "starting")
+        assert not current().get("steering")
+        runtime.release = True
+        eventually(lambda: current().get("steering"))
+        post(http, path, {"content": "Continue", "mode": "steer"})
+
+
 def test_only_the_latest_acknowledged_owner_steer_can_teach_a_preference(tmp_path):
     runtime = SteerRuntime()
     folder = tmp_path / "quartz"
@@ -45,6 +77,7 @@ def test_only_the_latest_acknowledged_owner_steer_can_teach_a_preference(tmp_pat
         runtime.reject = True
         response = http.post("/api"+url, json={"mode":"steer","content":"Always label the archive."})
         assert response.status_code == 409
+        assert response.json()["code"] == "steering_unavailable"
         rejected_reference = re.search(r"owner_message_ref is ([a-f0-9]+)",runtime.steered[-1])[1]
         assert rejected_reference not in {m["id"] for m in host.store.items("message", run_id=run_id)}
         assert "error" in propose(rejected_reference)

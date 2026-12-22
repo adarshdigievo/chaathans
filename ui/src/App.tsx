@@ -1171,7 +1171,8 @@ export function App() {
             )}
             {prefs && <AvailabilityButton compact preferences={prefs} open={() => openDialog("availability")}/>}
             </HeaderActions>
-            <WorkspaceSurfaces key={chat?.worktree ? chat.id : project?.id || chat?.id || "workspace"}
+            {/* A temporary workspace inspector would close when the chat snapshot arrives. */}
+            {(route.view !== "chat" || chat) && <WorkspaceSurfaces key={chat?.worktree ? chat.id : project?.id || chat?.id || "workspace"}
               sideChatRequest={chat && sideChatRequest?.parentId === chat.id ? sideChatRequest : undefined}
               sideChat={chat && !chat.archived && !chat.parent_chat_id ? <SideChat key={chat.id} parent={chat} data={data} refresh={sync}
                 request={sideChatRequest?.parentId === chat.id ? sideChatRequest : undefined}
@@ -1182,7 +1183,7 @@ export function App() {
               showBesideOverview={() => { if (project) go({view:"project",project:project.id}); }}
               newDraft={route.view === "new"}
               project={project && chat?.worktree ? {...project, path:chat.worktree.path, worktree_chat_id:chat.id} : project}
-              chatId={chat?.archived ? undefined : chat?.id} chats={visibleChats} refresh={sync} runs={detail?.id === chat?.id && detail ? detail.runs : data.runs} />
+              chatId={chat?.archived ? undefined : chat?.id} chats={visibleChats} refresh={sync} runs={detail?.id === chat?.id && detail ? detail.runs : data.runs} />}
           </div>
         </div>
         {showTopTabs && <OpenProjectTabs data={data} project={project} chat={chat} route={route} go={go} refresh={sync} notify={setToast}

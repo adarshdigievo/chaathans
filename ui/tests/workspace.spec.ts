@@ -636,6 +636,23 @@ test("the workspace header opens the matching PR and clears it when the active c
 
 test.describe("project sidebar visibility", () => {
   test.use({sidebarFixture: true, fixtureAgent: true});
+  test("duplicate project tabs include their folder qualifiers", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const tabs = page.getByRole("tablist",{name:"Open tabs"});
+    for (const parent of ["main","work"]) {
+      await page.getByRole("button",{name:"New chat in Juniper · " + parent,exact:true}).click();
+    }
+    for (const parent of ["main","work"]) {
+      const label = "Juniper · " + parent;
+      const tab = tabs.getByRole("tab",{name:label,exact:true});
+      await expect(tab).toHaveText(label);
+      await expect(tab).toHaveAttribute("title",label);
+      await expect(page.getByRole("button",{name:"Close tab for " + label})).toBeVisible();
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected","true");
+    }
+  });
+
   test("an approved chat customization reorders and pages sidebar chat lists", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const api = new URL("/api/",page.url()).href;
@@ -846,8 +863,8 @@ test("sidebar project actions have separate hit targets beside a two-line label"
     await folder.getByRole("button",{name:"New chat in " + name}).tap();
     await expect(mobile).toHaveURL(/#\/new\?project=/);
     const tabs = mobile.getByRole("tablist",{name:"Open tabs"});
-    const tab = tabs.getByRole("tab",{name:"juniper-python",exact:true});
-    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for juniper-python"}));
+    const tab = tabs.getByRole("tab",{name,exact:true});
+    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for " + name, exact:true}));
     await mobile.keyboard.press("Escape");
     await expect(tab).toBeFocused();
   } finally { await phone.close(); }
@@ -1487,6 +1504,141 @@ test("large project trees remember folder choices and distinguish duplicate chec
   await page.reload();
   await expect(team.getByRole("button",{name:"Toggle sdk · team"})).toHaveAttribute("aria-expanded","false");
   await expect(fold).toHaveAttribute("aria-expanded","true");
+});
+
+test("Windows caption buttons leave space for all six project chat tools", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const post = async (path:string,data:object) =>
+    (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+  const project = await post("projects",{path:folder});
+  const chat = await post("chats",{title:"Review this",project_id:project.id});
+  await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+  await page.reload();
+  await page.getByRole("button",{name:"Workspace inspector"}).click();
+  const tools = page.getByRole("group",{name:"Workspace tools"});
+  await expect(tools.getByRole("button")).toHaveCount(6);
+  await page.locator(".with-inspector").evaluate(el => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width","255px");
+    (el as HTMLElement).style.setProperty("--inspector-width","520px");
+  });
+  const scope = page.locator(".inspector-heading .eyebrow");
+  const files = tools.getByRole("button",{name:"Files",exact:true});
+  await expect(scope).toBeVisible();
+  const label = (await scope.boundingBox())!;
+  const firstTool = (await files.boundingBox())!;
+  expect(label.x + label.width).toBeLessThanOrEqual(firstTool.x);
+  expect(firstTool.y).toBeGreaterThanOrEqual(40);
+  // At lower Electron zoom the caption grows in both dimensions. The
+  // narrow dock puts the tools on a separate row below the close button.
+  for (const [width, height, dock] of [[284,83,420], [340,100,450]]) {
+    await page.locator(".with-inspector").evaluate((el, [w,h,d]) => {
+      document.documentElement.style.setProperty("--caption-width", w+"px");
+      document.documentElement.style.setProperty("--caption-height", h+"px");
+      (el as HTMLElement).style.setProperty("--inspector-width", d+"px");
+    }, [width,height,dock]);
+    const blocked = await page.locator(".inspector-header button").evaluateAll((buttons,[w,h]) =>
+      buttons.filter(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width && rect.right > innerWidth-w && rect.top < h;
+      }).map(button => button.getAttribute("aria-label")), [width,height]);
+    expect(blocked).toEqual([]);
+  }
+});
+
+test.describe("Windows caption with a compact Side chat", () => {
+  test.use({hasTouch:true});
+  test("keeps the close button and the first content row below or beside the controls", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const folder = join(workspace.dir,"Sample");
+    await mkdir(folder);
+    const post = async (path:string,data:object) =>
+      (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+    const project = await post("projects",{path:folder});
+    const chat = await post("chats",{title:"Review this",project_id:project.id});
+    await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+    await page.reload();
+    await page.getByRole("button",{name:"Open a surface",exact:true}).click();
+    await page.getByRole("menuitem",{name:"Side chat",exact:true}).click();
+    const popout = page.getByRole("button",{name:"Open side chat in main view"});
+    await expect(popout).toBeVisible();
+    for (const [dock,width,height] of [[328,230,67],[352,255,74],[640,340,100]]) {
+      await page.locator(".with-inspector").evaluate((el,[d,w,h]) => {
+        const root = document.documentElement;
+        root.classList.add("windows-overlay");
+        root.style.setProperty("--caption-width",w+"px");
+        root.style.setProperty("--caption-height",h+"px");
+        (el as HTMLElement).style.setProperty("--inspector-width",d+"px");
+      },[dock,width,height]);
+      for (const button of [page.getByRole("button",{name:"Close inspector"}),popout]) {
+        const rect = (await button.boundingBox())!;
+        expect(rect.y >= height || rect.x+rect.width <= page.viewportSize()!.width-width).toBe(true);
+      }
+    }
+  });
+});
+
+test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const project = await (await page.request.post(new URL("/api/projects",workspace.url).href,{data:{path:folder}})).json();
+  await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
+  // Chromium outside Electron has no native window buttons.
+  await page.evaluate(() => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width", "140px");
+  });
+  const toolbar = page.locator(".workbar");
+  const rightGap = () => toolbar.evaluate(el =>
+    el.closest(".work")!.getBoundingClientRect().right - el.getBoundingClientRect().right);
+  const open = page.getByRole("button",{name:"Workspace inspector"});
+  await expect(open).toBeVisible();
+  await expect.poll(rightGap).toBe(140);
+  await open.click();
+  const close = page.getByRole("button",{name:"Close inspector"});
+  await expect(close).toBeVisible();
+  await expect.poll(rightGap).toBe(0);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","0px");
+  // A wider Inspector can show all five Workspace tools in the title row.
+  const layout = page.locator(".with-inspector");
+  const original = await layout.evaluate(el => {
+    const style = (el as HTMLElement).style;
+    const width = style.getPropertyValue("--inspector-width");
+    style.setProperty("--inspector-width","520px");
+    document.documentElement.style.setProperty("--caption-width","340px");
+    return width;
+  });
+  expect(await close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 340;
+  })).toBe(true);
+  await layout.evaluate((el,width) => {
+    (el as HTMLElement).style.setProperty("--inspector-width",width);
+    document.documentElement.style.setProperty("--caption-width","140px");
+  },original);
+  await page.setViewportSize({width:880,height:800});
+  await expect.poll(rightGap).toBe(0);
+  expect(await close.evaluate(el => innerWidth - el.getBoundingClientRect().right)).toBeGreaterThanOrEqual(140);
+  // At high display scale, the caption can span the Inspector and the splitter.
+  const dock = await page.locator(".with-inspector").evaluate(el =>
+    parseFloat(getComputedStyle(el).getPropertyValue("--inspector-width")));
+  await page.evaluate(width => document.documentElement.style.setProperty("--caption-width",width+"px"),dock+40);
+  await expect.poll(rightGap).toBe(32);
+  expect(await close.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(40);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","-32px");
+  await page.evaluate(() => document.documentElement.style.setProperty("--caption-width","140px"));
+  // At 879px the dock becomes a modal sheet, still under the native window controls.
+  await page.setViewportSize({width:879,height:800});
+  await expect(page.locator(".inspector-sheet")).toBeVisible();
+  await expect.poll(() => close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 140;
+  })).toBe(true);
+  await close.click();
+  await expect.poll(rightGap).toBe(140);
 });
 
 test("workspace switches inspector tools and keeps Settings navigable on mobile", async ({page,workspace},info) => {
@@ -2619,8 +2771,9 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
   await page.keyboard.press("Control+k");
   await input.fill("Juniper release");
-  await expect(dialog.getByRole("option")).toHaveCount(1);
-  await expect(dialog.getByRole("option")).toHaveAccessibleName("Release review Juniper SDK");
+  // A project path may itself contain "release". Check the scoped chat matches.
+  await expect(options).toHaveCount(1);
+  await expect(options).toHaveAccessibleName("Release review Juniper SDK");
   await input.fill("unfindable-composer");
   await expect(dialog.getByRole("status")).toContainText("No matches");
   await input.press("Enter");
@@ -3231,7 +3384,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
     // Older persisted outcomes can lack a transcript message. Exercise real list, watch-target and receipt APIs.
     execFileSync(python,["-c",[
       "import sqlite3,sys,json",
-      "sensor,worker=json.load(sys.stdin)",
+      "sensor,worker=json.load(sys.stdin.buffer)",
       "with sqlite3.connect(sys.argv[1]) as db:",
       "    db.executemany(\"INSERT INTO objects(kind,id,data) VALUES('run',?,?)\", [(r['id'],json.dumps(r)) for r in (sensor,worker)])",
       "    db.execute(\"UPDATE objects SET data=json_set(data,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(worker['id'],worker['chat_id']))",
@@ -4333,7 +4486,7 @@ test("maintainer experiments link evidence to file decisions, save feedback and 
   execFileSync(python, ["-c",[
     "import json, sqlite3, sys",
     "with sqlite3.connect(sys.argv[1]) as db:",
-    "    for kind, row in json.load(sys.stdin):",
+    "    for kind, row in json.load(sys.stdin.buffer):",
     "        db.execute('INSERT INTO objects(kind,id,data) VALUES(?,?,?)',(kind,row['id'],json.dumps(row)))",
     "        if kind == 'run':",
     "            db.execute(\"UPDATE objects SET data=json_set(data,'$.origin','watch','$.watch_kind','initiative','$.experiment_run_id',?,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(row['id'],row['id'],row['chat_id']))",
@@ -4813,12 +4966,17 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   const limits = page.getByRole("region", {name:"Background run limits"});
   const concurrent = limits.getByRole("combobox", {name:"At once"});
+  const experiments = limits.getByRole("checkbox", {name:"Unlimited concurrent experiments"});
   const daily = limits.getByRole("combobox", {name:"Per day"});
   const editor = limits.getByRole("spinbutton", {name:"Per day"});
   const saved = async () => (await (await page.request.get(new URL("/api/state",page.url()).href)).json()).preferences;
-  await expect(concurrent.locator("option:checked")).toHaveText("3 runs");
+  await expect(concurrent.locator("option:checked")).toHaveText("100 runs");
   await expect(daily.locator("option:checked")).toHaveText("No limit");
   await limits.screenshot({path:info.outputPath("limits-desktop.png")});
+  await expect(experiments).not.toBeChecked();
+  await experiments.click();
+  await expect(experiments).toBeChecked();
+  await expect.poll(async () => (await saved()).unlimited_concurrent_experiments).toBe(true);
   await concurrent.selectOption("2");
   await expect.poll(async () => (await saved()).background_concurrency).toBe(2);
   await daily.selectOption("custom");
@@ -4830,6 +4988,9 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   await expect(daily).toHaveValue("7");
   await expect(concurrent).toHaveValue("2");
+  await expect(experiments).toBeChecked();
+  await concurrent.selectOption("100");
+  await expect.poll(async () => (await saved()).background_concurrency).toBe(100);
   await page.setViewportSize({width:360,height:780});
   await daily.selectOption("custom");
   for (const invalid of ["-1", "1.5", "1001", "0", ""]) {
@@ -4848,6 +5009,9 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await limits.getByRole("button", {name:"Save"}).click();
   await expect(daily.locator("option:checked")).toHaveText("1000 runs");
   await limits.screenshot({path:info.outputPath("limits-narrow.png")});
+  await experiments.click();
+  await expect(experiments).not.toBeChecked();
+  await expect.poll(async () => (await saved()).unlimited_concurrent_experiments).toBe(false);
   expect(await limits.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
   await daily.selectOption("0");
   await expect(daily.locator("option:checked")).toHaveText("No limit");
@@ -5522,6 +5686,30 @@ test.describe("Independent feedback receipts", () => {
 
 test.describe("Side conversations", () => {
   test.use({fixtureAgent:true});
+  test("keeps the compact surface menu inside the side chat", async ({workspace,page}, info) => {
+    await page.emulateMedia({colorScheme:"dark"});
+    await page.goto(workspace.url);
+    const response = await page.request.post(new URL("/api/chats", page.url()).href, {data:{title:"Five-minute Chaathans tour on Windows",provider:"test"}});
+    const {id} = await response.json();
+    await page.goto(new URL("#/chat?id=" + id, page.url()).href);
+    await page.getByRole("button",{name:"Open side chat",exact:true}).click();
+    await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
+    await page.getByRole("separator",{name:"Inspector width"}).press("Home");
+    await expect(page.getByRole("heading",{name:"Side chat",exact:true})).toBeVisible();
+    const trigger = page.getByRole("button",{name:"Open a surface"});
+    await trigger.click();
+    const menu = page.getByRole("menu",{name:"Workspace surfaces"});
+    await expect(menu).toBeInViewport({ratio:1});
+    await page.locator(".inspector-side").screenshot({path:info.outputPath("side-chat-menu.png")});
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.setViewportSize({width:390,height:360});
+    await trigger.click();
+    await expect(menu).toBeInViewport({ratio:1});
+    await expect(menu.getByRole("menuitem",{name:"Side chat"})).toBeFocused();
+    await page.getByRole("menuitem",{name:"Activity"}).click();
+    await expect(page.getByRole("heading",{name:"Activity",exact:true})).toBeVisible();
+  });
   test("slash command opens and reuses the side chat without steering the running main task", async ({workspace,page}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
