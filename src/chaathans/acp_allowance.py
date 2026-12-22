@@ -274,21 +274,27 @@ def windows_probe_path(parent):
     marker = root / "owner"
     stage = root / "probe"
     signature = b"Chaathans Codex usage v1"
-    try:
-        root.mkdir(mode=0o700)
-    except FileExistsError:
-        check_path(root)
-        if check_path(marker).st_nlink != 1:
-            raise RuntimeError("Unexpected usage probe marker.")
-        mode = "r+b"
-    else:
-        mode = "x+b"
-    with marker.open(mode) as lease:
+    if not root.exists():
+        # Only publish a fully marked slot. Windows rename cannot overwrite
+        # another host's directory if it wins the race.
+        pending = Path(tempfile.mkdtemp(prefix=".chaathans-usage-init-", dir=parent))
+        try:
+            with (pending / "owner").open("xb") as stream:
+                stream.write(signature)
+                stream.flush()
+                os.fsync(stream.fileno())
+            pending.rename(root)
+        except FileExistsError:
+            remove_stage(pending)
+        except BaseException:
+            remove_stage(pending)
+            raise
+    check_path(root)
+    if check_path(marker).st_nlink != 1:
+        raise RuntimeError("Unexpected usage probe marker.")
+    with marker.open("r+b") as lease:
         lock_workspace(lease)
-        if mode == "x+b":
-            lease.write(signature)
-            lease.flush()
-        elif lease.read(len(signature) + 1) != signature:
+        if lease.read(len(signature) + 1) != signature:
             raise RuntimeError("Unknown usage probe marker.")
         if stage.exists():
             remove_stage(stage)

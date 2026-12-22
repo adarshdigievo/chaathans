@@ -74,6 +74,35 @@ def test_read_only_login_is_never_made_writable_by_cleanup(tmp_path, monkeypatch
         auth.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows non-replacing directory rename")
+@pytest.mark.parametrize("race", ["interrupted", "competitor"])
+def test_probe_publishes_only_a_complete_unused_slot(tmp_path, monkeypatch, race):
+    root = tmp_path / ".chaathans-usage"
+    rename = Path.rename
+
+    def publish(source, target):
+        assert target == root and source.parent == root.parent
+        assert (source / "owner").read_bytes() == b"Chaathans Codex usage v1"
+        if race == "interrupted":
+            raise OSError("interrupted")
+        root.mkdir()
+        (root / "owner").write_bytes(b"unrelated")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", publish)
+        with pytest.raises((OSError, RuntimeError)):
+            with acp_allowance.windows_probe_path(tmp_path):
+                pytest.fail("Unpublished slot was used")
+    if race == "interrupted":
+        assert not root.exists()
+        with acp_allowance.windows_probe_path(tmp_path) as home:
+            assert Path(home).is_dir()
+    else:
+        assert (root / "owner").read_bytes() == b"unrelated"
+        assert not (root / "probe").exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows hard-link recovery")
 def test_recover_abandoned_login_only_after_lease_released(tmp_path):
     auth = tmp_path / "auth.json"
