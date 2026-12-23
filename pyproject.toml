@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "chaathans"
-version = "0.4.0"
+version = "0.5.0"
 description = "A local workspace for coding agents, project chats, and proactive watches"
 authors = [{ name = "Chaathans contributors" }]
 license = "MIT"

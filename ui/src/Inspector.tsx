@@ -284,12 +284,14 @@ function taskAttachment(href?:string, chatId?:string) {
   const marker = "/task-workspaces/" + chatId + "/workspace/";
   const relative = href.startsWith("task-files/") ? href.slice("task-files/".length)
     : href.startsWith("/") && href.includes(marker) ? href.split(marker).at(-1) : undefined;
-  if (!relative) return;
+  // Strip Markdown section anchors before decoding so %23 stays part of the filename.
+  const path = relative?.split("#", 1)[0];
+  if (!path) return;
   let file: string;
-  try { file = decodeURIComponent(relative); } catch { return; }
+  try { file = decodeURIComponent(path); } catch { return; }
   const name = file.split("/").at(-1) || file;
   const download = "/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file);
-  return {name, download, preview:assetPath(relative, {decode:true}) ? download + "&preview=true" : undefined};
+  return {name, download, preview:assetPath(path, {decode:true}) ? download + "&preview=true" : undefined};
 }
 
 export function PreviewLink({ href, children, run, chatId, projectId, messageId, image, actionOnly }: {

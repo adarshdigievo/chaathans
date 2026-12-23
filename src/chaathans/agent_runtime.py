@@ -1704,13 +1704,7 @@ class Session:
                 async with self.question_lock:
                     if self.ask is not owner or (self.conn is not None and not self.conn.prompt_open):
                         return {"action": "cancel"}
-                    answer = await self.ask_owner(
-                        {
-                            "kind": "elicitation",
-                            "message": params.get("message", ""),
-                            "requestedSchema": schema,
-                        }
-                    )
+                    answer = await self.ask_owner(elicitation.form_question(self.provider, params))
                 if isinstance(answer, dict):
                     return {"action": "accept", "content": answer}
                 if answer == "decline":
@@ -2095,7 +2089,13 @@ class Session:
                          "across watches and follow-ups. Link finished files as [name](task-files/relative/path). Test through the actual entry point, use authorized live connections where "
                          "relevant, and attach observed results when a visual helps review. Leave a runnable regression check for a behavior fix. For research, verify claims against primary sources. "
                          "For upstream work, prepare the patch, PR title and body, and reproducible checks locally. "
-                         "Distinguish live, fixture and untested behavior; publish only with the owner's authorization.")
+                         "Distinguish live, fixture and untested behavior. Publish only with the owner's authorization. "
+                         "Check task_workspace info for a managed_project. When saving deliverables there, use save_folders "
+                         "with a fresh folder name and a task-relative source directory. Keep the original task files for links. "
+                         "Do not duplicate exports in the private project copy or retry a failed export as individual edits.")
+            if not self.background:
+                identity += (" When the owner asks to organize this chat, use task_workspace create_project with "
+                             "move_chat true to start a new project, or move_chat to move to an open project.")
         if self.review and not self.planning:
             identity += " " + reviewers.REPORT_FORMAT
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
@@ -2466,8 +2466,8 @@ class Session:
                            "Where you can execute them, run the same check before and after the change. Add tests "
                            "in the project's own framework where needed and report any coverage gaps.")
             if self.isolated_commands and self.scheduled_workspace:
-                prompt += ("\nUse run_experiment_command to read files, create local artifacts, and run checks in the "
-                           "private workspace. Commands run offline. Use the enabled public research tools for web "
+                prompt += ("\nUse run_experiment_command to inspect the private workspace and run checks offline. "
+                           "For a managed project, prepare deliverables in task_workspace instead. Use enabled research tools for web "
                            "sources. Include the workspace path and relative artifact paths in the report: " + str(self.work))
             elif self.isolated_commands:
                 prompt += ("\n\nUse the workspace tool run_experiment_command for ALL source inspection, edits, renames, "

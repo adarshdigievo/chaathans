@@ -2113,7 +2113,7 @@ test("the composer attaches up to eight related chats and sends them with the tu
   const current = new URLSearchParams(page.url().split("?")[1]).get("id");
   await overlay(page, (state) =>
     state.runs.unshift(
-      run({ id: "fixture-live", chat_id: current, status: "running", title: "Live turn", provider: "codex" }),
+      run({ id: "fixture-live", chat_id: current, status: "running", steering: true, title: "Live turn", provider: "codex" }),
     ),
   );
   await page.route("**/api/chats/*/messages", (route) => route.fulfill({ json: {} }));
@@ -3081,6 +3081,34 @@ test("Browser opens the live workspace browser from a command-only run without s
     fixture.closeAllConnections();
     await new Promise<void>(resolve => fixture.close(() => resolve()));
   }
+});
+
+test("a chat opened ahead of the workspace snapshot waits for its project inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const launcher = page.getByRole("button", {name:"Workspace inspector"});
+  await expect(launcher).toBeVisible();
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/api/state", async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    const folder = join(workspace.dir, "New project");
+    await mkdir(folder);
+    const project = await post(page, "/api/projects", {path:folder});
+    const chat = await post(page, "/api/chats", {title:"Inspect this", project_id:project.id});
+    await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+    await expect(page.locator(".chat-view:not(.fresh)")).toBeVisible();
+    expect(await launcher.isVisible()).toBe(false);
+  } finally {
+    resume();
+  }
+  await launcher.click();
+  const tools = page.getByRole("group", {name:"Workspace tools"});
+  await expect(tools.getByRole("button", {name:"Files", exact:true})).toBeEnabled();
+  await tools.getByRole("button", {name:"Terminal", exact:true}).click();
+  await expect(tools.getByRole("button", {name:"Terminal", exact:true})).toHaveAttribute("aria-pressed", "true");
 });
 
 test("the surface menu opens scoped tools, preserves files under reviews and across a resize", async ({ page, workspace }) => {
@@ -5319,6 +5347,91 @@ test("choosing a model from the first signed-in agent binds workspace and projec
   await expect.poll(async()=>(await hostState(page)).projects.find((p:Json)=>p.id===project.id)).toMatchObject({provider:"codex",model:"fixture-gpt"});
 });
 
+test("the composer offers queue next until steering is ready", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Starting", provider:"codex"});
+  const active: Json = run({id:"starting", chat_id:chat.id, status:"running", provider:"codex"});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  await message.fill("Next steps");
+  await expect(page.getByRole("button", {name:"Queue follow-up"})).toBeEnabled();
+  await expect(page.getByLabel("Follow-up action")).toHaveCount(0);
+  await page.route("**/api/chats/*/messages", route => route.fulfill({json:{}}));
+  const sent = messagePosted(page);
+  await message.press("Enter");
+  expect((await sent).postDataJSON()).toMatchObject({mode:"queue", content:"Next steps"});
+  await expect(message).toHaveValue("");
+  active.steering = true;
+  await expect(page.getByLabel("Follow-up action")).toHaveValue("steer");
+});
+
+test("a rejected steer explains queue next even after an in-flight edit", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  let attempts = 0;
+  await page.route("**/api/chats/*/messages", async route => {
+    attempts++;
+    await message.fill("Edited while waiting");
+    await route.fulfill({status:409, json:{code:"steering_unavailable", detail:"Steering unavailable"}});
+  });
+  await message.fill("Original instruction");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Edited while waiting");
+  active.status = "completed";
+  await expect(action).toHaveCount(0);
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(page.getByText(/Send again to queue it/)).toHaveCount(0);
+  await expect(message).toHaveValue("Edited while waiting");
+  expect(attempts).toBe(1);
+});
+
+test("a rejected steer keeps the draft and offers queue next without resending", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const requests: Json[] = [];
+  await page.route("**/api/chats/*/messages", route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (body.mode === "queue") return route.fulfill({json:{}});
+    return route.fulfill({status:409, json:requests.length === 1
+      ? {detail:"Other conflict"}
+      : {code:"steering_unavailable", detail:"This run cannot accept a correction right now. Queue the message to send it next."}});
+  });
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  await message.fill("Create a PR for it");
+  await message.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Other conflict");
+  await expect(action).toHaveValue("steer");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Create a PR for it");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer"]);
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  await expect(page.getByText(/Your draft is unsent/)).toHaveCount(0);
+  expect(requests).toEqual([requests[0], requests[0], {...requests[0], mode:"queue"}]);
+  await message.fill("One more follow-up");
+  await expect(action).toHaveValue("queue");
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer", "queue", "queue"]);
+});
+
 test("an agent falling back to its own effort can still receive steering",async({page,workspace})=>{
   await page.goto(workspace.url);
   const chat=await post(page,"/api/chats",{title:"Fixed reasoning",provider:"claude",model:"fixture-sonnet",effort:"high"});
@@ -6612,6 +6725,70 @@ test("single-choice permissions send the selected ID in one click while forms re
     expect(sent).toHaveLength(3);
 });
 
+test("Needs you keeps every async prompt visible with a JSON answer", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Test configuration"});
+  const first = "Which suite?";
+  const second = "How should it run?";
+  const question = {id:"async-json", kind:"elicitation", message:first+"\n"+second,
+    delivery_note:"Codex keeps working while you answer.", requestedSchema:{
+      type:"object", properties:{
+        suite:{type:"string", title:first},
+        options:{type:"object", title:second},
+      },
+    }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which suite/}).click();
+  const form = page.getByRole("form",{name:first});
+  await expect(form.getByLabel("Response JSON")).toBeVisible();
+  await expect(form.locator(".question-prompt")).toContainText(second);
+  await expect(form.locator("details")).not.toHaveAttribute("open");
+});
+
+test("Codex delivery guidance follows the answer controls in chat and Needs you", async ({page,workspace},info) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Choose a test suite"});
+  const prompt = "Which tests should I run?";
+  const note = "Codex keeps working while you answer. An answer sent after it finishes is not delivered.";
+  const question = {id:"async", kind:"elicitation", message:prompt, delivery_note:note, requestedSchema:{
+    type:"object", properties:{
+      question_0:{type:"string", title:prompt, oneOf:[{const:"Unit tests"},{const:"All tests"}]},
+      question_0_note:{type:"string", title:"Additional answer or note"},
+    },
+  }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.route("**/api/chats/"+chat.id, route=>route.fulfill({json:{...chat,messages:[],runs:[pending]}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const form = page.getByRole("form",{name:prompt});
+  const guidance = form.getByRole("note");
+  await expect(guidance).toHaveText(note);
+  await expect(form).toHaveAccessibleDescription(note);
+  await expect(form.getByRole("group",{name:prompt})).toBeVisible();
+  await expect(form.getByText(prompt)).toHaveCount(1);
+  const actions = await form.getByRole("button",{name:"Send answer"}).boundingBox();
+  expect((await guidance.boundingBox())!.y).toBeGreaterThanOrEqual(actions!.y + actions!.height);
+  const emphasis = await form.evaluate(el => {
+    const title = getComputedStyle(el.querySelector("legend")!);
+    const hint = getComputedStyle(el.querySelector('[role="note"]')!);
+    return Number(hint.fontWeight) < Number(title.fontWeight) && hint.color !== title.color;
+  });
+  expect(emphasis).toBe(true);
+  await form.screenshot({path:info.outputPath("codex-question.png")});
+  await page.setViewportSize({width:360,height:740});
+  await page.emulateMedia({colorScheme:"dark"});
+  await expect(guidance).toBeVisible();
+  expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await form.screenshot({path:info.outputPath("codex-question-narrow.png")});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which tests/}).click();
+  await expect(guidance).toHaveText(note);
+  await expect(form.getByRole("group",{name:prompt})).toBeVisible();
+  await page.locator(".attention-list li").filter({has:form}).screenshot({path:info.outputPath("codex-question-inbox.png")});
+});
+
 test("elicitation renders declared text fields and sends decline or cancel without content", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const chat = await post(page, "/api/chats", {title:"Plan a test run"});
@@ -6732,6 +6909,7 @@ test("setup reuses a registered project, explains idle work, and can skip import
     .toMatchObject({role:"Maintainer",initiative:"high"});
   await expect(setup.getByRole("button",{name:"Continue"})).toBeEnabled();
   const limits = setup.locator(".setup-limits");
+  await expect(limits).toContainText("100 at once");
   await expect(limits).toContainText("No daily limit");
   await limits.locator("summary").press("Enter");
   const perDay = limits.getByRole("combobox",{name:"Per day"});
@@ -8009,12 +8187,18 @@ test("a completed handoff downloads its file from the originating chat", async (
   const body = "Reviewed local change\n";
   await writeFile(join(folder, "PR draft.md"), body);
   await overlay(page, () => {});
-  const message = {id:"handoff", role:"assistant", content:"[PR draft](task-files/review/PR%20draft.md)", created_at:stamp};
+  await writeFile(join(folder, "PR#1.md"), "Literal number sign");
+  const message = {id:"handoff", role:"assistant",
+    content:"[PR draft](task-files/review/PR%20draft.md#testing) and [Numbered file](task-files/review/PR%231.md)", created_at:stamp};
   await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, messages:[message], runs:[]}}));
   await page.goto(origin(page) + "/#/chat?id=" + chat.id);
   const link = page.getByRole("link", {name:"PR draft"});
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("download", "PR draft.md");
+  const numbered = page.getByRole("link", {name:"Numbered file"});
+  await expect(numbered).toHaveAttribute("download", "PR#1.md");
+  const file = await page.request.get(new URL((await numbered.getAttribute("href"))!, page.url()).href);
+  expect(await file.text()).toBe("Literal number sign");
   const [download] = await Promise.all([page.waitForEvent("download", {timeout:8000}), link.click()]);
   expect(download.suggestedFilename()).toBe("PR draft.md");
   const stream = await download.createReadStream();

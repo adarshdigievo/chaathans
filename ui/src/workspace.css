@@ -232,14 +232,48 @@ html {
   height: 6px;
   -webkit-app-region: drag;
 }
-/* Only the first row shares space with the Windows caption buttons. Keep
-   container queries and the action overflow menu on the usable width. */
+/* Reserve the Windows caption buttons only in the pane at the right edge. */
 :root.windows-overlay {
-  .workspace-heading {
-    --caption-width: calc(100vw - env(titlebar-area-width, 100vw));
-    margin-right: var(--caption-width);
+  --caption-width: calc(100vw - env(titlebar-area-width, 100vw));
+  --caption-height: env(titlebar-area-height, 40px);
+  --heading-gap: var(--caption-width);
+  .workspace-heading { margin-right: var(--heading-gap); }
+  .with-inspector {
+    /* Subtract the dock and its 8px splitter, even at extreme zoom. */
+    --heading-gap: max(0px, var(--caption-width) - var(--inspector-width) - 8px);
+    /* Compact Side chat keeps a menu next to the close button. */
+    @container inspector-frame (max-width: 450px) {
+      .inspector-header:has(.side-chat-switcher) { --row-tools: 44px; }
+    }
+    /* Zooming out makes the native caption taller in CSS pixels. Keep
+       the second row below it when the close button fits beside it. */
+    @container inspector-frame (max-width: 500px) {
+      .inspector-header:has(.inspector-surface-buttons) {
+        grid-template-rows: minmax(calc((1 - var(--stack-caption)) * var(--caption-height)), auto) auto;
+      }
+    }
+    /* Move the header below the caption if the close button no longer fits beside it. */
+    @container inspector-frame (width > 500px) {
+      /* Project chats also show Side chat beside the five workspace tools. */
+      .inspector-header:has(.inspector-surface-buttons) { --row-tools: calc(5 * 33px); }
+      .inspector-header:has(.inspector-surface-buttons > button:nth-child(6)) { --row-tools: calc(6 * 33px); }
+    }
+    .inspector-header {
+      min-height: var(--caption-height);
+      --stack-caption: max(0, sign(var(--caption-width) + 96px + var(--row-tools, 0px) - var(--inspector-width)));
+      padding-top: calc(10px + var(--stack-caption) * var(--caption-height));
+    }
+    .inspector-heading .eyebrow {
+      display: block;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .inspector-header > .icon { margin-right: calc((1 - var(--stack-caption)) * var(--caption-width)); }
   }
-  .open-projects { margin-right: calc(-1 * var(--caption-width)); }
+  /* The modal sheet reaches the right edge even when there is no dock. */
+  .inspector-sheet .inspector-header { padding-top: calc(10px + var(--caption-height)); }
+  .open-projects { margin-right: calc(-1 * var(--heading-gap)); }
   .workbar, .side-title { min-height: max(40px, env(titlebar-area-height, 0px)); }
   .workbar::before, .boot::before {
     content: "";
@@ -255,7 +289,7 @@ html {
   @container workspace-heading (max-width: 240px) {
     /* At high zoom these actions are still available in the surface menu. */
     .workbar .surface-primary { display: none; }
-    .workbar .surface-menu { right: calc(-1 * var(--caption-width)); }
+    .workbar .surface-menu { right: calc(-1 * var(--heading-gap)); }
     .workbar .surface-menu-trigger { border-left: 0; }
   }
 }
@@ -318,6 +352,20 @@ html {
   width: min(var(--reading-width), calc(100cqi - 2 * var(--chat-gutter)));
   padding-inline: 0;
   margin-inline: auto;
+}
+.chat-opening {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-opening { animation: show-chat-opening 120ms 150ms backwards; }
+}
+@keyframes show-chat-opening {
+  from { opacity: 0; }
 }
 .chat-view .transcript-scroll {
   /* Keep absolutely positioned transcript labels inside the scrollable pane. */
@@ -940,6 +988,10 @@ pre.source,
   margin-block:12px; padding:16px; border-radius:var(--panel-radius); background:var(--surface);
 }
 .run-limit-heading { flex:1 1 13rem; }
+.experiment-concurrency { flex-basis:100%; }
+.experiment-concurrency label { display:flex; gap:8px; align-items:center; font-size:var(--text-small); font-weight:600; }
+.experiment-concurrency input { flex:none; width:16px; height:16px; margin:0; accent-color:var(--accent); }
+.experiment-concurrency p { margin:4px 0 0 24px; color:var(--muted); font-size:var(--text-small); }
 .run-limit-heading h4 { margin:0; font-size:var(--text-body); }
 .run-limit-heading p { margin:4px 0 0; color:var(--muted); font-size:var(--text-small); }
 .run-limit-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width:min(100%,19rem); }
