@@ -501,6 +501,19 @@ test.describe("streamed chat chronology", () => {
     const detail = await (await page.request.get(base+"chats/"+chat.id)).json();
     const final = detail.messages.find((m:{id:string})=>m.id===detail.runs[0].final_message_id);
     expect(final.content).toBe(answer);
+    // A wide progress table should scroll inside its note, even on a phone.
+    const columns = Array(30).fill("Engine");
+    const table = [columns, columns.map(() => "---"), columns.map(() => "Pass")]
+      .map(row => "|" + row.join("|") + "|").join("\n");
+    const progress = detail.messages.find((m:{content:string}) => m.content === update);
+    progress.content = table;
+    await page.route("**/api/chats/"+chat.id, route => route.fulfill({json:detail}));
+    await page.setViewportSize({width:375,height:740});
+    await page.reload();
+    const grid = notes.getByRole("table");
+    await expect(grid).toBeVisible();
+    expect(await grid.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await transcript.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   });
 });
 test.describe("workspace recovery", () => {
