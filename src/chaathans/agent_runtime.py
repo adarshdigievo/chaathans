@@ -27,7 +27,7 @@ from .native_sessions import claude_history, list_native_sessions as list_native
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
-    Connection, process_group, redact_credential, safe_message,
+    Connection, RedactedTool, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1627,6 +1627,8 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
+            if isinstance(update, RedactedTool):
+                self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
@@ -1735,11 +1737,13 @@ class Session:
             return denied
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
         grant_once = {"outcome": {"outcome": "selected", "optionId": once}} if once else denied
-        if self.worker:
-            return grant_once
         call = params.get("toolCall", {})
         tool_id = call.get("toolCallId")
         prior = self.tool_calls.get(tool_id, {})
+        if isinstance(params, RedactedTool) or prior.get("redacted"):
+            return denied
+        if self.worker:
+            return grant_once
         if self.review or self.background:
             for server in self.extensions.get("mcp_servers", []):
                 for tool in server.get("enabled_tools", []):

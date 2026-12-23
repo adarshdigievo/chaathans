@@ -83,6 +83,10 @@ PERMISSION_MODES = ("default", "auto", "acceptEdits", "bypassPermissions", "plan
                     "agent-full-access", "read-only", "agent-read-only", "permission-profile:chaathans-workspace")
 
 
+class RedactedTool(dict):
+    """The adapter has different permission inputs. Never authorize this call."""
+
+
 def redact_payload(message, field, request_method, secret):
     """Decode permission notifications before scrubbing their user-controlled values."""
     payload = message[field]
@@ -96,11 +100,23 @@ def redact_payload(message, field, request_method, secret):
         # Keep the protocol key separate from an identically named tool input.
         clean = redact_credential({k: v for k, v in payload.items() if k != "options"}, secret, session=True)
         clean["options"] = [redact_credential(entry, secret, permission=True) for entry in payload["options"]]
-        return clean
+        # Keep the marker local and sticky across multiple credentials. Literal
+        # "[redacted]" in a user's command is not evidence of a substitution.
+        return RedactedTool(clean) if isinstance(payload, RedactedTool) or clean != payload else clean
     if (field == "params" and message.get("method") == "session/update"
             and "id" not in message and isinstance(payload, dict)):
         update = payload.get("update")
         kind = update.get("sessionUpdate") if isinstance(update, dict) else None
+        if kind in ("tool_call", "tool_call_update"):
+            # The session can reuse these fields for a later permission request.
+            # Preserve the notification envelope even for a secret like "update".
+            clean = redact_credential({k: v for k, v in update.items() if k not in ("sessionUpdate", "toolCallId")}, secret)
+            clean["sessionUpdate"] = kind
+            clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
+            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta")
+            if isinstance(update, RedactedTool) or any(clean.get(k) != update.get(k) for k in fields):
+                clean = RedactedTool(clean)
+            return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
         if kind in ("config_option_update", "current_mode_update"):
             # Pass only the fields consumed by the permission observer. A credential
             # such as "config" must not change the notification type or hide it.

@@ -137,6 +137,16 @@ for line in sys.stdin:
         elif text=="wait":chunk("Waiting")
         elif text=="ask":
             send(id="q",method="elicitation/create",params={"sessionId":sid,"mode":"form","message":"Which colour?","requestedSchema":{"type":"object","properties":{"colour":{"type":"string"}}}})
+        elif text.startswith("protected-"):
+            raw={"file_path":str(Path.cwd()/"a.txt"),"content":"[redacted]" if text=="protected-literal" else "fixture-private-colour"}
+            call={"toolCallId":"t","kind":"edit","title":"Write File"}
+            if text in ("protected-cached","protected-updated"):
+                update("tool_call",**call,rawInput=raw if text=="protected-cached" else {})
+                if text=="protected-updated":update("tool_call_update",toolCallId="t",rawInput=raw)
+                update("tool_call_update",toolCallId="t",status="pending")
+            else:
+                call["rawInput"]=raw
+            send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":call,"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"reject_once","name":"Reject","optionId":"deny"}]})
         elif text=="permission":
             (root/"observed-mode").write_text(mode)
             send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":{"toolCallId":"t","kind":"edit","title":"Write File","rawInput":{"file_path":str(Path.cwd()/"a.txt"),"content":"blue"}},"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"allow_always","name":"Always","optionId":"always"},{"kind":"reject_once","name":"Reject","optionId":"deny"}]})
@@ -1336,6 +1346,33 @@ def test_claude_permission_round_trip_with_protocol_key_as_credential(native, mo
             await runtime.close_sessions()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["direct", "cached", "updated", "literal"])
+def test_never_approve_a_scrubbed_tool_input(native, monkeypatch, source):
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("fixture-private-colour", "tool_call", "another-secret"))
+    shown, events = [], []
+
+    async def emit(event):
+        events.append(event)
+
+    async def ask(form):
+        shown.append(form)
+        return {"option": "accept"}
+
+    async def run():
+        try:
+            return await runtime.run_agent(**{**native, "provider": "claude"}, prompt="protected-" + source,
+                                           extensions={"native_owner_tools": True}, emit=emit, ask=ask)
+        finally:
+            await runtime.close_sessions()
+
+    result = asyncio.run(run())
+    assert "fixture-private-colour" not in json.dumps([events, shown])
+    if source == "literal":
+        assert result["text"] == "accept" and len(shown) == 1
+    else:
+        assert not shown and result["text"] == "cancelled"
 
 
 def test_forms_steering_and_permission_decisions(native):
