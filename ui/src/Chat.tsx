@@ -760,6 +760,24 @@ function ReviewAction({run, data, changed, labeled}: {run: Run; data: State; cha
   </>;
 }
 
+export function DraftRestoreProblem({draft, text, update}: {
+  draft: ReturnType<typeof useDraftFiles>; text: string; update: (value:string) => void;
+}) {
+  if (!draft.restoreFailed) return null;
+  function discard() {
+    const blocks = reviewedBlocks(text);
+    if (blocks.some(block => block.fileKey)) {
+      update(composeReviewed(editableProse(text),blocks.filter(block => !block.fileKey).map(block => block.raw)));
+    }
+    draft.discardAttachments();
+  }
+  return <p role="alert" className="meta">
+    Could not load all draft attachments.{" "}
+    <button type="button" className="text-button" onClick={draft.retryRestore}>Retry loading attachments</button>{" "}
+    <button type="button" className="text-button" onClick={discard}>Discard draft attachments</button>
+  </p>;
+}
+
 export function RunDetails({
   run: r,
   data,
@@ -1771,7 +1789,8 @@ export function Composer({
   }
   const fileInput = useRef<HTMLInputElement>(null);
   const draft = useDraftFiles(scope);
-  const restoring = !draft.ready;
+  // Attachment errors block sending and commands, but the text is already available.
+  const restoring = !draft.ready && !draft.restoreFailed;
   async function saveSelection(chosen: string, value: AgentSelection, names: AgentSelection) {
     if (persistSelection) await persistSelection(chosen, value, names);
     else if (chosen !== provider && requested === "full") await changePermission("auto");
@@ -1902,7 +1921,7 @@ export function Composer({
   const blocks = reviewedBlocks(draftText);
   const prose = editableProse(draftText);
   const commandMatch = /^([/$][\w.:-]*)(?:\s+([\s\S]*))?$/.exec(prose);
-  const invocation = commandMatch?.[1];
+  const invocation = draft.ready ? commandMatch?.[1] : undefined;
   const explicitNative = selectedNative?.invocation === invocation ? selectedNative : null;
   const configuredModel = defaults?.provider === provider ? defaults.model : undefined;
   const configuredEffort = defaults?.provider === provider ? defaults.effort : undefined;
@@ -1945,7 +1964,7 @@ export function Composer({
   const showCommands = messageFocused && !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
   const position = Math.min(highlight,Math.max(0, options.length-1));
   async function openHost(command: HostCommand, args: string) {
-    if (openingCommand.current || restoring) return;
+    if (openingCommand.current || !draft.ready) return;
     if (command === "peer-review" && args) {setError("Use /peer-review on its own, then choose a run."); return;}
     if (draft.files.length || blocks.length || attached.length) {
       setError("Remove attachments and related chats before using a command."); return;
@@ -2198,6 +2217,7 @@ export function Composer({
           </div>
         </div>
       </div>
+      <DraftRestoreProblem draft={draft} text={draftText} update={update}/>
       {draft.storageError && <p role="status" className="meta">{draft.storageError}</p>}
       {delivery?.rejectedAt === editVersion.current && !error && (
         <p role="status" className="meta">The agent couldn’t accept a correction. Your draft is unsent.

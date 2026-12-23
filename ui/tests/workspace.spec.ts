@@ -2138,6 +2138,24 @@ test("Appshot distinguishes Mac picker cancellation from a restricted named capt
   await expect(settings).toBeHidden();
 });
 
+test("discarding an unrestorable Appshot removes only the file-bound draft block", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const message = page.getByRole("textbox",{name:"Message",exact:true});
+  const send = page.getByRole("button",{name:"Send message",exact:true});
+  for (const prose of ["Keep this note.", ""]) {
+    await page.evaluate(text => {
+      const block = "[Reviewed attachment]\nScreenshot\n[Chaathans draft file: missing]\n[/Reviewed attachment]";
+      localStorage.setItem("chaathans.draft.new-general",text ? text + "\n\n" + block : block);
+      localStorage.setItem("chaathans.draft-file-keys.new-general",JSON.stringify(["missing"]));
+    },prose);
+    await page.reload();
+    await page.getByRole("button",{name:"Discard draft attachments"}).click();
+    await expect(message).toHaveValue(prose);
+    await expect(send).toBeEnabled({enabled:!!prose});
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("chaathans.draft.new-general") || "")).toBe(prose);
+  }
+});
+
 test("agent images preview inline without changing task downloads", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const chat = await (await page.request.post(new URL("/api/chats",workspace.url).href,{data:{title:"Screenshots"}})).json();
@@ -2311,8 +2329,26 @@ test("global capture keeps the project draft and ignores repeated shortcuts duri
   await review.getByLabel("What should change?").fill("Check the selected window.");
   await review.getByRole("button",{name:"Hide details"}).click();
   await page.screenshot({path:info.outputPath("review-window-capture.png")});
+  // An interrupted save must not let a capture overwrite a partially restored draft.
+  const scope = "new-"+project.id;
+  await page.evaluate(scope => new Promise<void>((resolve,reject) => {
+    localStorage.setItem("chaathans.draft-file-keys."+scope, JSON.stringify(["keep","lost"]));
+    const request = indexedDB.open("chaathans-chat-drafts",1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("files","readwrite");
+      tx.objectStore("files").put([{key:"keep",name:"retained.txt",type:"text/plain",
+        lastModified:123,bytes:new Uint8Array([42])}],scope);
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }), scope);
+  await review.getByRole("button",{name:"Attach",exact:true}).click();
+  await expect(review.getByRole("alert")).toContainText("draft attachments");
+  await page.evaluate(scope => localStorage.setItem("chaathans.draft-file-keys."+scope, JSON.stringify(["keep"])), scope);
   await review.getByRole("button",{name:"Attach",exact:true}).click();
   await expect(page).toHaveURL(new RegExp("#/new\\?project="+project.id));
+  await expect(page.getByRole("button",{name:"Remove retained.txt",exact:true})).toBeVisible();
   await expect(page.getByRole("textbox",{name:"Message",exact:true})).toHaveValue("Keep the changelog.");
   await page.getByLabel("Files to send").getByText("Details",{exact:true}).click();
   await expect(page.getByLabel("Files to send")).toContainText("Check the selected window");
@@ -2435,6 +2471,230 @@ test("shared tab import opens its own review directly from Settings",async({page
   await expect(page.getByRole("button",{name:"Remove API reference.png",exact:true})).toBeVisible();
   expect(await page.locator("html").getAttribute("data-unexpected-picker")).toBeNull();
   expect((await (await page.request.get(new URL("/api/state",page.url()).href)).json()).chats).toEqual([]);
+});
+
+test("theme creation keeps an existing one-off draft and its files separate", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const message = page.getByRole("textbox",{name:"Message",exact:true});
+  await message.fill("Compare the attached release notes");
+  await page.getByLabel("Choose files to attach").setInputFiles({
+    name:"notes.md", mimeType:"text/markdown", buffer:Buffer.from("Release notes"),
+  });
+  const file = page.getByRole("button",{name:"Remove notes.md"});
+  await expect(file).toBeVisible();
+  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"Create in chat"}).click();
+  await expect(message).toHaveValue(/graphite/);
+  await expect(message).toBeEditable();
+  await expect(file).toHaveCount(0);
+  await page.getByRole("button",{name:/^New chat/}).first().click();
+  await page.reload();
+  await expect(message).toHaveValue("Compare the attached release notes");
+  await expect(file).toBeVisible();
+});
+
+test("a full attachment manifest store does not hide a saved draft file on reload", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const chat = await (await page.request.post(chats, {data: {title:"Quota test"}})).json();
+  await page.goto(new URL("#/chat?id=" + chat.id, page.url()).href);
+  await expect(page.getByRole("textbox", {name:"Message", exact:true})).toBeEditable();
+  await page.evaluate(id => {
+    const key = "chaathans.draft-file-keys." + id;
+    localStorage.setItem(key, "[]");
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(k, value) {
+      if (k === key) throw new DOMException("Full", "QuotaExceededError");
+      set.call(this, k, value);
+    };
+  }, chat.id);
+  const file = page.getByRole("button", {name:"Remove notes.txt"});
+  await page.getByLabel("Choose files to attach").setInputFiles({
+    name:"notes.txt", mimeType:"text/plain", buffer:Buffer.from("Notes"),
+  });
+  await expect(file).toBeVisible();
+  // Wait for the file transaction itself so this is distinct from an interrupted write.
+  await expect.poll(() => page.evaluate(id => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open("chaathans-chat-drafts", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const request = open.result.transaction("files").objectStore("files").get(id);
+      request.onsuccess = () => { open.result.close(); resolve(request.result?.length ?? 0); };
+      request.onerror = () => reject(request.error);
+    };
+  }), chat.id)).toBe(1);
+  await page.reload();
+  await expect(file).toBeVisible();
+});
+
+test("side drafts with files require the main composer before sending", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const parent = await page.request.post(new URL("/api/chats",page.url()).href,{data:{title:"Parent chat"}});
+  const url = new URL("#/chat?id=" + (await parent.json()).id, page.url()).href;
+  const open = page.getByRole("button",{name:"Open side chat",exact:true});
+  const expand = page.getByRole("button",{name:"Open side chat in main view"});
+  const side = page.getByRole("textbox",{name:"Side message"});
+  await page.goto(url);
+  await open.click();
+  await side.fill("Check this file");
+  await expand.click();
+  const message = page.getByRole("textbox",{name:"Message",exact:true});
+  await expect(message).toHaveValue("Check this file");
+  await expect(message).toBeEditable();
+  const file = page.getByRole("button",{name:"Remove changes.txt"});
+  await page.getByLabel("Choose files to attach").setInputFiles({
+    name:"changes.txt", mimeType:"text/plain", buffer:Buffer.from("Changed timeout"),
+  });
+  await expect(file).toBeVisible();
+  await page.goto(url);
+  await open.click();
+  await expect(page.getByText(/changes\.txt/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Send side message"})).toBeDisabled();
+  let sent = false;
+  await page.route("**/api/chats/*/messages", route => { sent = true; return route.abort(); });
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key,value) {
+      if (key.startsWith("chaathans.draft.")) throw new DOMException("Full","QuotaExceededError");
+      set.call(this,key,value);
+    };
+  });
+  await side.fill("Edited with storage full");
+  await side.press("Enter");
+  await page.getByRole("button",{name:"Open in main view to send"}).click();
+  await expect(message).toHaveValue("Edited with storage full");
+  await expect(file).toBeVisible();
+  expect(sent).toBe(false);
+  await file.click();
+  await page.goto(url);
+  await open.click();
+  await expect(page.getByRole("button",{name:"Send side message"})).toBeEnabled();
+});
+
+test("side drafts block sending after interrupted or corrupt attachment writes", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats",page.url()).href;
+  const parent = await (await page.request.post(chats,{data:{title:"Parent chat"}})).json();
+  const child = await (await page.request.post(chats+"/"+parent.id+"/side-chat",{data:{}})).json();
+  await page.goto(new URL("#/chat?id="+parent.id,page.url()).href);
+  await page.evaluate(id => {
+    localStorage.setItem("chaathans.draft."+id,"Use the missing file");
+    localStorage.setItem("chaathans.draft-file-keys."+id,JSON.stringify(["lost"]));
+  },child.id);
+  await page.getByRole("button",{name:"Open side chat",exact:true}).click();
+  const message = page.getByRole("textbox",{name:"Side message"});
+  const send = page.getByRole("button",{name:"Send side message"});
+  const retry = page.getByRole("button",{name:"Retry loading attachments"});
+  await expect(message).toHaveValue("Use the missing file");
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  const saveCorruptRecord = () => page.evaluate(id => new Promise<void>((resolve,reject) => {
+    const request = indexedDB.open("chaathans-chat-drafts",1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("files","readwrite");
+      // Matching the manifest key is insufficient if the stored bytes are missing.
+      tx.objectStore("files").put([{key:"lost",name:"notes.txt",type:"text/plain",lastModified:1}],id);
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }),child.id);
+  await saveCorruptRecord();
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  await page.getByRole("button",{name:"Discard draft attachments"}).click();
+  await expect(send).toBeEnabled();
+  await expect(message).toHaveValue("Use the missing file");
+  // Simulate a reload that interrupted deletion after the manifest was cleared.
+  await saveCorruptRecord();
+  await page.reload();
+  const open = page.getByRole("button",{name:"Open side chat",exact:true});
+  await expect(open.or(message)).toBeVisible();
+  if (await open.isVisible()) await open.click();
+  await expect(message).toHaveValue("Use the missing file");
+  await expect(send).toBeEnabled();
+});
+
+test("draft text stays editable when an unknown attachment list cannot be checked", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const chat = await (await page.request.post(chats, {data:{title:"Offline draft"}})).json();
+  await page.addInitScript(id => {
+    localStorage.setItem("chaathans.draft." + id, "Saved text");
+    localStorage.removeItem("chaathans.draft-file-keys." + id);
+    IDBFactory.prototype.open = () => { throw new DOMException("Blocked", "SecurityError"); };
+  }, chat.id);
+  await page.goto(new URL("#/chat?id=" + chat.id, page.url()).href);
+  await page.reload();
+  const input = page.getByRole("textbox", {name:"Message",exact:true});
+  const send = page.getByRole("button", {name:"Send message",exact:true});
+  await expect(page.getByRole("button", {name:"Retry loading attachments"})).toBeVisible();
+  await expect(input).toHaveValue("Saved text");
+  await expect(input).toBeEditable();
+  await input.fill("/peer-review");
+  await expect(page.getByRole("listbox", {name:"Chat commands"})).toHaveCount(0);
+  await input.fill("Edited offline");
+  await input.press("Enter");
+  await expect(send).toBeDisabled();
+  await expect(input).toHaveValue("Edited offline");
+  await page.getByRole("button", {name:"Discard draft attachments"}).click();
+  await expect(input).toHaveValue("Edited offline");
+  await expect(send).toBeEnabled();
+});
+
+test("an explicitly empty attachment list permits text when IndexedDB is blocked", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const chat = await (await page.request.post(chats, {data:{title:"Text only"}})).json();
+  await page.addInitScript(id => {
+    localStorage.setItem("chaathans.draft." + id, "Just text");
+    localStorage.setItem("chaathans.draft-file-keys." + id, "[]");
+    IDBFactory.prototype.open = () => { throw new DOMException("Blocked", "SecurityError"); };
+  }, chat.id);
+  await page.goto(new URL("#/chat?id=" + chat.id, page.url()).href);
+  await page.reload();
+  await expect(page.getByRole("textbox", {name:"Message",exact:true})).toHaveValue("Just text");
+  await expect(page.getByRole("button", {name:"Send message",exact:true})).toBeEnabled();
+  await expect(page.getByRole("button", {name:"Retry loading attachments"})).toHaveCount(0);
+});
+
+test("side drafts with unreadable files stay blocked until a successful retry", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats",page.url()).href;
+  const parent = await (await page.request.post(chats,{data:{title:"Parent chat"}})).json();
+  const child = await (await page.request.post(chats+"/"+parent.id+"/side-chat",{data:{}})).json();
+  await page.goto(new URL("#/chat?id="+parent.id,page.url()).href);
+  const open = page.getByRole("button",{name:"Open side chat",exact:true});
+  await expect(open).toBeVisible();
+  await page.evaluate(id => {
+    localStorage.setItem("chaathans.draft."+id,"A restored message");
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function(key) {
+      if (this.name === "files" && key === id) {
+        IDBObjectStore.prototype.get = get;
+        throw Error("Draft storage unavailable");
+      }
+      return get.call(this,key);
+    };
+  }, child.id);
+  await open.click();
+  const message = page.getByRole("textbox",{name:"Side message"});
+  const send = page.getByRole("button",{name:"Send side message"});
+  const retry = page.getByRole("button",{name:"Retry loading attachments"});
+  await expect(message).toHaveValue("A restored message");
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  // A damaged manifest is not evidence that the saved text has no files.
+  await page.evaluate(id => localStorage.setItem("chaathans.draft-file-keys."+id, "{"),child.id);
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await expect(send).toBeDisabled();
+  await page.evaluate(id => localStorage.removeItem("chaathans.draft-file-keys."+id),child.id);
+  await retry.click();
+  await expect(retry).toBeHidden();
+  await expect(send).toBeEnabled();
+  await expect(message).toHaveValue("A restored message");
 });
 
 test("system appearance follows OS; overrides, theme prompts and drafts persist", async ({
