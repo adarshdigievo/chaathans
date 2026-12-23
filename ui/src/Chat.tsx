@@ -1476,10 +1476,7 @@ export function Transcript({
               </button>,
               r && progress(r,m.id),
               r && final === m.id && renderRun(r),
-              emptyScheduledReply ? null : progressNote ? <div key={m.id} className="transcript-notice"
-                role="note" aria-label="Agent progress" data-message-id={m.id} tabIndex={-1}>
-                <MessageSquare aria-hidden="true"/>{agentText}
-              </div> : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
+              emptyScheduledReply ? null : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
                 <AgentMark id={m.provider || ""} />
                 <span>Model changed to <strong>{m.model_name || m.model || providerName(data.providers, m.provider || "") || "Agent default"}</strong>
                   {m.effort && <> · {m.effort_name || m.effort}</>}</span>
@@ -1487,12 +1484,12 @@ export function Transcript({
                 <ShieldCheck aria-hidden="true"/><div><span>You chose <strong>{m.content}</strong></span>
                   {m.question && <details><summary>Permission details</summary><p>{m.question}</p></details>}</div>
               </div> : <article key={"message-" + m.id} data-message-id={m.id} tabIndex={-1}
-              className={
-                "message " + (m.role === "user" ? "user" : "assistant")
-              }
+              role={progressNote ? "note" : undefined}
+              aria-label={progressNote ? "Agent progress" : undefined}
+              className={progressNote ? "transcript-notice" : "message " + (m.role === "user" ? "user" : "assistant")}
             >
               {resultPeers && r?.origin === "watch" && <h3 className="watch-result-title">{r.revision_of ? "Revised result" : "Watch result"}</h3>}
-              {updatedDecision ? <>
+              {progressNote ? <MessageSquare aria-hidden="true"/> : updatedDecision ? <>
                 <div className="reply-decision" role="status" aria-label="Decision update">
                   {decisions.map((text, i) => <p key={i}>{text}</p>)}
                 </div>

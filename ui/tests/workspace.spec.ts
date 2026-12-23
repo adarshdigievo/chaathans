@@ -464,8 +464,11 @@ test.describe("streamed chat chronology", () => {
         return positions.every((pos,index)=>pos>=0 && (!index || pos>positions[index-1]));
       }).toBe(true);
     }
+    const current = transcript.getByText(update, {exact:true});
+    let mounted;
     try {
       await expect(transcript.getByText("Run engine checks",{exact:true})).toBeVisible();
+      mounted = await current.elementHandle();
       await expect(working).toBeVisible();
       await inOrder([...ordered,"Working for "]);
       await expect(transcript.getByText("List engines",{exact:true})).toHaveCount(1);
@@ -474,6 +477,8 @@ test.describe("streamed chat chronology", () => {
       await writeFile(join(workspace.dir,"finish-turn"),"done");
     }
     await expect(worked).toBeVisible();
+    // Remounting the earlier prose releases the inspector opened by its links.
+    expect(await mounted.evaluate(node => node.isConnected)).toBe(true);
     const duration = await worked.innerText();
     await inOrder([intro,update,duration,answer]);
     const notes = transcript.getByRole("note",{name:"Agent progress"});
