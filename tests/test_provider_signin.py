@@ -172,6 +172,7 @@ def test_native_status_distinguishes_explicit_signout_from_an_unavailable_servic
 
 
 def test_slow_codex_login_probe_is_shared_only_for_unchanged_install_and_login(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
     cli, adapter, auth = (tmp_path / name for name in ("codex", "index.js", "auth.json"))
     for path in (cli, adapter, auth):
         path.touch()

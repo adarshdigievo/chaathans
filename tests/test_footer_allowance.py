@@ -237,9 +237,9 @@ def test_reclaim_old_slot_after_login_target_changes(tmp_path):
         link.hardlink_to(previous)
         previous.unlink()
         current.write_text("new fixture")
-        acp_allowance.recover_windows_probe(current)
+        acp_allowance.recover_windows_probe()
         assert link.exists()
-    acp_allowance.recover_windows_probe(current)
+    acp_allowance.recover_windows_probe()
     assert not link.exists()
     assert current.read_text() == "new fixture"
 
@@ -290,13 +290,14 @@ def test_read_only_during_probe_preserves_result_and_retries(tmp_path):
         assert list(acp_allowance.probe_records().glob("*.json"))
     finally:
         auth.chmod(stat.S_IWRITE | stat.S_IREAD)
-    acp_allowance.recover_windows_probe(auth)
+    acp_allowance.recover_windows_probe()
     assert auth.stat().st_nlink == 1
     assert not list(acp_allowance.probe_records().glob("*.json"))
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows recovery identity")
-def test_recovery_record_cannot_remove_replaced_or_unknown_directory(tmp_path):
+@pytest.mark.parametrize("method", ["different-login", "same-login", "new-probe"])
+def test_recovery_record_cannot_remove_replaced_or_unknown_directory(tmp_path, method):
     slot = tmp_path / "old"
     slot.mkdir()
     with acp_allowance.windows_probe_path(slot) as home:
@@ -305,8 +306,29 @@ def test_recovery_record_cannot_remove_replaced_or_unknown_directory(tmp_path):
     stage.mkdir()
     sentinel = stage / "auth.json"
     sentinel.write_text("unrelated")
-    acp_allowance.recover_windows_probe(tmp_path / "auth.json")
+    if method == "new-probe":
+        with pytest.raises(RuntimeError):
+            with acp_allowance.windows_probe_path(slot):
+                pytest.fail("Reused a replaced probe directory")
+    else:
+        login = tmp_path if method == "different-login" else slot
+        assert asyncio.run(acp_allowance.inspect("codex", "fixture", None, None, {}, login / "auth.json")) is None
+        assert list(acp_allowance.probe_records().glob("*.json"))
     assert sentinel.read_text() == "unrelated"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows recovery identity")
+def test_active_cleanup_cannot_remove_replaced_directory(tmp_path):
+    async def replace():
+        async with acp_allowance.probe_directory(tmp_path) as home:
+            stage = Path(home)
+            stage.rename(stage.with_name("retired"))
+            stage.mkdir()
+            (stage / "keep").write_text("unrelated")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(replace())
+    assert (tmp_path / ".chaathans-usage/probe/keep").read_text() == "unrelated"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows redirected login")
@@ -320,6 +342,74 @@ def test_unusable_record_store_prevents_staging_login(tmp_path):
         asyncio.run(acp_allowance.inspect("codex", "unavailable", None, None, {}, auth))
     assert auth.stat().st_nlink == 1
     assert records.read_text() == "occupied"
+    records.unlink()
+    with acp_allowance.windows_probe_path(tmp_path) as home:
+        assert not list(Path(home).iterdir())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows redirected login")
+def test_recovery_retries_when_original_volume_becomes_available(tmp_path):
+    slot = tmp_path / "redirected"
+    slot.mkdir()
+    with acp_allowance.windows_probe_path(slot) as home:
+        link = Path(home) / "auth.json"
+        link.write_text("old")
+    offline = slot.rename(tmp_path / "offline")
+    acp_allowance.recover_windows_probe()
+    offline.rename(slot)
+    assert link.exists()
+    acp_allowance.recover_windows_probe()
+    assert not link.exists()
+    assert not list(acp_allowance.probe_records().glob("*.json"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link attributes")
+def test_recovery_removes_read_only_last_link_only(tmp_path):
+    import stat
+
+    auth = tmp_path / "auth.json"
+    auth.write_text("fixture")
+    with acp_allowance.windows_probe_path(tmp_path) as home:
+        link = Path(home) / "auth.json"
+        link.hardlink_to(auth)
+    auth.unlink()
+    link.chmod(stat.S_IREAD)
+    try:
+        acp_allowance.recover_windows_probe()
+        assert not link.exists()
+        assert not list(acp_allowance.probe_records().glob("*.json"))
+    finally:
+        if link.exists():
+            link.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows workspace migration")
+def test_usage_before_default_workspace_migration(tmp_path):
+    from contextlib import closing
+    from chaathans import windows_data
+    from chaathans.store import Store
+
+    local = Path(os.environ["LOCALAPPDATA"])
+    with closing(Store(local / "Chaathans")):
+        pass
+    with acp_allowance.windows_probe_path(tmp_path):
+        pass
+    windows_data.migrate(local)
+    assert (local / "ChaathansData/workspace.sqlite3").is_file()
+    acp_allowance.recover_windows_probe()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows usage recovery")
+def test_recover_populated_slot_before_reusing_it(tmp_path):
+    with acp_allowance.windows_probe_path(tmp_path) as home:
+        stage = Path(home)
+        (stage / "auth.json").write_text("fixture")
+        (stage / "session.log").write_text("other data")
+    acp_allowance.recover_windows_probe()
+    assert not (stage / "auth.json").exists()
+    assert (stage / "session.log").exists()
+    with acp_allowance.windows_probe_path(tmp_path) as fresh:
+        assert not list(Path(fresh).iterdir())
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows hard-link volume")

@@ -262,7 +262,8 @@ async def copilot_quota(cli, directory):
 
 def probe_records():
     local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    return local / "ChaathansData" / "usage-probes"
+    # The desktop migrator must be able to publish ChaathansData atomically.
+    return local / ".Chaathans-usage-probes"
 
 
 def record_stage(stage):
@@ -286,32 +287,62 @@ def record_stage(stage):
         os.fsync(file.fileno())
     ticket = name.with_suffix(".json")
     name.rename(ticket)
-    return ticket
 
 
-def reclaim_stage(ticket):
+def registered_stages():
     from .windows_data import check_path
 
-    info = check_path(ticket)
-    if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or info.st_size > 32768:
-        return
-    name, device, inode = json.loads(ticket.read_bytes())
-    if not isinstance(name, str):
-        return
-    stage = Path(name)
-    if (not stage.is_absolute() or len(stage.drive) != 2 or ".." in stage.parts
-            or stage.name != "probe" or stage.parent.name != ".chaathans-usage"
-            or not inode or not isinstance(inode, int) or not isinstance(device, int)):
-        return
-    # Never recursively delete a path supplied by a recovery record. Reopen
-    # the owner lease and verify the original directory before unlinking.
-    with windows_probe_path(stage.parent.parent, recover_only=True, expected=(device, inode)):
-        pass
-    ticket.unlink(missing_ok=True)
+    records = probe_records()
+    with contextlib.suppress(OSError, RuntimeError):
+        check_path(records)
+        for ticket in records.glob("*.json"):
+            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError, OverflowError):
+                info = check_path(ticket)
+                if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or info.st_size > 32768:
+                    continue
+                name, device, inode = json.loads(ticket.read_bytes())
+                if not isinstance(name, str) or type(device) is not int or type(inode) is not int or not inode:
+                    continue
+                stage = Path(name)
+                if (stage.is_absolute() and len(stage.drive) == 2 and ".." not in stage.parts
+                        and stage.name == "probe" and stage.parent.name == ".chaathans-usage"):
+                    yield ticket, stage, (device, inode)
+
+
+def remove_registered_stage(stage):
+    from .windows_data import check_path, remove_stage
+
+    # Caller holds the lease. Recheck on each retry, including normal teardown.
+    for ticket, folder, identity in registered_stages():
+        if folder != stage:
+            continue
+        check_path(stage.parent)
+        info = check_path(stage)
+        if identity == (info.st_dev, info.st_ino):
+            remove_stage(stage)
+            ticket.unlink(missing_ok=True)
+            return
+    raise RuntimeError("Cannot verify the existing usage directory.")
+
+
+def unlink_probe_login(path):
+    from .windows_data import check_path
+
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        info = check_path(path)
+        # A read-only hard link protects the original login, too. Only a
+        # private file left behind after login rotation can be made writable.
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+            raise
+        path.chmod(info.st_mode | stat.S_IWRITE)
+        path.unlink()
 
 
 @contextlib.contextmanager
-def windows_probe_path(parent, *, recover_only=False, expected=None):
+def windows_probe_path(parent, *, expected=None):
     if parent is None:
         yield tempfile.mkdtemp(prefix="chaathans-allowance-")
         return
@@ -324,14 +355,9 @@ def windows_probe_path(parent, *, recover_only=False, expected=None):
     marker = root / "owner"
     stage = root / "probe"
     signature = b"Chaathans Codex usage v1"
-    if recover_only:
-        try:
-            check_path(root)
-            check_path(stage)
-        except FileNotFoundError:
-            yield None
-            return
-    if not recover_only and not root.exists():
+    # A redirected volume may be offline. Let missing paths fail recovery
+    # so the caller keeps its record until the slot can be inspected.
+    if expected is None and not root.exists():
         # Only publish a fully marked slot. Windows rename cannot overwrite
         # another host's directory if it wins the race.
         pending = Path(tempfile.mkdtemp(prefix=".chaathans-usage-init-", dir=parent))
@@ -354,53 +380,45 @@ def windows_probe_path(parent, *, recover_only=False, expected=None):
         if lease.read(len(signature) + 1) != signature:
             raise RuntimeError("Unknown usage probe marker.")
         if expected is not None:
+            # A cached path alone must never authorize a recursive deletion.
             info = check_path(stage)
-            if (info.st_dev, info.st_ino) == expected:
-                (stage / "auth.json").unlink(missing_ok=True)
-                with contextlib.suppress(OSError):
-                    stage.rmdir()
+            if (info.st_dev, info.st_ino) != expected:
+                raise RuntimeError("The recorded usage directory was replaced.")
+            unlink_probe_login(stage / "auth.json")
+            # Nonempty slots keep the record for the next local launch.
+            stage.rmdir()
             yield None
             return
         if stage.exists():
-            remove_stage(stage)
-        if recover_only:
-            yield None
-            return
+            remove_registered_stage(stage)
         stage.mkdir(mode=0o700)
-        ticket = record_stage(stage)
         try:
-            yield str(stage)
-        finally:
-            try:
-                stage.lstat()
-            except FileNotFoundError:
-                ticket.unlink(missing_ok=True)
+            record_stage(stage)
+        except BaseException:
+            # A failed registration must not leave an unusable, unowned slot.
+            with contextlib.suppress(OSError):
+                stage.rmdir()
+            raise
+        yield str(stage)
 
 
-def recover_windows_probe(auth_file):
-    # Also run when the login or CLI has gone away. An active lease or
-    # an unrecognised owner must leave the directory untouched.
-    from .windows_data import check_path
-
-    with contextlib.suppress(OSError, RuntimeError):
-        records = probe_records()
-        check_path(records)
-        for ticket in records.glob("*.json"):
-            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError, OverflowError):
-                reclaim_stage(ticket)
-    # Support slots from older versions without a record.
-    with contextlib.suppress(OSError, RuntimeError):
-        with windows_probe_path(auth_file.resolve().parent, recover_only=True):
-            pass
+def recover_windows_probe():
+    # The login may have moved or disappeared. Only the exact recorded slot
+    # under its original owner lease is eligible for recovery.
+    for ticket, stage, identity in registered_stages():
+        with contextlib.suppress(OSError, RuntimeError):
+            with windows_probe_path(stage.parent.parent, expected=identity):
+                pass
+            ticket.unlink(missing_ok=True)
 
 
 def windows_login(auth_file):
     if not auth_file.is_file():
-        recover_windows_probe(auth_file)
+        recover_windows_probe()
         return None
     resolved = auth_file.resolve(strict=True)
     if resolved.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-        recover_windows_probe(resolved)
+        recover_windows_probe()
         return None
     return resolved
 
@@ -414,18 +432,20 @@ async def probe_directory(parent):
     from .windows_data import remove_stage
 
     # TemporaryDirectory can chmod the target of a hard link during cleanup.
+    remove_directory = remove_registered_stage if parent is not None else remove_stage
+
     async def remove(tmp):
         # Job termination can briefly leave the last child's cwd locked.
         for delay in (0.01, 0.03, 0.1, 0.25, 0.5):
             try:
-                await asyncio.to_thread(remove_stage, Path(tmp))
+                await asyncio.to_thread(remove_directory, Path(tmp))
                 return
             except OSError as error:
                 if getattr(error, "winerror", None) not in (5, 32, 145):
                     raise
                 await asyncio.sleep(delay)
         try:
-            await asyncio.to_thread(remove_stage, Path(tmp))
+            await asyncio.to_thread(remove_directory, Path(tmp))
         except PermissionError:
             # A login made read-only during the query protects both names.
             # Keep the recovery record and never chmod the owner's file.
