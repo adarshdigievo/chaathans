@@ -4,6 +4,7 @@ import asyncio
 import base64
 import os
 import re
+import ssl
 import tempfile
 from pathlib import Path
 
@@ -13,7 +14,13 @@ from .pr_checks import bounded, redacted
 
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 REVISION = re.compile(r"[0-9a-f]{40}")
+PROJECT_FIELDS = {
+    "create_project": {"project_name", "move_chat", "folders"},
+    "move_chat": {"project_name"},
+    "save_folders": {"folders"},
+}
 FIELDS = {
+    **PROJECT_FIELDS,
     "info": set(),
     "checkout": {"repository", "revision"},
     "command": {"command", "timeout_seconds", "capture_output", "cwd"},
@@ -206,6 +213,7 @@ async def verify(directory, area, args, connections, emit):
     worker = review_worker.open_worker(directory / "review-worker")
     try:
         requests = []
+        live_errors = []
         if connection:
 
             async def live_request(arguments):
@@ -213,7 +221,13 @@ async def verify(directory, area, args, connections, emit):
                     raise ValueError("Live check request limit reached.")
                 position = len(requests)
                 requests.append(None)
-                response = await asyncio.to_thread(connections[connection], arguments)
+                try:
+                    response = await asyncio.to_thread(connections[connection], arguments)
+                except ssl.SSLCertVerificationError:
+                    # The worker's 502 is local. Never expose a credentialed URL from the exception.
+                    reason = "The host could not verify the service's TLS certificate. No HTTP request was sent."
+                    live_errors.append(f"Request {position + 1}: {reason}")
+                    return {"status": 502, "body": {"error": reason}}
                 requests[position] = response["status"]
                 return response
 
@@ -263,6 +277,8 @@ async def verify(directory, area, args, connections, emit):
         result = {"exit_code": code, "output": redacted(raw), "truncated": clipped}
         if connection:
             result["live_http_statuses"] = requests
+        if live_errors:
+            result["live_errors"] = live_errors
         await emit(
             {
                 "type": "evidence",
@@ -271,6 +287,7 @@ async def verify(directory, area, args, connections, emit):
                 "title": "Isolated verification",
                 "content": f"Exit {code}. "
                 + (f"{connection} HTTP statuses: {requests}. " if connection else "")
+                + " ".join(live_errors)
                 + "\n"
                 + result["output"][:2000],
                 "exit_code": code,
@@ -301,7 +318,7 @@ async def verify(directory, area, args, connections, emit):
         await worker.close()
 
 
-async def execute(store, chat, args, *, online, connections, emit):
+async def execute(store, chat, args, *, online, connections, emit, project_action=None):
     check_args(args)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", chat):
         raise ValueError("Invalid chat workspace.")
@@ -311,6 +328,10 @@ async def execute(store, chat, args, *, online, connections, emit):
         raise ValueError("The managed task directory is unavailable.")
     area.mkdir(parents=True, exist_ok=True, mode=0o700)
     action = args["action"]
+    if action in PROJECT_FIELDS:
+        if not project_action:
+            raise ValueError("Project actions are unavailable for this task.")
+        return await project_action(args, area)
     if action == "info":
         return {
             "path": str(area),

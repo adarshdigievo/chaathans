@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare, PanelTopClose, Pin, X } from "lucide-react";
 import { ItemContextRow, SidebarPinMenu, type PinItem, type PinMenuTarget } from "./SidebarPins";
+import { folderQualifiers } from "./projectTree";
 import { api, asText, type Chat, type Project, type Route, type State } from "./types";
 
 const storage = "chaathans.openTabs.v2";
@@ -38,12 +39,17 @@ export function OpenProjectTabs({data, project, chat, route, go, refresh, notify
   const [saved, setSaved] = useState<Entry[]>(readTabs);
   const [menu, setMenu] = useState<PinMenuTarget<TabItem> | null>(null);
   const tablist = useRef<HTMLDivElement>(null);
+  const qualifiers = useMemo(() => folderQualifiers(data.projects), [data.projects]);
   const items = useMemo(() => {
     const map = new Map<string, TabItem>([[tabId(oneOffTab.kind,oneOffTab.id),oneOffTab]]);
-    for (const p of data.projects) map.set(tabId("project",p.id),{kind:"project",id:p.id,name:p.name,top_pinned:p.top_pinned,sidebar_pinned:p.sidebar_pinned});
+    for (const p of data.projects) {
+      const suffix = qualifiers.get(p.id);
+      const name = suffix ? p.name + " · " + suffix : p.name;
+      map.set(tabId("project",p.id),{kind:"project",id:p.id,name,top_pinned:p.top_pinned,sidebar_pinned:p.sidebar_pinned});
+    }
     for (const c of data.chats) if (!c.archived) map.set(tabId("chat",c.id),{kind:"chat",id:c.id,name:c.title,top_pinned:c.top_pinned,sidebar_pinned:c.sidebar_pinned});
     return map;
-  },[data.projects,data.chats]);
+  },[data.projects,data.chats,qualifiers]);
   const separateChat = chat && !chat.archived && (chat.top_pinned || saved.some(e=>e.kind==="chat" && e.id===chat.id));
   const oneOffView = (route.view === "new" && !route.project) || (chat && !chat.project_id && !chat.archived);
   const stripInUse = saved.some(e=>items.has(tabId(e.kind,e.id))) || [...items.values()].some(item=>item.top_pinned);

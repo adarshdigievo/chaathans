@@ -573,6 +573,31 @@ def test_explicit_rule_with_source_scope_and_undo(tmp_path):
         ]
 
 
+def test_followup_waits_only_for_its_own_chat(tmp_path):
+    with client(tmp_path) as http:
+        def status(run_id):
+            return http.get(f"/api/runs/{run_id}").json()["status"]
+
+        chat = post(http, "/chats")
+        url = f"/chats/{chat['id']}/messages"
+        first = post(http, url, {"content": "ask me"})["run"]["id"]
+        eventually(lambda: status(first) == "waiting")
+        followup = post(http, url, {"mode": "queue", "content": "next turn"})["run"]["id"]
+
+        others = []
+        for _ in range(4):
+            other = post(http, "/chats")
+            run = post(http, f"/chats/{other['id']}/messages", {"content": "wait here"})["run"]
+            others.append(run["id"])
+        eventually(lambda: all(status(run) == "running" for run in others))
+        assert status(followup) == "queued"
+
+        post(http, f"/runs/{first}/answer", {"color": "gold"})
+        eventually(lambda: status(followup) == "completed")
+        assert status(first) == "completed"
+        assert all(status(run) == "running" for run in others)
+
+
 def test_unanswered_forms_survive_restart_and_hold_queued_followups(tmp_path):
     directory = tmp_path / "host"
     with client(directory) as http:

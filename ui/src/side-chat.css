@@ -1,8 +1,17 @@
 .surface-body[hidden] { display: none; }
 .side-chat-compact-tools { display: none; }
-@container (max-width: 425px) {
+/* The compact switcher fits beside the title. Use the full header to bound its menu. */
+@container inspector-frame (max-width: 450px) {
+  .inspector-header:has(.side-chat-switcher) { display: flex; position: relative; }
   .side-chat-switcher .inspector-surface-buttons { display: none; }
   .side-chat-switcher .side-chat-compact-tools { display: block; }
+}
+.side-chat-compact-tools .surface-menu-wrap { position: static; }
+.side-chat-compact-tools .surface-menu {
+  inset: calc(100% + 4px) 12px auto;
+  width: auto;
+  max-height: calc(100dvh - 100% - 16px);
+  overflow-y: auto;
 }
 @media (max-width: 1024px) { .surface-launcher .surface-sidechat { display: none; } }
 .side-chat { overflow: hidden; }

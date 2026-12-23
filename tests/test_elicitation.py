@@ -13,7 +13,8 @@ from test_core_api import Runtime, client, eventually, post
 class QuestionRuntime(Runtime):
     """Feed adapter-shaped requests through the normal chat and answer endpoints."""
 
-    def __init__(self, method, params):
+    def __init__(self, method, params, provider="registry-fixture"):
+        self.provider = provider
         super().__init__()
         self.method = method
         self.params = params
@@ -24,7 +25,7 @@ class QuestionRuntime(Runtime):
         await emit({"type": "session", "session_id": "native"})
         if len(self.prompts) == 1:
             path = Path(cwd)
-            session = Session("registry-fixture", path, path, False, False, {"native_owner_tools": True})
+            session = Session(self.provider, path, path, False, False, {"native_owner_tools": True})
             session.work, session.id, session.ask, session.emit = path, "native", ask, emit
             result = await session.handle(self.method, {"sessionId": session.id, **self.params})
             self.wire.append(result)
@@ -72,6 +73,29 @@ def test_only_declared_form_choices_and_free_text_return_to_the_agent(tmp_path, 
                                              (answer["id"],))
         older = http.get("/api/chats/" + chat).json()
         assert next(m for m in older["messages"] if m["id"] == answer["id"])["content"] == expected_text
+
+
+def test_codex_async_delivery_note_stays_separate_from_the_questions_and_answer(tmp_path):
+    note = "Codex keeps working while you answer. An answer sent after it finishes is not delivered."
+    schema = {"type": "object", "properties": {
+        "question_0": {"type": "string", "title": "Which suite?", "oneOf": [{"const": "Unit"}]},
+        "question_0_note": {"type": "string", "title": "Additional answer or note", "_meta": {"codex": {"role": "user_note"}}},
+        "question_1": {"type": "string", "title": "Which platform?"},
+    }}
+    runtime = QuestionRuntime("elicitation/create", {
+        "mode": "form", "message": note, "requestedSchema": schema, "_meta": {"codex": {"delivery": "async"}},
+    }, provider="codex")
+    with client(tmp_path, runtime) as http:
+        chat, url, question = ask(http)
+        assert question["message"] == "Which suite?\nWhich platform?"
+        assert question["delivery_note"] == note
+        assert question["requestedSchema"] == schema
+        values = {"question_0": "Unit", "question_1": "Windows"}
+        assert http.post(url + "/answer", json={"question_id": question["id"], "values": values}).is_success
+        eventually(lambda: http.get(url).json()["status"] == "completed")
+        assert runtime.wire == [{"action": "accept", "content": values}]
+        answer, = [m for m in http.get("/api/chats/" + chat).json()["messages"] if m.get("mode") == "answer"]
+        assert answer["question"] == question["message"]
 
 
 @pytest.mark.parametrize("option_id", ["opaque:421", "opaque:565"])

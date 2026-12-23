@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 import json
 import subprocess
 
@@ -6,7 +7,7 @@ import pytest
 
 from chaathans import github_inbox, github_task_status, suggestion_freshness, suggestion_planner, suggestions
 from chaathans.github_source import SourceError
-from chaathans.store import now
+from chaathans.store import Store, now
 from test_core_api import client, post, project
 from test_suggestions import idea
 
@@ -65,8 +66,6 @@ def test_unattended_pr_refresh_uses_live_identity_and_preserves_history(tmp_path
 
 @pytest.mark.parametrize("user_action", ["message", "approved", "rejected", "deferred", "draft", "side_chat"])
 def test_refresh_during_owner_reply_expires_only_the_github_action(tmp_path, monkeypatch, user_action):
-    from contextlib import closing
-    from chaathans.store import Store
     with closing(Store(tmp_path)) as s:
         c = s.add("chat", project_id="proj", origin="watch", archived=False)
         w = s.add("watch", project_id="proj", repository="org/lib", account="me", enabled=True)
@@ -91,6 +90,155 @@ def test_refresh_during_owner_reply_expires_only_the_github_action(tmp_path, mon
         asyncio.run(github_task_status.refresh(s,now()))
         assert s.get("approval",a["id"])["status"]=="stale"
         assert not s.get("chat",c["id"])["archived"]
+
+
+def test_reopen_recovers_chained_reassessments_without_inheriting_old_resolution(tmp_path, monkeypatch):
+    with closing(Store(tmp_path)) as s:
+        chat = s.add("chat", origin="watch", project_id="p", archived=False)
+        watch = s.add("watch", project_id="p", enabled=True, account="me", repository="org/lib")
+        scope = dict(chat_id=chat["id"], project_id="p", watch_id=watch["id"], origin="watch",
+                     repository="org/lib", remote_kind="pr", subject_number=7, github_work="feedback_fix")
+        original = s.add("run", **scope, provider="github-inbox", revision="a"*40, github_resolved="Replaced")
+        first = s.add("run", **scope, reassessment_of=original["id"], revision="b"*40)
+        latest = s.add("run", **scope, reassessment_of=first["id"], revision="c"*40)
+        unrelated = s.add("run", **{**scope, "subject_number": 8}, reassessment_of=first["id"])
+        writer = s.add("run", chat_id=chat["id"], project_id="p", source_run_id=latest["id"],
+                       status="completed", manual_trigger=True)
+        def card(**data):
+            return s.add("approval", chat_id=chat["id"], run_id=writer["id"], status="pending", **data)["id"]
+        reply = card(tool="draft_github_reply")
+        edit = card(feedback_target={"revision": latest["revision"]})
+        local = card(kind="file_edit")
+        busy = card(feedback_target={"revision": latest["revision"]}, applying=True)
+        s.set_setting("morning_digest", {"projects":[{"items":[{"id":i} for i in (reply,edit,local)]}], "count":3})
+
+    def read(url):
+        if url == "/user":
+            return {"login":"me"}, {}
+        assert url == "/repos/org/lib/pulls/7"
+        return {"number":7, "html_url":"https://github.com/org/lib/pull/7", "state":"closed", "merged_at":now()}, {}
+    with closing(Store(tmp_path)) as s:
+        assert s.get("run", original["id"]) == original
+        assert not s.get("run", unrelated["id"]).get("provider")
+        assert s.get("run", first["id"]) == first
+        assert s.get("run", latest["id"]) == latest
+        monkeypatch.setattr(github_inbox, "gh_json", lambda url: ({"login":"different"}, {}))
+        asyncio.run(github_task_status.refresh(s, "2026-01-01T00:00:00+00:00"))
+        assert [s.get("approval", i)["status"] for i in (reply,edit)] == ["pending","pending"]
+        monkeypatch.setattr(github_inbox, "gh_json", read)
+        asyncio.run(github_task_status.refresh(s, "2026-01-01T00:11:00+00:00"))
+        assert [s.get("approval", i)["status"] for i in (reply,edit,local,busy)] == ["stale","stale","pending","pending"]
+        assert s.setting("morning_digest", {})["projects"][0]["items"] == [{"id":local}]
+        assert not s.get("chat", chat["id"])["archived"]
+
+
+@pytest.mark.parametrize("sensor_sha,draft_sha,state", [
+    ("a", "a", "open"), ("a", "A", "open"), ("A", "a", "open"),
+    ("b", "a", "closed"), ("b", "a", "merged"),
+])
+def test_revised_pr_drafts_expire_only_for_the_verified_target(tmp_path, monkeypatch, sensor_sha, draft_sha, state):
+    from chaathans import reviewers
+    with closing(Store(tmp_path)) as s:
+        chat = s.add("chat", origin="watch", project_id="p", archived=False)
+        watch = s.add("watch", project_id="p", enabled=True, account="me", repository="org/lib")
+        scope = dict(chat_id=chat["id"], project_id="p", watch_id=watch["id"], revision=sensor_sha*40,
+                     repository="org/lib", remote_kind="pr", subject_number=7)
+        s.add("run", **scope, provider="github-inbox", origin="watch", github_work="pr_review")
+        def revision(**changes):
+            source = s.add("github_feedback_source", **{**scope, "account":"me", **changes})
+            writer = s.add("run", chat_id=chat["id"], project_id="p", origin="user", status="completed",
+                           source_run_id=source["id"], github_feedback_approval_id="original", github_work="feedback_fix")
+            return s.add("approval", chat_id=chat["id"], run_id=writer["id"], status="preparing", tool="draft_github_reply")
+        held = revision(revision=draft_sha*40)
+        other = [revision(subject_number=8), revision(account="other"), revision(revision="invalid"),
+                 revision(watch_id="other"), revision(repository="org/another")]
+        same_head = revision(revision="b"*40)
+        def read(url):
+            if url == "/user":
+                return {"login":"me"}, {}
+            if "/reviews?" in url:
+                return [], {}
+            return {"number":7, "html_url":"https://github.com/org/lib/pull/7",
+                    "state":"open" if state == "open" else "closed", "merged_at":now() if state == "merged" else None,
+                    "head":{"sha":"b"*40}}, {}
+        monkeypatch.setattr(github_inbox, "gh_json", read)
+        asyncio.run(github_task_status.refresh(s, now()))
+        assert s.get("approval", same_head["id"])["status"] == ("preparing" if state == "open" else "stale")
+        assert s.get("approval", held["id"])["status"] == "stale"
+        reviewers.finish_github_proposals(s, s.get("run", held["run_id"]))
+        assert s.get("approval", held["id"])["status"] == "stale"
+        assert all(s.get("approval", item["id"]) == item for item in other)
+
+
+@pytest.mark.parametrize("observed", ["B", "c", "closed"])
+def test_feedback_dispatch_reconciles_a_poll_during_material_fetch(tmp_path, monkeypatch, observed):
+    from chaathans import github_roles, pr_checks, proactive_freshness
+
+    with closing(Store(tmp_path)) as s:
+        chat = s.add("chat", origin="watch", project_id="p", archived=False)
+        watch = s.add("watch", project_id="p", enabled=True, account="me", repository="org/lib")
+        scope = dict(chat_id=chat["id"], watch_id=watch["id"], origin="watch", github_work="feedback_fix")
+        source = s.add("run", **scope, project_id="p", provider="github-inbox", status="completed",
+                       repository="org/lib", remote_kind="pr", subject_number=7, revision="a"*40, evidence=[])
+        writer = s.add("run", **scope, project_id="p", source_run_id=source["id"], status="running")
+        row = {"number":7, "html_url":"https://github.com/org/lib/pull/7", "state":"open", "head":{"sha":"b"*40}}
+
+        def read(url):
+            if url == "/user":
+                return {"login":"me"}, {}
+            assert url == "/repos/org/lib/pulls/7"
+            return dict(row), {}
+
+        async def prepare():
+            loop = asyncio.get_running_loop()
+
+            def fetch(*args, **kwargs):
+                if observed == "closed":
+                    row["state"] = "closed"
+                else:
+                    row["head"] = {"sha":observed*40}
+                poll = github_task_status.refresh(s, now())
+                asyncio.run_coroutine_threadsafe(poll, loop).result(timeout=10)
+                return [], {}, "b"*40
+
+            async def skip_checkout(*args):
+                pass
+
+            monkeypatch.setattr(github_inbox, "gh_json", read)
+            monkeypatch.setattr(github_roles, "pull_material", fetch)
+            monkeypatch.setattr(pr_checks, "prepare_review_source", skip_checkout)
+            await pr_checks.prepare(s, writer)
+
+        if observed == "B":
+            asyncio.run(prepare())
+            saved = s.get("run", source["id"])
+            assert saved["revision"] == "b"*40
+            assert not proactive_freshness.revision_reason(saved, watch)
+        else:
+            with pytest.raises(SourceError):
+                asyncio.run(prepare())
+            saved = s.get("run", source["id"])
+            assert saved["revision"] == "a"*40
+            assert proactive_freshness.revision_reason(saved, watch)
+
+
+def test_refresh_does_not_retire_a_reassessment_that_changed_head_during_poll(tmp_path, monkeypatch):
+    with closing(Store(tmp_path)) as s:
+        chat = s.add("chat", origin="watch", project_id="p", archived=False)
+        watch = s.add("watch", project_id="p", enabled=True, account="me", repository="org/lib")
+        source = s.add("run", chat_id=chat["id"], project_id="p", watch_id=watch["id"], provider="github-inbox",
+                       repository="org/lib", remote_kind="pr", subject_number=7, revision="a"*40, github_work="feedback_fix")
+        def read(url):
+            if url == "/user":
+                return {"login":"me"}, {}
+            s.update("run", source["id"], revision="b"*40)
+            s.add("approval", chat_id=chat["id"], run_id=source["id"], status="pending", tool="draft_github_reply")
+            return {"number":7, "html_url":"https://github.com/org/lib/pull/7", "state":"open",
+                    "head":{"sha":"b"*40}}, {}
+        monkeypatch.setattr(github_inbox, "gh_json", read)
+        asyncio.run(github_task_status.refresh(s, now()))
+        assert s.items("approval")[0]["status"] == "pending"
+        assert not s.get("run", source["id"]).get("github_outdated_reason")
 
 
 def test_suggestions_disappear_on_new_evidence_and_recheck_on_click(tmp_path):

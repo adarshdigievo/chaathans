@@ -29,9 +29,10 @@ def project_policy(item, level):
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def lock_workspace(handle):
@@ -196,6 +197,33 @@ class Store:
         notebook_pages.install(self.db)
         self.uses_fts5 = install(self.db)
         experiment_results.backfill_verdicts(self.db)
+
+        # Recognize legacy reassessments in parent order for this connection only.
+        # Keep the historical provider and every revision's poll state intact.
+        self.db.execute("CREATE TEMP TABLE github_reassessments(id TEXT PRIMARY KEY)")
+        reassessments = self.db.execute("""
+            SELECT id, data FROM objects WHERE kind='run' AND json_extract(data,'$.reassessment_of') IS NOT NULL
+              AND json_extract(data,'$.provider') IS NULL AND json_extract(data,'$.origin')='watch'
+              AND json_extract(data,'$.github_work')='feedback_fix' AND json_extract(data,'$.remote_kind')='pr'
+            ORDER BY seq
+        """).fetchall()
+        for identifier, data in reassessments:
+            child = json.loads(data)
+            parent = self.db.execute("SELECT data FROM objects WHERE kind='run' AND id=?",
+                                     (child["reassessment_of"],)).fetchone()
+            source = json.loads(parent[0]) if parent else {}
+            if self.github_source(source) and all(
+                child.get(k) and child[k] == source.get(k)
+                for k in ("watch_id", "project_id", "chat_id", "repository", "subject_number", "remote_kind")
+            ):
+                self.db.execute("INSERT INTO github_reassessments VALUES (?)", (identifier,))
+        self.db.execute("""
+            CREATE TEMP VIEW github_task_sources AS
+            SELECT id,seq,data FROM objects WHERE kind='run' AND json_extract(data,'$.provider')='github-inbox'
+            UNION ALL
+            SELECT s.id,s.seq,s.data FROM github_reassessments r JOIN objects s ON s.id=r.id
+            WHERE s.kind='run' AND json_extract(s.data,'$.provider') IS NULL
+        """)
 
         # Removing an automatic experiment watch was the original per-project opt-out.
         self.db.execute("""
@@ -424,6 +452,13 @@ class Store:
 
     def backup(self):
         return backup_database(self.db, self.directory)
+
+    def github_source(self, sensor):
+        return sensor.get("provider") == "github-inbox" or (
+            sensor.get("provider") is None and self.db.execute(
+                "SELECT 1 FROM github_reassessments WHERE id=?", (sensor.get("id"),)
+            ).fetchone() is not None
+        )
 
     def close(self):
         self.db.close()

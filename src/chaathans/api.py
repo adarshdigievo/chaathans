@@ -24,7 +24,7 @@ from . import elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
 from .drafts import decide_draft, decide_project_files, preserve_recovery_fork
-from .host import BUSY, Host
+from .host import Host
 from .native_date_repair import repair_native_dates
 from .models import (
     GitHubDraftFeedback,
@@ -174,7 +174,10 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.exception_handler(Problem)
     async def problem(request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+        body = {"detail": str(exc)}
+        if exc.code:
+            body["code"] = exc.code
+        return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(OSError)
     async def filesystem_error(request, exc):
@@ -818,22 +821,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             delta["archived_at"] = None
             if current.get("archive_reason"):
                 delta["archive_reason"] = None
-        if delta.get("project_id"):
-            db().get("project", delta["project_id"])
-        if "project_id" in delta and any(
-            r["status"] in BUSY for r in db().items("run", chat_id=identifier)
-        ):
-            raise Problem(409, "Wait for the active turn before changing this chat's project.")
-        if "project_id" in delta and delta["project_id"] != current.get("project_id") and goals.open_goal(db(), identifier):
-            raise Problem(409, "Finish or cancel this chat's goal before moving it.")
-        if ("project_id" in delta and delta["project_id"] != current.get("project_id")
-                and goals.has_work(db(), "tonight", identifier, {"scheduled", "queued"})):
-            raise Problem(409, "Finish or cancel this chat's Tonight plan before moving it.")
-        if "project_id" in delta and (source := current.get("native_import")):
-            if source.get("scope_project_id") and delta["project_id"] != source["scope_project_id"]:
-                raise Problem(403, "This registered adapter's chat belongs to its trusted project.")
-            project = db().get("project", delta["project_id"]) if delta["project_id"] else None
-            delta["native_import"] = native_history.mapped_import({**source, "destination":"project" if project else "standalone"}, project)
+        if "project_id" in delta:
+            chat_lifecycle.check_move(db(), current, delta)
         if "title" in delta and not delta["title"]:
             raise Problem(422, "Enter a chat title.")
         if "title" in delta:
@@ -1015,17 +1004,22 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                         return {"chat_id": run["chat_id"], "run": db().get("run", prior)}
                     watch = db().get("watch", run["watch_id"])
                     sensor = db().get("run", run["source_run_id"])
-                    if reassess:
+                    # A retry after retirement must be polled independently of the resolved source.
+                    if reassess or (run.get("github_work") == "feedback_fix" and
+                                    (sensor.get("github_resolved") or sensor.get("github_outdated_reason"))):
                         chat = db().get("chat", run["chat_id"])
                         if (chat.get("archived") or chat.get("project_id") != watch.get("project_id")
-                                or sensor.get("chat_id") != chat["id"] or sensor.get("remote_kind") != "pr"):
+                                or sensor.get("project_id") != chat["project_id"] or sensor.get("watch_id") != watch["id"]
+                                or not db().github_source(sensor) or sensor.get("chat_id") != chat["id"]
+                                or sensor.get("remote_kind") != "pr"):
                             raise Problem(409, "Restore this PR chat in its original project to reassess the feedback.")
-                        # Keep the original run's evidence pinned even if the PR head has moved.
+                        # The new observation needs its own status checks. Keep the GitHub identity
+                        # and original feedback, but never inherit the previous revision's resolution.
                         keep = ("chat_id", "project_id", "watch_id", "remote_kind", "repository", "subject_number",
-                                "account", "revision", "github_work", "title", "evidence", "feedback_target",
-                                "review_id", "feedback_group", "reviewer", "remote_url")
+                                "account", "owner_authored", "revision", "github_work", "title", "evidence", "feedback_target",
+                                "review_id", "feedback_group", "reviewer", "review_state", "review_sha", "remote_url")
                         sensor = db().add("run", **{key: sensor[key] for key in keep if key in sensor},
-                                          origin="watch", status="completed", reassessment_of=sensor["id"],
+                                          provider="github-inbox", origin="watch", status="completed", reassessment_of=sensor["id"],
                                           summary="Original PR feedback selected for reassessment.")
                     queued = orchestration.queue_watch(db(), watch, sensor, manual_trigger=True)
                     if not queued:
