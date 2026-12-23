@@ -960,7 +960,7 @@ export function RunDetails({
             Reassess PR feedback
           </button>
         )}
-      {["blocked", "failed", "interrupted", "cancelled"].includes(r.status) &&
+      {!r.review_parent_id && ["blocked", "failed", "interrupted", "cancelled"].includes(r.status) &&
         (r.origin === "user" || canRetryReview || retryExperiment || (r.github_work && r.source_run_id && !r.retry_run_id)) && (
           <button className="secondary run-retry" disabled={submittingCommand || retryActive} onClick={() => command("retry")}>
             {retryActive ? "Retry in progress" : r.helper_of ? "Retry assignment" : isReview ? "Retry review" : retryExperiment ? "Retry experiment" : "Retry turn"}

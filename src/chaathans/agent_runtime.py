@@ -2347,7 +2347,7 @@ class Session:
 
     async def turn(
         self, prompt, model, effort, emit, ask, on_steer_ready, continuation, images=None, files=None,
-        *, native_command=None, scheduled_report=False,
+        *, native_command=None, scheduled_report=False, before_prompt=None,
     ):
         if self.profile == "native_experiment" and not experiment_workspace.private_workspace(self.work, self.directory, self.project):
             raise AgentError("The private workspace changed. Start a fresh agent session.")
@@ -2515,6 +2515,8 @@ class Session:
                                           checkout_root=self.work if self.native_owner_tools else None):
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
+                if before_prompt:
+                    before_prompt()
                 result = await self.request_prompt(blocks)
                 report = None
                 if scheduled_report and result.get("stopReason") == "end_turn" and not "".join(self.text).strip():
@@ -2801,6 +2803,7 @@ async def run_agent(
     images=None,
     files=None,
     fresh_prompt=None,
+    before_prompt=None,
     planning=False,
     public_research=False,
     native_command=None,
@@ -3029,6 +3032,7 @@ async def run_agent(
                     text = fresh_prompt() if continuation == "handoff" and fresh_prompt else prompt
                     return await session.turn(
                         text, model, effort, emit, ask, on_steer_ready, continuation, images, files,
+                        **({"before_prompt": before_prompt} if before_prompt else {}),
                         **({"scheduled_report": True} if scheduled_report and background and not review else {}),
                         **({"native_command": native_command} if native_command is not None else {}),
                     )

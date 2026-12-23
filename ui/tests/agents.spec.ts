@@ -1531,6 +1531,22 @@ test("SerpApi settings preserve the working connection after an invalid key and 
   await expect(card.getByRole("button", {name:"Connect SerpApi"})).toBeVisible();
 });
 
+test("automatic review revisions do not offer unsupported retry", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Review correction"});
+  const runs = [run({id:"writer", chat_id:chat.id, provider:"codex"}),
+    run({id:"revision", chat_id:chat.id, provider:"codex", status:"failed", auto_review:true,
+      title:"Resolve independent review", review_parent_id:"writer", summary:"Writer stopped"})];
+  await overlay(page, state => {state.runs = runs;});
+  await page.route("**/api/chats/"+chat.id, route=>route.fulfill({json:{...chat, runs, messages:[]}}));
+  await page.route("**/api/runs/*/events?*", route=>route.fulfill({json:[]}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const failed = page.locator('.run[data-run-state="failed"]');
+  await failed.locator(".run-toggle").click();
+  await expect(failed.getByText("Writer stopped",{exact:true})).toBeVisible();
+  await expect(failed.getByRole("button",{name:"Retry turn"})).toHaveCount(0);
+});
+
 test("agent settings list the host's agents and save writer, reviewer and project choices", async ({
   page,
   workspace,
@@ -1599,6 +1615,14 @@ test("agent settings list the host's agents and save writer, reviewer and projec
     {name:"Quality",provider:"claude",model:"fixture-sonnet",automatic:true}]});
   await expect(page.locator(".settings-row",{hasText:"Quality"})).toContainText("Automatic");
   await expect.poll(async()=>(await hostState(page)).preferences.reviewer_profiles[0].name).toBe("Quality");
+  const feedback = page.getByLabel("Send feedback to the original writer");
+  const rounds = page.getByLabel("Maximum review rounds");
+  await expect(feedback).not.toBeChecked();
+  await feedback.click();
+  await expect(feedback).toBeChecked();
+  await expect(rounds).toHaveValue("3");
+  await rounds.selectOption("2");
+  await expect.poll(async () => (await hostState(page)).preferences.review_loop).toEqual({enabled:true, limit:2});
   await mkdir(join(workspace.dir, "First project"));
   const project = await post(page, "/api/projects", {
     path: join(workspace.dir, "First project"),
@@ -1622,6 +1646,12 @@ test("agent settings list the host's agents and save writer, reviewer and projec
   await projectAgent.selectOption("claude");
   expect((await request).postDataJSON()).toEqual({ provider: "claude", model: null, effort: null });
   await expect(page.getByText("Using workspace reviewers",{exact:true})).toBeVisible();
+  await expect(rounds).toHaveValue("2");
+  await feedback.click();
+  await expect(feedback).not.toBeChecked();
+  await expect(rounds).toHaveCount(0);
+  await page.getByRole("button", {name:"Use workspace feedback settings"}).click();
+  await expect(rounds).toHaveValue("2");
   await page.getByRole("button",{name:"Add reviewer"}).click();
   await page.getByLabel("Reviewer name").fill("Second opinion");
   await page.getByLabel("Review agent").selectOption("codex");

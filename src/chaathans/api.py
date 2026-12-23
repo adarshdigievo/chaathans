@@ -636,6 +636,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         delta = request.model_dump(exclude_unset=True, exclude_none=True)
         for field in {"personality", "file_edits", "provider", "model", "effort", "reviewer_provider", "reviewer_model", "reviewer_effort"} & request.model_fields_set:
             delta[field] = getattr(request, field)
+        if "review_loop" in request.model_fields_set and request.review_loop is None:
+            delta["review_loop"] = None
         if "reviewer_profiles" in request.model_fields_set and request.reviewer_profiles is None:
             delta.update(
                 reviewer_profiles=None, reviewer_provider=None, reviewer_model=None, reviewer_effort=None
