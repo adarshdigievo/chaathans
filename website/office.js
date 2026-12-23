@@ -1232,10 +1232,10 @@ window.Office =
         requestAnimationFrame(f);
         const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
         last = now;
-        if (!seen || (calm && !dirty)) return;
+        if (!seen || (calm && !dirty && !hop)) return;
         dirty = false;
         const t = calm ? 0 : now / 1000;
-        if (hop) hop = Math.max(0, hop - dt * 0.5);
+        if (hop) hop = calm ? 0 : Math.max(0, hop - dt * 0.5);
         who.forEach((o, i) => {
           const w = want ? 1 : 0;
           k[i] += (w - k[i]) * (calm ? 1 : 1 - Math.exp(-dt * (2.6 + ((i * 37) % 5))));

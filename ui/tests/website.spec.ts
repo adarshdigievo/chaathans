@@ -235,6 +235,19 @@ for (const file of ["menu.js", "site.js", "office.js", "three.js"]) {
   });
 }
 
+test("phone section links clear the fixed bar when site.js fails", async ({ page }) => {
+  await page.route("**/site.js", route => route.abort());
+  await page.setViewportSize(phone);
+  await page.goto(base);
+  await page.evaluate(() => document.fonts.ready);
+  await page.getByRole("link", { name: "Look around" }).click();
+  await expect(page).toHaveURL(base + "#post");
+  const heading = page.locator("#post h2");
+  await expect(heading).toBeInViewport();
+  const bottom = await bar(page).evaluate(el => el.getBoundingClientRect().bottom);
+  expect(await heading.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(bottom);
+});
+
 test("every link to a section shows its heading below the bar", async ({ page }) => {
   for (const viewport of [phone, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1280, height: 720 }]) {
     await page.setViewportSize(viewport);
@@ -409,6 +422,26 @@ test.describe("the 3D office", () => {
     }, { intervals: [750], timeout: 30000 }).toBe(true);
   });
 
+  test("the cinema audience stays seated after the film with reduced motion", async ({ page }) => {
+    await page.goto(base + "name/index.html");
+    const canvas = page.locator("#c");
+    await canvas.scrollIntoViewIfNeeded();
+    await still(page);
+    const heights = await page.evaluate(() => {
+      type Scene = {children: {isGroup?: boolean; position: {y:number}}[]; onAfterRender: () => void};
+      const proto = (window as unknown as {THREE:{Scene:{prototype: Scene}}}).THREE.Scene.prototype;
+      const original = proto.onAfterRender;
+      return new Promise<number[]>(resolve => {
+        proto.onAfterRender = function () {
+          proto.onAfterRender = original;
+          resolve(this.children.filter(child => child.isGroup).map(child => child.position.y));
+        };
+        document.querySelector("video")!.dispatchEvent(new Event("ended"));
+      });
+    });
+    expect(heights).toEqual(Array(9).fill(0.02));
+  });
+
   test("the glass box is thrown away and a new one arrives", async ({ page }) => {
     await page.goto(base + "#glass");
     await expect(page.locator("#c")).toHaveCSS("opacity", "1");
@@ -536,6 +569,9 @@ test("the story has native playback and a transcript when scripts fail", async (
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(base);
   await bar(page).getByRole("link", { name: "About the name" }).click();
+  // Wait for the deferred menu script's error handler before inspecting navigation.
+  await expect(page).toHaveURL(base + "name/index.html");
+  await expect(menuButton(page)).toBeHidden();
   await checkLinks(page);
   const film = page.locator("video");
   await expect(film).toHaveJSProperty("controls", true);
