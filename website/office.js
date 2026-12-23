@@ -5,12 +5,10 @@ window.Office =
   (() => {
     const { RoundedBoxGeometry, RoomEnvironment, mergeGeometries } = THREE;
 
-    const TAU = Math.PI * 2,
-      still = matchMedia("(prefers-reduced-motion: reduce)");
-    let calm = still.matches;
-    still.addEventListener("change", () => {
-      calm = still.matches;
-    });
+    const TAU = Math.PI * 2;
+    const stationary = () => !document.documentElement.classList.contains("motion");
+    let calm = stationary();
+    addEventListener("motionchange", () => { calm = stationary(); });
     const COL = {
       teal: "#1f9384",
       clay: "#e0703f",
@@ -808,7 +806,7 @@ window.Office =
       size();
       addEventListener("resize", size);
       addEventListener("scroll", wake, { passive: true });
-      still.addEventListener("change", wake);
+      addEventListener("motionchange", wake);
       addEventListener(
         "pointermove",
         (e) => {
@@ -1219,6 +1217,7 @@ window.Office =
         cam.updateProjectionMatrix();
         dirty = true;
       };
+      addEventListener("motionchange", () => { dirty = true; });
       new ResizeObserver(size).observe(canvas);
       size();
       new IntersectionObserver((e) => (seen = e[0].isIntersecting)).observe(canvas);

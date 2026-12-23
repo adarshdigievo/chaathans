@@ -102,7 +102,7 @@
   $("#more").addEventListener("click", (event) => {
     const count = Math.min(Number(event.target.closest("button")?.value ?? 0), MOST - running - pending);
     pending += count;
-    for (let i = 0; i < count; i++) setTimeout(addJob, still.matches ? 0 : i * 110);
+    for (let i = 0; i < count; i++) setTimeout(addJob, root.classList.contains("motion") ? i * 110 : 0);
   });
 
   new IntersectionObserver((entries) => $("#bars").classList.toggle("go", entries[0].isIntersecting), { threshold: 0.6 }).observe($("#bars"));
@@ -241,13 +241,14 @@
       }
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (still.matches || document.hidden || ((phone.matches || barFolds.matches) && (at() > 0.1 || view < 760)) || near("race", 0.6) || (at() > 0.5 && (look.dark || near("level", 0.6)))) return;
+        if (!root.classList.contains("motion") || document.hidden || ((phone.matches || barFolds.matches) && (at() > 0.1 || view < 760)) || near("race", 0.6) || (at() > 0.5 && (look.dark || near("level", 0.6)))) return;
         on = true;
         office.night(1);
         hush.innerHTML = icon("i-moon") + "Quiet time. It tests an improvement.";
         hush.classList.add("on");
       }, 8000);
     }
+    addEventListener("motionchange", back);
     for (const type of ["pointermove", "pointerdown", "scroll", "keydown", "touchstart"]) addEventListener(type, back, { passive: true });
     back();
   }

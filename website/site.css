@@ -68,7 +68,8 @@ h2 { font-weight: 800; font-size: clamp(35px, 3.5vw, 54px); line-height: 0.92; l
 .num { font: 800 clamp(66px, 7vw, 104px)/0.8 "Baloo Chettan 2", sans-serif; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
 .jobs { height: 206px; overflow: hidden; display: grid; gap: 7px; align-content: start; -webkit-mask: linear-gradient(#000 65%, transparent); mask: linear-gradient(#000 65%, transparent); }
 .jobs div { display: flex; gap: 10px; align-items: center; font-weight: 600; border-radius: 14px; background: #f3f6fa; padding: 9px 13px 7px; animation: drop 0.4s cubic-bezier(0.2, 1.4, 0.4, 1); }
-.jobs .i:last-child { margin-left: auto; color: var(--mut); animation: spin 1.2s linear infinite; }
+.jobs .i:last-child { margin-left: auto; color: var(--mut); }
+.motion .jobs .i:last-child { animation: spin 1.2s linear infinite; }
 @keyframes drop { from { transform: translateY(-26px); opacity: 0; } }
 @keyframes spin { to { transform: rotate(1turn); } }
 .say { min-height: 52px; line-height: 1.25; text-wrap: balance; display: flex; align-items: center; font-weight: 700; }

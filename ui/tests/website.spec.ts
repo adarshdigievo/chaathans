@@ -131,6 +131,28 @@ test("the phone menu opens, closes and holds Download, GitHub and About the name
   await expect(name).toHaveAttribute("aria-current", "page");
 });
 
+test.describe("ambient motion", () => {
+  test.use({ hasTouch: true, viewport: { width: 280, height: 600 } });
+
+  test("the pause button stops job spinners and respects reduced motion", async ({ page }) => {
+    await without3D(page);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(base);
+    const spinner = page.locator(".jobs .i:last-child").first();
+    await expect(spinner).toHaveCSS("animation-name", "spin");
+    const pause = bar(page).getByRole("button", { name: "Pause animations" });
+    await pause.tap();
+    await expect(spinner).toHaveCSS("animation-name", "none");
+    const resume = bar(page).getByRole("button", { name: "Resume animations" });
+    await resume.press("Enter");
+    await expect(spinner).toHaveCSS("animation-name", "spin");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(spinner).toHaveCSS("animation-name", "none");
+    await expect(pause).toBeHidden();
+    await checkLinks(page);
+  });
+});
+
 test("the night header keeps contrast on desktop and phone", async ({ page }) => {
   await without3D(page);
   await page.goto(base);
@@ -252,8 +274,8 @@ test("phone section links clear the fixed bar when site.js fails", async ({ page
   expect(await heading.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(bottom);
 });
 
-test("every link to a section shows its heading below the bar", async ({ page }) => {
-  for (const viewport of [phone, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1280, height: 720 }]) {
+for (const viewport of [phone, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1280, height: 720 }]) {
+  test(`every link to a section shows its heading below the bar at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto(base);
     await page.evaluate(() => document.fonts.ready);
@@ -267,8 +289,8 @@ test("every link to a section shows its heading below the bar", async ({ page })
       });
       expect(covered, id + " at " + viewport.width).toBe(false);
     }
-  }
-});
+  });
+}
 
 test("Download from the story page leaves the heading in view on a phone", async ({ page }) => {
   await page.setViewportSize(phone);
@@ -282,6 +304,7 @@ test("Download from the story page leaves the heading in view on a phone", async
 });
 
 test("the switches explain roles, files and initiative levels", async ({ page }) => {
+  await without3D(page);
   await page.goto(base);
   const press = async (name: string) => {
     const button = page.getByRole("button", { name, exact: true });
@@ -326,6 +349,7 @@ test("sample decisions stay local and keep keyboard focus", async ({ page }) => 
 });
 
 test("jobs can be added up to a limit", async ({ page }) => {
+  await without3D(page);
   await page.goto(base);
   const count = page.locator("#n");
   const status = page.locator("#jobs-status");
@@ -403,6 +427,21 @@ test.describe("the 3D office", () => {
     let last = -1;
     await expect.poll(async () => { const now = await draws(page), same = now === last; last = now; return same && now > 0; }, { intervals: [400] }).toBe(true);
     return last;
+  }
+
+  for (const path of ["", "name/index.html"]) {
+    test(`pause and resume ambient motion on ${path || "the homepage"}`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.goto(base + path);
+      await page.locator("#c").scrollIntoViewIfNeeded();
+      await expect.poll(() => draws(page)).toBeGreaterThan(0);
+      await bar(page).getByRole("button", { name: "Pause animations" }).press("Space");
+      const count = await still(page);
+      await page.mouse.move(180, 250);
+      await expect.poll(() => draws(page)).toBe(count);
+      await bar(page).getByRole("button", { name: "Resume animations" }).press("Enter");
+      await expect.poll(() => draws(page)).toBeGreaterThan(count);
+    });
   }
 
   test("with reduced motion it draws only after a change", async ({ page }) => {

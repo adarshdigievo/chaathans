@@ -4,6 +4,28 @@
   const button = bar.querySelector(".menu-btn");
   const nav = bar.querySelector("nav");
   const compact = matchMedia("(max-width: 860px), (max-height: 520px)");
+  // Both pages start still unless this control is available.
+  const motion = document.createElement("button");
+  motion.type = "button";
+  motion.className = "motion-btn";
+  button.before(motion);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let paused = false;
+  function updateMotion() {
+    const moving = !reduced.matches && !paused;
+    motion.hidden = reduced.matches;
+    motion.title = moving ? "Pause animations" : "Resume animations";
+    motion.setAttribute("aria-label", motion.title);
+    document.documentElement.classList.toggle("motion", moving);
+    dispatchEvent(new Event("motionchange"));
+  }
+  motion.addEventListener("click", () => {
+    paused = !paused;
+    updateMotion();
+  });
+  reduced.addEventListener("change", updateMotion);
+  updateMotion();
+
   const isOpen = () => bar.classList.contains("open");
   // Dims the page behind the open menu. A tap on it only closes the menu.
   const shade = document.createElement("div");
