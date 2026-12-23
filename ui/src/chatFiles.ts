@@ -76,6 +76,10 @@ async function read(scope: string) {
     const entries = await window.chaathansDesktop.readDraftFiles(scope);
     return memory.get(scope) ?? entries.map(restoreDraft);
   }
+  // An explicit removal supersedes any older database record, even when the
+  // browser blocks IndexedDB. A missing list can still mean a legacy draft.
+  const manifestKey = "chaathans.draft-file-keys." + scope;
+  if (draftStorage.getItem(manifestKey) === "[]") return [];
   const db = await database();
   const entries = await new Promise<(DesktopDraftFile | DraftFile)[]>((resolve, reject) => {
     const request = db.transaction("files").objectStore("files").get(scope);
@@ -85,7 +89,7 @@ async function read(scope: string) {
   const active = memory.get(scope);
   if (active) return active;
   // Convert outside the event callback so corrupt records reject the read.
-  const manifest = draftStorage.getItem("chaathans.draft-file-keys."+scope);
+  const manifest = draftStorage.getItem(manifestKey);
   if (manifest === null) return entries.map(restoreDraft); // Older clients had no manifest.
   const keys: unknown = JSON.parse(manifest);
   if (!Array.isArray(keys) || keys.some(key => typeof key !== "string" || !key) || new Set(keys).size !== keys.length) {

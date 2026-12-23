@@ -2045,6 +2045,22 @@ test("side drafts block sending after interrupted or corrupt attachment writes",
   await expect(send).toBeEnabled();
 });
 
+test("an explicitly empty attachment list permits text when IndexedDB is blocked", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const chat = await (await page.request.post(chats, {data:{title:"Text only"}})).json();
+  await page.addInitScript(id => {
+    localStorage.setItem("chaathans.draft." + id, "Just text");
+    localStorage.setItem("chaathans.draft-file-keys." + id, "[]");
+    IDBFactory.prototype.open = () => { throw new DOMException("Blocked", "SecurityError"); };
+  }, chat.id);
+  await page.goto(new URL("#/chat?id=" + chat.id, page.url()).href);
+  await page.reload();
+  await expect(page.getByRole("textbox", {name:"Message",exact:true})).toHaveValue("Just text");
+  await expect(page.getByRole("button", {name:"Send message",exact:true})).toBeEnabled();
+  await expect(page.getByRole("button", {name:"Retry loading attachments"})).toHaveCount(0);
+});
+
 test("side drafts with unreadable files stay blocked until a successful retry", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const chats = new URL("/api/chats",page.url()).href;
