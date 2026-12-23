@@ -134,6 +134,25 @@ test("the phone menu opens, closes and holds Download, GitHub and About the name
 test.describe("ambient motion", () => {
   test.use({ hasTouch: true, viewport: { width: 280, height: 600 } });
 
+  test("narrow phones keep all three header tap targets separate", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    for (const path of ["", "name/index.html"]) {
+      await page.goto(base + path);
+      await page.evaluate(() => document.fonts.ready);
+      const gaps = await bar(page).evaluate(header => {
+        const box = (selector: string) => header.querySelector(selector)!.getBoundingClientRect();
+        const pause = box(".motion-btn");
+        return [pause.left - box(".home").right, box(".menu-btn").left - pause.right];
+      });
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(0);
+      await bar(page).getByRole("button", { name: "Pause animations" }).tap();
+      await bar(page).getByRole("button", { name: "Resume animations" }).tap();
+      await menuButton(page).tap();
+      await expect(menuButton(page)).toHaveAttribute("aria-expanded", "true");
+      await checkLinks(page);
+    }
+  });
+
   test("the pause button stops job spinners and respects reduced motion", async ({ page }) => {
     await without3D(page);
     await page.emulateMedia({ reducedMotion: "no-preference" });
