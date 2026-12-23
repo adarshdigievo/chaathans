@@ -1762,7 +1762,8 @@ export function Composer({
   }
   const fileInput = useRef<HTMLInputElement>(null);
   const draft = useDraftFiles(scope);
-  const restoring = loadingChat || !draft.ready;
+  // Attachment errors block sending and commands, but the text is already available.
+  const restoring = loadingChat || (!draft.ready && !draft.restoreFailed);
   const busy = sending || loadingChat;
   async function saveSelection(chosen: string, value: AgentSelection, names: AgentSelection) {
     if (persistSelection) await persistSelection(chosen, value, names);
@@ -1892,7 +1893,7 @@ export function Composer({
   const blocks = reviewedBlocks(draftText);
   const prose = editableProse(draftText);
   const commandMatch = /^([/$][\w.:-]*)(?:\s+([\s\S]*))?$/.exec(prose);
-  const invocation = commandMatch?.[1];
+  const invocation = draft.ready ? commandMatch?.[1] : undefined;
   const explicitNative = selectedNative?.invocation === invocation ? selectedNative : null;
   const configuredModel = defaults?.provider === provider ? defaults.model : undefined;
   const configuredEffort = defaults?.provider === provider ? defaults.effort : undefined;
@@ -1919,7 +1920,7 @@ export function Composer({
   const showCommands = !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
   const position = Math.min(highlight,Math.max(0, options.length-1));
   async function openHost(command: HostCommand, args: string) {
-    if (openingCommand.current || restoring) return;
+    if (openingCommand.current || loadingChat || !draft.ready) return;
     if (command === "peer-review" && args) {setError("Use /peer-review on its own, then choose a run."); return;}
     if (draft.files.length || blocks.length || attached.length) {
       setError("Remove attachments and related chats before using a command."); return;

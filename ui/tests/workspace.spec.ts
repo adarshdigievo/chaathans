@@ -2045,6 +2045,33 @@ test("side drafts block sending after interrupted or corrupt attachment writes",
   await expect(send).toBeEnabled();
 });
 
+test("draft text stays editable when an unknown attachment list cannot be checked", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const chat = await (await page.request.post(chats, {data:{title:"Offline draft"}})).json();
+  await page.addInitScript(id => {
+    localStorage.setItem("chaathans.draft." + id, "Saved text");
+    localStorage.removeItem("chaathans.draft-file-keys." + id);
+    IDBFactory.prototype.open = () => { throw new DOMException("Blocked", "SecurityError"); };
+  }, chat.id);
+  await page.goto(new URL("#/chat?id=" + chat.id, page.url()).href);
+  await page.reload();
+  const input = page.getByRole("textbox", {name:"Message",exact:true});
+  const send = page.getByRole("button", {name:"Send message",exact:true});
+  await expect(page.getByRole("button", {name:"Retry loading attachments"})).toBeVisible();
+  await expect(input).toHaveValue("Saved text");
+  await expect(input).toBeEditable();
+  await input.fill("/peer-review");
+  await expect(page.getByRole("listbox", {name:"Chat commands"})).toHaveCount(0);
+  await input.fill("Edited offline");
+  await input.press("Enter");
+  await expect(send).toBeDisabled();
+  await expect(input).toHaveValue("Edited offline");
+  await page.getByRole("button", {name:"Discard draft attachments"}).click();
+  await expect(input).toHaveValue("Edited offline");
+  await expect(send).toBeEnabled();
+});
+
 test("an explicitly empty attachment list permits text when IndexedDB is blocked", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const chats = new URL("/api/chats", page.url()).href;
