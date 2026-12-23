@@ -464,8 +464,11 @@ test.describe("streamed chat chronology", () => {
         return positions.every((pos,index)=>pos>=0 && (!index || pos>positions[index-1]));
       }).toBe(true);
     }
+    const current = transcript.getByText(update, {exact:true});
+    let mounted;
     try {
       await expect(transcript.getByText("Run engine checks",{exact:true})).toBeVisible();
+      mounted = await current.elementHandle();
       await expect(working).toBeVisible();
       await inOrder([...ordered,"Working for "]);
       await expect(transcript.getByText("List engines",{exact:true})).toHaveCount(1);
@@ -474,19 +477,43 @@ test.describe("streamed chat chronology", () => {
       await writeFile(join(workspace.dir,"finish-turn"),"done");
     }
     await expect(worked).toBeVisible();
+    // Remounting the earlier prose releases the inspector opened by its links.
+    expect(await mounted.evaluate(node => node.isConnected)).toBe(true);
     const duration = await worked.innerText();
     await inOrder([intro,update,duration,answer]);
+    const notes = transcript.getByRole("note",{name:"Agent progress"});
+    const actions = transcript.getByRole("group",{name:"Response actions"});
+    await expect(actions).toHaveCount(1);
+    await expect(notes).toHaveText([intro,update]);
     await expect(working).toHaveCount(0);
     await page.reload();
     await expect(worked).toHaveText(duration);
     await expect(transcript.getByText(answer,{exact:true})).toHaveCount(1);
     await inOrder([intro,update,duration,answer]);
+    await expect(notes).toHaveText([intro,update]);
+    await expect(actions).toHaveCount(1);
+    const reply = transcript.getByRole("article").filter({hasText:answer});
+    await expect(reply.getByRole("button",{name:"Copy response",exact:true})).toBeVisible();
+    await expect(reply.getByRole("button",{name:"Quote in reply"})).toBeVisible();
     await worked.click();
     await inOrder([...ordered,duration,answer]);
     await transcript.screenshot({path:info.outputPath("chronological-result.png")});
     const detail = await (await page.request.get(base+"chats/"+chat.id)).json();
     const final = detail.messages.find((m:{id:string})=>m.id===detail.runs[0].final_message_id);
     expect(final.content).toBe(answer);
+    // A wide progress table should scroll inside its note, even on a phone.
+    const columns = Array(30).fill("Engine");
+    const table = [columns, columns.map(() => "---"), columns.map(() => "Pass")]
+      .map(row => "|" + row.join("|") + "|").join("\n");
+    const progress = detail.messages.find((m:{content:string}) => m.content === update);
+    progress.content = table;
+    await page.route("**/api/chats/"+chat.id, route => route.fulfill({json:detail}));
+    await page.setViewportSize({width:375,height:740});
+    await page.reload();
+    const grid = notes.getByRole("table");
+    await expect(grid).toBeVisible();
+    expect(await grid.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await transcript.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   });
 });
 test.describe("workspace recovery", () => {

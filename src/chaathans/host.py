@@ -2157,6 +2157,7 @@ class Host:
 
             prompt, context_hash = prepare_prompt(resume_id, "catch_up" if resume_id else "new_session")
             request_title = False
+            defer_title = False
             suggested_title = None
             visual = None
 
@@ -2603,9 +2604,22 @@ class Host:
                     and (extensions.get("native_owner_tools") or run["provider"] in {"claude", "codex"})):
                 initial = store.get("run", title_chat["title_seed_run_id"])
                 same_selection = initial.get("provider") == run["provider"] and initial.get("model") == run.get("model")
-                if same_selection and (initial["id"] == run["id"] or run.get("model")):
+                def is_greeting(turn):
+                    message = store.get("message", turn["message_id"])
+                    return (not message.get("attachments") and not message.get("image_refs")
+                            and message["content"].strip().casefold().rstrip("!.?…") in
+                            {"hi", "hello", "hey", "hi there", "hello there", "hey there"})
+
+                greeting = is_greeting(run)
+                attempts = title_chat.get("title_attempts", 0)
+                # A greeting has no title attempt to retry. Bind the first task
+                # to its own selection, then require the same selection on retry.
+                eligible = (same_selection and (not attempts or run.get("model"))) or (not attempts and is_greeting(initial))
+                defer_title = greeting and bool(eligible)
+                if not greeting and eligible:
                     request_title = True
-                    store.update("chat", run["chat_id"], title_attempts=title_chat.get("title_attempts", 0) + 1, touch=False)
+                    store.update("chat", run["chat_id"], title_attempts=attempts + 1,
+                                 title_seed_run_id=initial["id"] if attempts else run["id"], touch=False)
             async def writer_event(event):
                 if event.get("type") == "delta" and event.get("text"):
                     for public in review_decision.deltas(event):
@@ -2623,6 +2637,7 @@ class Host:
                 result = await dispatch(
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
                     **({"request_chat_title": True} if request_title else {}),
+                    **({"defer_chat_title": True} if defer_title else {}),
                     **({"registry_agent": registry_agent} if registry_agent else {}),
                     **({"store":store, "run":run} if registered else {}),
                     **({"imported_session_id": imported_id} if imported_id else {}),

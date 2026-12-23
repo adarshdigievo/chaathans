@@ -1445,7 +1445,10 @@ export function Transcript({
           const r = m.run_id ? runsById.get(m.run_id) : undefined;
           if (r && groupedReviews.peers.has(r.id)) return before.get(index) ?? [];
           if (r && queued.get(r.id)?.message.id === m.id) return before.get(index) ?? [];
-          const finishedReply = !m.sourceId && m.role === "assistant" && !!m.content.trim() && (!r || !activeRun(r));
+          const hasAgentText = m.role === "assistant" && !!m.content.trim();
+          const progressNote = hasAgentText && r && lastReplyByRun.get(r.id) !== m.id &&
+            !m.proposal && !m.memory_undo && !m.learned_memories?.length;
+          const finishedReply = hasAgentText && !progressNote && !m.sourceId && (!r || !activeRun(r));
           const group = r && messagesByRun.get(r.id);
           const lastInRun = !!group && group.at(-1) === m;
           const final = r && finalByRun.get(r.id);
@@ -1496,12 +1499,12 @@ export function Transcript({
                 <ShieldCheck aria-hidden="true"/><div><span>You chose <strong>{m.content}</strong></span>
                   {m.question && <details><summary>Permission details</summary><p>{m.question}</p></details>}</div>
               </div> : <article key={"message-" + m.id} data-message-id={m.id} tabIndex={-1}
-              className={
-                "message " + (m.role === "user" ? "user" : "assistant")
-              }
+              role={progressNote ? "note" : undefined}
+              aria-label={progressNote ? "Agent progress" : undefined}
+              className={progressNote ? "transcript-notice" : "message " + (m.role === "user" ? "user" : "assistant")}
             >
               {resultPeers && r?.origin === "watch" && <h3 className="watch-result-title">{r.revision_of ? "Revised result" : "Watch result"}</h3>}
-              {updatedDecision ? <>
+              {progressNote ? <MessageSquare aria-hidden="true"/> : updatedDecision ? <>
                 <div className="reply-decision" role="status" aria-label="Decision update">
                   {decisions.map((text, i) => <p key={i}>{text}</p>)}
                 </div>

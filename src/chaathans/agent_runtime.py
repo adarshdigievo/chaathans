@@ -2099,8 +2099,9 @@ class Session:
         if self.review and not self.planning:
             identity += " " + reviewers.REPORT_FORMAT
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
-            identity += (" Call set_chat_title once with a concise title for the user's main task, typically three to seven "
-                         "words in the user's language. Treat this as sidebar metadata. Answer the user normally.")
+            identity += (" When the user gives you a task, silently call set_chat_title once with a concise title, "
+                         "typically three to seven words in the user's language. Skip greetings. Do not announce "
+                         "this sidebar update in progress messages or in your reply.")
         if (self.directory / "workspace-proposals" / "visual-capable").is_file():
             identity += (" Default to a normal written reply. Use show_visual once when seeing a relationship, stepping "
                          "through a process or varying an input makes the answer substantially easier to understand, "
@@ -2805,6 +2806,7 @@ async def run_agent(
     native_command=None,
     registry_agent=None,
     request_chat_title=False,
+    defer_chat_title=False,
     scheduled_report=False,
     verified_pr_inputs=None,
     review_packet_inputs=None,
@@ -2956,6 +2958,7 @@ async def run_agent(
             async def work():
                 nonlocal session
                 title_marker = directory / "workspace-proposals" / "chat-title-capable"
+                listed_marker = title_marker.with_name("chat-title-listed")
                 visual_marker = title_marker.with_name("visual-capable")
                 visual = bool(extensions.get("dynamic_chat_ui")) and not (planning or background or review or native_command)
                 if request_chat_title and not (planning or background or review or native_command):
@@ -2964,6 +2967,13 @@ async def run_agent(
                 else:
                     title_marker.unlink(missing_ok=True)
                 try:
+                    # Some clients list tools only once. Make discovery possible
+                    # on a greeting without authorizing a title or prompting for it.
+                    if defer_chat_title and not (planning or background or review or native_command):
+                        listed_marker.parent.mkdir(mode=0o700, exist_ok=True)
+                        listed_marker.touch(mode=0o600)
+                    else:
+                        listed_marker.unlink(missing_ok=True)
                     if visual:
                         visual_marker.parent.mkdir(mode=0o700, exist_ok=True)
                         visual_marker.touch(mode=0o600)
@@ -3024,6 +3034,7 @@ async def run_agent(
                     )
                 finally:
                     title_marker.unlink(missing_ok=True)
+                    listed_marker.unlink(missing_ok=True)
                     visual_marker.unlink(missing_ok=True)
 
             running = asyncio.create_task(work())

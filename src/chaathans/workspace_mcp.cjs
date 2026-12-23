@@ -329,7 +329,8 @@ if (inbox === "--list-tools") {
     tools: tools.filter(
       (tool) => (!["list_peer_models", "ask_peer", "ask_peers", "read_peer"].includes(tool.name) || fs.existsSync(path.join(inbox, "peer-capable")))
         && (tool.name !== "read_review_file" || fs.existsSync(path.join(inbox, "frozen-review-capable")))
-        && (tool.name !== "set_chat_title" || fs.existsSync(path.join(inbox, "chat-title-capable")))
+        && (tool.name !== "set_chat_title" || fs.existsSync(path.join(inbox, "chat-title-capable"))
+          || fs.existsSync(path.join(inbox, "chat-title-listed")))
         && (tool.name !== "show_visual" || fs.existsSync(path.join(inbox, "visual-capable")))
         && (tool.name !== "inspect_checkout" || fs.existsSync(path.join(inbox, "checkout-capable")))
         && (!["describe_interface","customize_interface"].includes(tool.name) || fs.existsSync(path.join(inbox, "peer-capable")))
