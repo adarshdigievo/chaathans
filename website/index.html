@@ -130,7 +130,7 @@
           <div class="stack tx" id="level-say" aria-live="polite">
             <p data-for="0"><b>Initiative off.</b> Automatic work stops. You start each task.</p>
             <p data-for="1" class="on"><b>Medium initiative.</b> It works on new issues, reviews and pull requests. After 30 quiet minutes, it can suggest a task.</p>
-            <p data-for="2"><b>High initiative.</b> It suggests a task after 10 quiet minutes. In projects that you maintain, it also tests improvements.</p>
+            <p data-for="2"><b>High initiative.</b> It suggests a task after 10 quiet minutes. In projects you maintain, it can also test improvements on macOS and Linux.</p>
           </div>
         </div>
       </section>
@@ -138,6 +138,7 @@
       <section id="race">
         <div class="panel">
           <h2>It also tests improvements.</h2>
+          <p>Local benchmarks need macOS or Linux with Bubblewrap. Here’s an example.</p>
           <div class="bars" id="bars"><div>Old<i style="--w: 100">94 s</i></div><div class="n">New<i style="--w: 36">31 s</i></div></div>
           <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Site builds 3× faster</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Tests pass</span><span class="bad"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-arrow-up"/></svg>Download is 40 KB bigger</span></div>
           <div class="act">
@@ -158,9 +159,9 @@
 
       <section id="glass">
         <div class="panel">
-          <h2>Code from other people stays in the glass box.</h2>
+          <h2>Run pull request tests in an isolated Linux workspace.</h2>
           <div class="it y"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-git-pull-request"/></svg><b>Add calendar sync</b><span>from ravi-dev, 14 files</span></div>
-          <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>88 tests pass</span><span class="bad"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-x"/></svg>1 fails</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-shield"/></svg>Can’t reach your files</span></div>
+          <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>88 tests pass</span><span class="bad"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-x"/></svg>1 fails</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-shield"/></svg>No access to your home folder</span></div>
           <div class="row only3d act"><button type="button" class="btn" id="toss"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-trash-2"/></svg>Bin the box</button><span id="toss-say" role="status">Every run gets a new one.</span></div>
         </div>
       </section>

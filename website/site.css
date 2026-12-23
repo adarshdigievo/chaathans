@@ -57,7 +57,7 @@ h2 { font-weight: 800; font-size: clamp(35px, 3.5vw, 54px); line-height: 0.92; l
 .bars div { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 10px; align-items: center; font-weight: 700; }
 .bars i { display: flex; align-items: center; justify-content: flex-end; height: 46px; border-radius: 14px; background: #b6bfd0; padding: 3px 13px 0; font: 800 21px/1 "Baloo Chettan 2", sans-serif; color: #1c2740; width: calc(var(--w) * 1%); transform-origin: left; }
 .bars .n i { background: #167366; color: #fff; }
-.go i { animation: grow 1.4s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.motion .go i { animation: grow 1.4s cubic-bezier(0.2, 0.7, 0.2, 1); }
 @keyframes grow { from { transform: scaleX(0.05); } }
 .says { display: grid; gap: 9px; }
 .says button { min-height: 52px; border-radius: 18px; background: var(--soft); font-weight: 700; font-size: 20px; line-height: 1.15; text-align: left; padding: 6px 18px 4px; display: flex; gap: 9px; align-items: center; }
@@ -67,7 +67,8 @@ h2 { font-weight: 800; font-size: clamp(35px, 3.5vw, 54px); line-height: 0.92; l
 #jobs-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .num { font: 800 clamp(66px, 7vw, 104px)/0.8 "Baloo Chettan 2", sans-serif; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
 .jobs { height: 206px; overflow: hidden; display: grid; gap: 7px; align-content: start; -webkit-mask: linear-gradient(#000 65%, transparent); mask: linear-gradient(#000 65%, transparent); }
-.jobs div { display: flex; gap: 10px; align-items: center; font-weight: 600; border-radius: 14px; background: #f3f6fa; padding: 9px 13px 7px; animation: drop 0.4s cubic-bezier(0.2, 1.4, 0.4, 1); }
+.jobs div { display: flex; gap: 10px; align-items: center; font-weight: 600; border-radius: 14px; background: #f3f6fa; padding: 9px 13px 7px; }
+.motion .jobs div { animation: drop 0.4s cubic-bezier(0.2, 1.4, 0.4, 1); }
 .jobs .i:last-child { margin-left: auto; color: var(--mut); }
 .motion .jobs .i:last-child { animation: spin 1.2s linear infinite; }
 @keyframes drop { from { transform: translateY(-26px); opacity: 0; } }

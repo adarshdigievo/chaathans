@@ -891,7 +891,7 @@ window.Office =
       function frame(now) {
         if (!hooks.stop) requestAnimationFrame(frame);
         // With reduced motion, draw only after something changed.
-        if (calm && !boom && quiet++ > 4 && !crowd.some((c) => c.y > 0) && !CP.some((c) => c.v.y)) {
+        if (calm && quiet++ > 4) {
           last = now;
           return;
         }
@@ -1033,7 +1033,7 @@ window.Office =
         guest.L.rotation.z = -1.9 + Math.sin(t * 9) * 0.4;
         guest.R.rotation.z = 1.9 + Math.sin(t * 9) * 0.4;
         if (boom) {
-          boom += rdt;
+          boom = calm ? 2 : boom + rdt;
           const b = boom;
           if (b < 0.95) {
             const p = b / 0.95;
@@ -1057,18 +1057,26 @@ window.Office =
             cube.rotation.set(0, 0, 0);
             cube.scale.setScalar(1);
           } else {
+            // Pausing mid-throw can skip the entire replacement phase.
+            cube.visible = true;
             cube.position.set(0, 0, 0);
+            cube.rotation.set(0, 0, 0);
+            cube.scale.setScalar(1);
+            bin.scale.setScalar(1);
             boom = 0;
             hooks.fresh?.();
           }
         }
         // your desk
         clerk.R.rotation.z = 2.5 + Math.sin(t * 7) * 0.32;
-        press = Math.max(0, press - rdt * 2.4);
+        press = calm ? 0 : Math.max(0, press - rdt * 2.4);
         btn.scale.y = 1 - Math.sin(press * Math.PI) * 0.5;
         btn.material.emissiveIntensity = 0.15 + (calm ? 0 : 0.3 + 0.3 * Math.sin(t * 4));
         CP.forEach((c, n) => {
-          if (c.p.y > -1) {
+          if (calm) {
+            c.p.y = -9;
+            c.v.set(0, 0, 0);
+          } else if (c.p.y > -1) {
             c.v.y -= 11 * rdt;
             c.v.multiplyScalar(1 - rdt * 1.1);
             c.p.addScaledVector(c.v, rdt);
@@ -1086,14 +1094,16 @@ window.Office =
         conf.instanceMatrix.needsUpdate = true;
         // crowd
         crowd.forEach((c, n) => {
-          if (c.y > 0) {
+          if (calm) {
+            c.y = c.vy = 0;
+          } else if (c.y > 0) {
             c.vy -= 26 * rdt;
             c.y += c.vy * rdt;
             if (c.y <= 0) {
               if (c.vy < -4) ((c.vy *= -0.36), (c.y = 0.001));
               else c.y = 0;
             }
-          } else if (!calm) c.u = (c.u + (c.v * dt) / PL) % 1;
+          } else c.u = (c.u + (c.v * dt) / PL) % 1;
           path.getPointAt(c.u, v3);
           path.getTangentAt(c.u, tan);
           const step = t * c.v * 9 + c.ph,

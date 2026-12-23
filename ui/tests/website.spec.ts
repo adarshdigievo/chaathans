@@ -329,6 +329,7 @@ test("the switches explain roles, files and initiative levels", async ({ page })
     await press(name);
     await expect(page.locator("#level-say p:visible")).toHaveCount(1);
     await expect(page.locator("#level-say p:visible")).toContainText(text);
+    if (name === "High") await expect(page.locator("#level-say p:visible")).toContainText("macOS and Linux");
   }
 });
 
@@ -338,6 +339,7 @@ test("sample decisions stay local and keep keyboard focus", async ({ page }) => 
     ["Skip it", "Skipped.", "Not today", "OK."],
   ]) {
     await page.goto(base);
+    await expect(page.locator("#race")).toContainText("macOS or Linux with Bubblewrap");
     await page.getByRole("button", { name: keep }).press("Enter");
     await expect(page.locator("#keep-say")).toContainText(kept);
     await expect(page.locator("#keep-say")).toBeFocused();
@@ -458,12 +460,10 @@ test.describe("the 3D office", () => {
     await expect(page.locator('#says [aria-pressed="true"]')).toHaveCount(0);
   });
 
-  test("reduced motion rests after confetti falls outside the office", async ({ page }) => {
+  test("reduced motion skips flying confetti", async ({ page }) => {
     await page.goto(base + "#desk");
     await expect(page.locator("#c")).toHaveCSS("opacity", "1");
     const before = await still(page);
-    // Launch the confetti past the right edge of the floor.
-    await page.evaluate(() => { Math.random = () => 0.999; });
     await page.getByRole("button", { name: "Approve both" }).click();
     await expect(page.locator("#approve-say")).toContainText("Done.");
     await expect.poll(() => draws(page)).toBeGreaterThan(before);
@@ -504,7 +504,35 @@ test.describe("the 3D office", () => {
     expect(frames.ended).toEqual({heights:Array(9).fill(0.02), glow:26, sun:2.1});
   });
 
+  for (const mode of ["reduce", "pause"] as const) {
+    test(`office actions settle immediately with ${mode}`, async ({ page }) => {
+      if (mode === "pause") await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.goto(base + "#glass");
+      await expect(page.locator("#c")).toHaveCSS("opacity", "1");
+      const state = await page.evaluate(async pause => {
+        const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+        const frame = () => new Promise(requestAnimationFrame);
+        button("#toss").click();
+        if (pause) {
+          await frame();
+          button(".motion-btn").click();
+        }
+        button("#approve [value=yes]").click();
+        button("#more [value='10']").click();
+        await frame();
+        await frame();
+        return [button("#toss").getAttribute("aria-disabled"), button("#toss-say").textContent];
+      }, mode === "pause");
+      expect(state).toEqual([null, "Here is a new one."]);
+      await expect(page.locator("#n")).toHaveText("16");
+      await expect(page.locator("#jobs > div").first()).toHaveCSS("animation-name", "none");
+      await expect(page.locator("#approve-say")).toContainText("Done.");
+      await still(page);
+    });
+  }
+
   test("the glass box is thrown away and a new one arrives", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto(base + "#glass");
     await expect(page.locator("#c")).toHaveCSS("opacity", "1");
     const toss = page.getByRole("button", { name: "Bin the box" });
