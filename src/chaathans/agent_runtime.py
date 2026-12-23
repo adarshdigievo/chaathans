@@ -1580,6 +1580,11 @@ class Session:
                 if ((self.copilot_retrying or self.pending_retry_error is not None)
                         and not text.strip() and not continuing_message):
                     self.record_progress()
+                    # Spaces can continue untagged prose without constituting
+                    # a successful response to the retry.
+                    if not named and self.text and not self.after_progress and self.pending_retry_error is None:
+                        self.text.append(text)
+                        await self.emit({"type": "delta", "text": text, "new_message": False})
                     return
                 if named and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that

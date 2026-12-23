@@ -232,6 +232,36 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     assert not any("private" in event.get("text", "") for event in events)
 
 
+@pytest.mark.parametrize("ending", ["second", "failure"])
+def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path, ending):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        last = ("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+                if ending == "failure" else ending)
+        for text in ("First", "Info: Request failed due to a transient API error. Retrying...", " ", last):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if ending == "failure":
+        with pytest.raises(AgentError, match="HTTP 502"):
+            asyncio.run(session.request_prompt([]))
+        assert not any("private" in event.get("text", "") for event in events)
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "First second"
+        assert "".join(e["text"] for e in events if e["type"] == "delta") == "First second"
+
+
 @pytest.mark.parametrize("case", ["indent", "no_space", "retry_boundary", "continuation_space"])
 def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
