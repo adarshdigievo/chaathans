@@ -83,7 +83,7 @@
   const names = ["Fix the login test", "Upgrade React", "Answer issue 301", "Write the release notes", "Find the memory leak", "Check every link", "Resize the images", "Translate to Malayalam", "Remove old flags", "Add a CSV export", "Move to pnpm", "Explain that crash", "Make search faster", "Clean up the tests", "Draft the changelog", "Dark mode for invoices"];
   const marks = ["codex", "claude", "copilot"];
   const MOST = 70;
-  let made = 0, running = 6;
+  let made = 0, running = 6, pending = 0;
   function addRow() {
     const jobs = $("#jobs");
     jobs.insertAdjacentHTML("afterbegin", `<div>${icon(marks[made % 3])}${names[made++ % names.length]}${icon("i-loader-circle")}</div>`);
@@ -91,14 +91,17 @@
   }
   for (let i = 0; i < 5; i++) addRow();
   function addJob() {
-    if (running >= MOST) return;
+    pending--;
     office?.join();
     $("#n").textContent = ++running;
     addRow();
+    // Announce a batch once, after the last animated row.
+    if (!pending) $("#jobs-status").textContent = running + " chats running at once";
     if (running >= MOST) for (const button of $$("#more button")) button.setAttribute("aria-disabled", "true");
   }
   $("#more").addEventListener("click", (event) => {
-    const count = Number(event.target.closest("button")?.value ?? 0);
+    const count = Math.min(Number(event.target.closest("button")?.value ?? 0), MOST - running - pending);
+    pending += count;
     for (let i = 0; i < count; i++) setTimeout(addJob, still.matches ? 0 : i * 110);
   });
 

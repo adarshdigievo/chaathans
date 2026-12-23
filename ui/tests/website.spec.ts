@@ -328,13 +328,24 @@ test("sample decisions stay local and keep keyboard focus", async ({ page }) => 
 test("jobs can be added up to a limit", async ({ page }) => {
   await page.goto(base);
   const count = page.locator("#n");
+  const status = page.locator("#jobs-status");
   await page.getByRole("button", { name: "Add a job" }).click();
   await expect(count).toHaveText("7");
+  await expect(status).toHaveRole("status");
+  await expect(status).toHaveText("7 chats running at once");
+  const announcements = await status.evaluateHandle((node) => {
+    const changes: string[] = [];
+    new MutationObserver(() => changes.push(node.textContent ?? "")).observe(node, { childList: true, subtree: true, characterData: true });
+    return changes;
+  });
   const ten = page.getByRole("button", { name: "Add ten" });
   await ten.click();
   await expect(count).toHaveText("17");
+  await expect(status).toHaveText("17 chats running at once");
+  expect(await announcements.jsonValue()).toEqual(["17 chats running at once"]);
   for (let i = 0; i < 6; i++) await ten.click();
   await expect(count).toHaveText("70");
+  await expect(status).toHaveText("70 chats running at once");
   await expect(ten).toHaveAttribute("aria-disabled", "true");
   await expect(page.locator("#jobs > div")).toHaveCount(6);
 });
