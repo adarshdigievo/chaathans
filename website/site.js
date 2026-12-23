@@ -1,107 +1,276 @@
-// Matchbox-style labels for the reasons, and the sample Needs you list.
+// The homepage: the controls in each panel, and where the 3D camera goes while you scroll.
 (() => {
-  const R = "#b5201a", Y = "#ffb938", G = "#7d1418", B = "#34120b", P = "#f08a3c", K = "#1d0a07", W = "#fff3d6";
-  const burst = (cx, cy, r, n, c, o = 0) => Array.from({ length: n }, (_, i) => {
-    const a = i / n * 2 * Math.PI + o, h = Math.PI / n / 2, q = (t) => `${(cx + r * Math.cos(t)).toFixed(1)} ${(cy + r * Math.sin(t)).toFixed(1)}`;
-    return `<path d="M${cx} ${cy}L${q(a - h)}L${q(a + h)}Z" fill="${c}"/>`;
-  }).join("");
-  const imp = (x, y, s, c, eye = W, pu = R, flip = "", lid = 1) => `<g transform="translate(${x} ${y}) scale(${s}) ${flip}"><use href="#l-head" fill="${c}"/><g transform="translate(0 ${22.3 * (1 - lid)}) scale(1 ${lid})"><use href="#l-eye" fill="${eye}"/></g><circle cx="21.4" cy="22.2" r="2.9" fill="${pu}"/></g>`;
-  const star = (x, y, r, c) => `<path fill="${c}" d="M${Array.from({ length: 10 }, (_, i) => {
-    const a = i * Math.PI / 5 - Math.PI / 2, q = i % 2 ? r * 0.42 : r;
-    return (x + q * Math.cos(a)).toFixed(1) + " " + (y + q * Math.sin(a)).toFixed(1);
-  }).join("L")}Z"/>`;
-  const key = (x, y, c, bits) => `<g transform="translate(${x} ${y})"><path fill="${K}" transform="translate(4 4)" d="M0-42a30 30 0 0 1 9 58v98H-9V16a30 30 0 0 1 9-58z"/><path fill="${c}" fill-rule="evenodd" d="M0-42a30 30 0 0 1 9 58v98H-9V16a30 30 0 0 1 9-58zm0 17a13 13 0 1 0 0 26 13 13 0 0 0 0-26z"/>${bits.map((b) => `<path fill="${c}" d="M9 ${b}h17v11H9z"/>`).join("")}</g>`;
-  const mark = {
-    codex: "assets/codex.svg",
-    claude: "assets/claudecode.svg",
-    copilot: "assets/copilot-black.svg",
-    antigravity: "assets/antigravity.svg"
-  };
-  // Each label: title, colours for the frame, field and banner, then the picture in a 300 by 270 field.
-  const L = [
-    ["Night Watch", B, Y, R, () => burst(150, 150, 260, 20, "#ffd27a") + `<circle cx="150" cy="140" r="98" fill="${W}"/>` + imp(62, 48, 4.4, B) + `<g><path d="M232 92v26" stroke="${K}" stroke-width="5"/><path d="M214 118h36l8 70h-52z" fill="${R}"/><path d="M222 130h20l5 46h-30z" fill="${Y}"/><path d="M206 188h52v10h-52z" fill="${K}"/><path d="M218 92h28" stroke="${K}" stroke-width="5"/></g>`],
-    ["Safe Copy", R, W, G, () => `<path d="M150 0h150v270H150z" fill="${Y}"/>` + imp(8, 62, 3.5, B, W, R) + imp(292, 62, 3.5, R, W, K, "scale(-1 1)") + `<path d="M150 14v242" stroke="${K}" stroke-width="5" stroke-dasharray="11 9"/><path d="M28 222h94M178 222h94" stroke="${K}" stroke-width="8" stroke-linecap="round"/><path d="M28 240h60M178 240h60" stroke="${K}" stroke-width="8" stroke-linecap="round"/>`],
-    ["Fair Test", G, W, B, () => `<path d="M0 206h300v64H0z" fill="${P}"/><path d="M144 46h12v180h-12z" fill="${K}"/><path d="M96 226h108v14H96z" fill="${K}"/><g transform="rotate(9 150 66)"><path d="M40 60h220v11H40z" fill="${K}"/></g><circle cx="150" cy="60" r="15" fill="${Y}" stroke="${K}" stroke-width="5"/><path d="M46 52 18 136h62zM254 84l-30 80h62z" fill="none" stroke="${K}" stroke-width="3.500"/><path d="M8 136h82a41 34 0 0 1-82 0z" fill="${R}"/><path d="M212 164h86a43 34 0 0 1-86 0z" fill="${G}"/>` + star(255, 138, 24, Y) + `<circle cx="49" cy="120" r="15" fill="${B}"/>`],
-    ["Second Opinion", Y, B, R, () => burst(150, 300, 400, 18, "#4d1d10") + imp(-6, 66, 3.7, P) + imp(158, 66, 3.7, Y) + imp(62, 92, 4.4, R, W, K)],
-    ["Ship in a Bottle", R, G, Y, () => `<path d="M0 214h300v56H0z" fill="${Y}"/><path d="M26 82h168c26 0 34 22 54 22h36v52h-36c-20 0-28 22-54 22H26c-14 0-20-12-20-24v-48c0-14 6-24 20-24z" fill="#ffe9b8" stroke="${K}" stroke-width="5"/><path d="M276 98h22v64h-22z" fill="#b97a3c" stroke="${K}" stroke-width="4"/><path d="M12 150c20-9 32 9 52 0s32 9 52 0 32 9 52 0 24 5 34 1l-8 16c-6 6-12 8-20 8H28c-10 0-16-10-16-25z" fill="${B}"/><path d="M58 138h92l-14 18H72z" fill="${R}"/><path d="M100 94v44" stroke="${K}" stroke-width="4"/><path d="M104 92c22 10 26 26 24 40h-24zM96 98c-18 8-22 22-20 34h20z" fill="${W}"/><path d="M66 178l-12 38h152l-12-38" fill="none" stroke="${K}" stroke-width="6"/>` + star(48, 42, 17, Y) + star(252, 48, 13, P)],
-    ["Three Keys", B, R, G, () => burst(150, 135, 260, 12, "#cc3a2c", 0.2) + key(64, 92, Y, [78, 96]) + key(150, 74, W, [88]) + key(236, 92, P, [70, 90]) + `<path d="M0 226h300v44H0z" fill="${K}"/><g font-family="Mukta" font-weight="700" font-size="22" fill="${W}" text-anchor="middle"><text x="64" y="256">Stage</text><text x="150" y="256">Commit</text><text x="236" y="256">Push</text></g>`],
-    ["Your Own Agents", G, P, B, () => `<circle cx="150" cy="290" r="200" fill="${W}"/>` + [[-32, "codex", Y], [-11, "claude", W], [11, "copilot", Y], [32, "antigravity", W]].map(([a, m, c]) => `<g transform="rotate(${a} 150 290)"><path d="M141 120h18v170h-18z" fill="#e5b46c" stroke="${K}" stroke-width="3"/><circle cx="150" cy="92" r="35" fill="${c}" stroke="${K}" stroke-width="5"/>${`<image href="${mark[m]}" x="129" y="71" width="42" height="42" transform="rotate(${-a} 150 92)"/>`}</g>`).join("")],
-    ["Tonight", Y, K, R, () => `<path d="M196 34a92 92 0 1 0 62 152A104 104 0 0 1 196 34z" fill="${Y}" transform="translate(-28 0)"/>` + imp(124, 88, 3.9, R, W, K, "", 0.45) + star(46, 46, 15, W) + star(262, 48, 20, P) + star(34, 212, 12, P) + star(112, 26, 9, Y) + `<path d="M0 238h300v32H0z" fill="${G}"/>`]
-  ];
-  document.querySelectorAll("#grid .lbl").forEach((el, i) => {
-    const [t, fr, fi, bn, pic] = L[i];
-    const tc = bn === Y ? K : W;
-    el.insertAdjacentHTML("afterbegin", `<svg viewBox="0 0 360 440" aria-hidden="true" style="--c2:${fr === Y ? R : Y}">
-   <rect width="360" height="440" fill="${W}"/><rect x="9" y="9" width="342" height="422" fill="${fr}"/>
-   <clipPath id="c${i}"><rect x="30" y="30" width="300" height="270"/></clipPath><g clip-path="url(#c${i})"><g transform="translate(30 30)"><rect width="300" height="270" fill="${fi}"/>${pic()}</g></g>
-   <rect class="off" x="30" y="30" width="300" height="270" fill="none" stroke="${K}" stroke-width="5"/>
-   <path d="M18 312h324l-16 46 16 46H18l16-46z" fill="${K}" class="off" transform="translate(4 4)"/><path d="M18 312h324l-16 46 16 46H18l16-46z" fill="${bn}"/>
-   <text x="180" y="${t.length > 12 ? 368 : t.length > 8 ? 371 : 375}" text-anchor="middle" font-family="Rozha One" font-size="${t.length > 12 ? 33 : t.length > 8 ? 41 : 52}" fill="${tc}">${t}</text>
-   ${[[22, 22], [338, 22], [22, 418], [338, 418]].map(([x, y]) => `<use href="#l-ros" x="${x}" y="${y}" fill="${W}"/>`).join("")}
-   </svg>`);
-  });
-})();
+  const root = document.documentElement;
+  const $ = (selector) => document.querySelector(selector);
+  const $$ = (selector) => [...document.querySelectorAll(selector)];
+  const icon = (name) => `<svg class="i" aria-hidden="true"><use href="assets/icons.svg#${name}"/></svg>`;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const phone = matchMedia("(max-width: 819px), (max-aspect-ratio: 1/1)");
+  const barFolds = matchMedia("(max-width: 860px), (max-height: 520px)");
+  let office = null;
 
-(() => {
-  // The sample Needs you list
-  const words = ["Nothing", "One thing", "Two things", "Three things", "Four things", "Five things"].map((w, i) => w + "<br>" + (i < 2 ? "needs" : "need") + " you.");
-  let shown = 5;
-  const items = [...document.querySelectorAll(".item")], num = document.getElementById("num"), count = document.getElementById("count"), hint = document.getElementById("hint"), reset = document.getElementById("reset");
-  const needs = document.getElementById("needs");
-  function open(it) {
-    // Animate decisions, not the initial collapse above a Download fragment.
-    if (needs.classList.contains("interactive")) needs.classList.add("animate");
-    items.forEach((i) => {
-      const o = i === it;
-      i.classList.toggle("open", o);
-      i.querySelector(".panel").inert = !o;
-      i.querySelector(".row").setAttribute("aria-expanded", o);
-    });
-  }
-  function tally(result) {
-    const n = items.filter((i) => !i.classList.contains("done")).length;
-    needs.dataset.left = n;
-    count.textContent = n;
-    if (shown !== n) {
-      shown = n;
-      num.innerHTML = words[n];
-      num.classList.remove("swap");
-      void num.offsetWidth;
-      num.classList.add("swap");
-    }
-    hint.textContent = n === 5 ? "Sample list" : n ? "" : "All done";
-    reset.hidden = n === 5;
-    document.getElementById("sample-status").textContent = result + " " + n + " remaining.";
-  }
-  items.forEach((it, i) => {
-    const panel = it.querySelector(".panel");
-    panel.id = "sample-" + i;
-    it.querySelector(".row").setAttribute("aria-controls", panel.id);
-    it.querySelector(".row").onclick = () => {
-      if (!it.classList.contains("done")) open(it.classList.contains("open") ? null : it);
-    };
-    it.querySelectorAll(".act").forEach((b) => b.onclick = () => {
-      if (it.classList.contains("done")) return;
-      it.classList.add("done");
-      it.querySelector(".row").disabled = true;
-      it.querySelector(".out").textContent = it.dataset[b.dataset.d];
-      const next = items.find((i) => !i.classList.contains("done"));
-      open(next || null);
-      tally(it.querySelector(".what").textContent + ". " + it.dataset[b.dataset.d]);
-      (next ? next.querySelector(".row") : reset).focus();
-    });
-  });
-  reset.onclick = () => {
-    items.forEach((i) => {
-      i.classList.remove("done");
-      i.querySelector(".row").disabled = false;
-      i.querySelector(".out").textContent = "";
-    });
-    open(items[0]);
-    tally("Sample list reset.");
-    items[0].querySelector(".row").focus();
+  /* ---- panels ---- */
+  const press = (button) => {
+    for (const other of button.parentNode.children) other.setAttribute("aria-pressed", other === button);
   };
-  open(items[0]);
-  for (const item of items) item.querySelector(".row").disabled = false;
-  needs.classList.add("interactive");
+  // Each group of buttons shows one of the choices next to it.
+  const choose = (group, change) => {
+    $(group).addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      press(button);
+      change(button.value);
+    });
+  };
+  const show = (stack, name) => {
+    for (const choice of $(stack).children) choice.classList.toggle("on", choice.dataset.for === name);
+  };
+  const answer = (row, texts, then) => {
+    $(row).addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      const out = $(row + "-say");
+      out.textContent = texts[button.value];
+      out.hidden = false;
+      $(row).hidden = true;
+      out.focus({ preventScroll: true });
+      if (button.value === "yes") then?.();
+    });
+  };
+
+  function setRole(role) {
+    $("#watches").classList.toggle("contributor", role === "contributor");
+    show("#role-say", role);
+    office?.role(role === "contributor" ? 2 : 4);
+  }
+  choose("#roles", setRole);
+
+  let level = 1;
+  function setLevel(value) {
+    level = Number(value);
+    show("#level-say", value);
+    office?.level(level);
+  }
+  choose("#levels", setLevel);
+  choose("#files", (value) => show("#code", value));
+  choose("#seconds", () => {});
+
+  const look = {};
+  $("#says").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.value) look[button.value] = !look[button.value];
+    else for (const name in look) look[name] = false;
+    for (const other of $$("#says button[aria-pressed]")) other.setAttribute("aria-pressed", !!look[other.value]);
+    office?.paint(look);
+  });
+
+  answer("#keep", { yes: "Kept. It is in your project now.", no: "Skipped. It will remember that." });
+  answer("#approve", { yes: "Done. The fix is in, and Ravi has an answer.", no: "OK. They wait here for you." }, () => office?.cheer());
+
+  const toss = $("#toss"), tossSay = $("#toss-say");
+  toss.addEventListener("click", () => {
+    if (!office || toss.getAttribute("aria-disabled") === "true") return;
+    office.toss();
+    toss.setAttribute("aria-disabled", "true");
+    tossSay.textContent = "The box is gone.";
+  });
+  const freshBox = () => {
+    toss.removeAttribute("aria-disabled");
+    tossSay.textContent = "Here is a new one.";
+  };
+
+  const names = ["Fix the login test", "Upgrade React", "Answer issue 301", "Write the release notes", "Find the memory leak", "Check every link", "Resize the images", "Translate to Malayalam", "Remove old flags", "Add a CSV export", "Move to pnpm", "Explain that crash", "Make search faster", "Clean up the tests", "Draft the changelog", "Dark mode for invoices"];
+  const marks = ["codex", "claude", "copilot"];
+  const MOST = 70;
+  let made = 0, running = 6;
+  function addRow() {
+    const jobs = $("#jobs");
+    jobs.insertAdjacentHTML("afterbegin", `<div>${icon(marks[made % 3])}${names[made++ % names.length]}${icon("i-loader-circle")}</div>`);
+    while (jobs.children.length > 6) jobs.lastChild.remove();
+  }
+  for (let i = 0; i < 5; i++) addRow();
+  function addJob() {
+    if (running >= MOST) return;
+    office?.join();
+    $("#n").textContent = ++running;
+    addRow();
+    if (running >= MOST) for (const button of $$("#more button")) button.setAttribute("aria-disabled", "true");
+  }
+  $("#more").addEventListener("click", (event) => {
+    const count = Number(event.target.closest("button")?.value ?? 0);
+    for (let i = 0; i < count; i++) setTimeout(addJob, still.matches ? 0 : i * 110);
+  });
+
+  new IntersectionObserver((entries) => $("#bars").classList.toggle("go", entries[0].isIntersecting), { threshold: 0.6 }).observe($("#bars"));
+
+  const agent = navigator.userAgent;
+  const mine = /Android|iPhone|iPad/.test(agent) ? null : /Mac/.test(agent) ? "mac" : /Win/.test(agent) ? "win" : /Linux/.test(agent) ? "linux" : null;
+  if (mine) $(`#os [data-os=${mine}]`).classList.add("me");
+
+  /* ---- camera stops, one for each section ----
+     t: what to look at, d: distance, az and el: angles, bg: page colour, n: night,
+     sx and sy: how far to move the subject from the centre of a wide window,
+     room: how far to step back on a phone. */
+  const stops = {
+    top: { t: [0, 0.6, -0.2], d: 55, az: 36, el: 30, bg: "#c9efe3", sx: 0.19, sy: -0.075, room: 1.46 },
+    post: { t: [-5, 1.7, -4.1], d: 14, az: 27, el: 25, bg: "#bfe2f6" },
+    role: { t: [-7.6, 1.75, -1.7], d: 14, az: 66, el: 17, bg: "#ffe39a" },
+    bench: { t: [0.2, 1.15, -4.4], d: 14, az: 33, el: 21, bg: "#ffdcae" },
+    check: { t: [-4.8, 1, 2.2], d: 14.5, az: 12, el: 17, bg: "#f9ccd6" },
+    level: { t: [-1.75, 1.1, 3.7], d: 15.5, az: 10, el: 20, bg: "#c4ecd2", room: 0.96 },
+    race: { t: [4.5, 0.9, -3.6], d: 18.5, az: 34, el: 27, bg: "#1d2548", n: 1, room: 1.42 },
+    paint: { t: [0, 0.9, 0.2], d: 38, az: 30, el: 27, bg: "#d5d0f7", sx: 0.18, room: 1.72 },
+    glass: { t: [1.2, 1.3, 1.4], d: 14.5, az: 30, el: 20, bg: "#c4ecd2" },
+    crowd: { t: [0, 0.2, 0.6], d: 43, az: 24, el: 44, bg: "#d5d0f7", sx: 0.175, room: 1.62 },
+    desk: { t: [5.7, 1.35, 3], d: 14.5, az: 14, el: 13, bg: "#ffe39a" },
+    get: { t: [0, 0.6, 0], d: 52, az: 56, el: 28, bg: "#c9efe3", sx: 0.19, room: 1.42 },
+  };
+  const sections = $$("main > section");
+  const keys = sections.map((section) => stops[section.id]);
+  const index = (id) => sections.findIndex((section) => section.id === id);
+  const starts = [], ends = []; // scroll positions where each stop begins and ends
+  let view = 0, wide = 0;
+
+  // Find where each panel sits best. Links to a section, scroll snapping and the camera all use that position.
+  function measure() {
+    if (!root.classList.contains("room")) {
+      for (const section of sections) section.style.scrollMarginTop = barFolds.matches && root.classList.contains("folds") ? "78px" : "20px";
+      return;
+    }
+    // A phone's address bar changes the height while you scroll. Ignore that, or the page would jump.
+    if (innerWidth !== wide || Math.abs(innerHeight - view) > 130) { wide = innerWidth; view = innerHeight; }
+    const top = barFolds.matches ? 80 : 24;
+    const tall = $("#c").clientHeight || view;
+    sections.forEach((section, i) => {
+      const box = section.getBoundingClientRect();
+      const panel = section.firstElementChild.getBoundingClientRect();
+      const inside = panel.top - box.top;
+      let rest = 0;
+      if (i && phone.matches) rest = Math.min(box.height - view, inside - top);
+      else if (i) rest = panel.height + 2 * top > view ? inside - top : (box.height - view) / 2;
+      section.style.scrollMarginTop = -rest + "px";
+      starts[i] = box.top + scrollY + rest;
+      ends[i] = Math.max(starts[i], box.bottom + scrollY - view);
+      if (!phone.matches) return;
+      // On a phone, put the scene in the space that the text leaves free.
+      const from = i ? top - 8 : inside + panel.height + 8;
+      const to = i ? Math.max(from + 60, inside - rest - 8) : Math.max(view - 14, from + 60);
+      keys[i].my = 0.5 - (from + to) / 2 / tall;
+      keys[i].fit = Math.min(2.2, Math.max(1, (0.4 * tall) / (to - from))) * (keys[i].room ?? 1.1);
+    });
+    office?.wake();
+  }
+  function at() {
+    if (scrollY <= starts[0]) return 0;
+    for (let i = 0; i < starts.length - 1; i++) if (scrollY < starts[i + 1]) return i + (scrollY - starts[i]) / (starts[i + 1] - starts[i]);
+    return starts.length - 1;
+  }
+  const near = (id, distance) => Math.abs(at() - index(id)) < distance;
+
+  // The browser goes to #get before the panels are measured, so go there once more.
+  let moved = false;
+  for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(type, () => { moved = true; }, { passive: true, once: true });
+  function settle() {
+    measure();
+    const target = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+    if (target && !moved) target.scrollIntoView({ behavior: "instant", block: "start" });
+  }
+
+  // The browser moves one stop for each quick swipe, but springs back after a slow drag. Move on after those, too.
+  let drag = null, touches = 0;
+  // The browser may still be springing back, so check the position again once the page is at rest.
+  function goTo(top) {
+    const touch = touches, behavior = still.matches ? "instant" : "smooth";
+    let last = scrollY, since = performance.now();
+    if (!still.matches) scrollTo({ top, behavior });
+    requestAnimationFrame(function check(now) {
+      if (touch !== touches) return;
+      if (scrollY !== last) { last = scrollY; since = now; }
+      if (now - since < 160) requestAnimationFrame(check);
+      else if (Math.abs(scrollY - top) > 2) scrollTo({ top, behavior });
+    });
+  }
+  addEventListener("touchstart", (event) => {
+    touches++;
+    const zoomed = window.visualViewport?.scale > 1.01;
+    drag = office && phone.matches && !zoomed && event.touches.length === 1 ? { from: scrollY, y: event.touches[0].clientY, time: event.timeStamp } : null;
+  }, { passive: true });
+  addEventListener("touchend", (event) => {
+    if (!drag) return;
+    const { from, y, time } = drag;
+    drag = null;
+    const moved = y - event.changedTouches[0].clientY;
+    const quick = Math.abs(moved) / (event.timeStamp - time) > 0.9;
+    if (quick || Math.abs(moved) < 60 || Math.abs(scrollY - from) < 20) return;
+    // Only from the edge of a stop. Going back into a tall panel shows its end.
+    const edges = moved > 0 ? ends : starts;
+    const i = edges.findIndex((edge) => Math.abs(edge - from) < 5);
+    const top = moved > 0 ? starts[i + 1] : ends[i - 1];
+    if (i >= 0 && top !== undefined) goTo(top);
+  }, { passive: true });
+  addEventListener("touchcancel", () => { drag = null; }, { passive: true });
+
+  /* ---- labels on the wide view of the office ---- */
+  const pins = $$(".pin");
+  let drawn = 0;
+  function frame(scene) {
+    if (++drawn === 30) idle();
+    const on = at() < 0.22;
+    $("#pins").classList.toggle("off", !on);
+    if (!on) return;
+    for (const pin of pins) {
+      const [x, y] = scene.project(...pin.dataset.at.split(",").map(Number));
+      pin.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+    }
+  }
+
+  // If nothing moves for eight seconds, the office goes to night work. On a phone, only where
+  // there is room for the message.
+  function idle() {
+    let timer, on = false;
+    const hush = $("#hush");
+    function back() {
+      if (on) {
+        on = false;
+        office.night(0);
+        setTimeout(() => { if (!on) hush.classList.remove("on"); }, phone.matches ? 0 : 2600);
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (still.matches || document.hidden || ((phone.matches || barFolds.matches) && (at() > 0.1 || view < 760)) || near("race", 0.6) || (at() > 0.5 && (look.dark || near("level", 0.6)))) return;
+        on = true;
+        office.night(1);
+        hush.innerHTML = icon("i-moon") + "Quiet time. It tests an improvement.";
+        hush.classList.add("on");
+      }, 8000);
+    }
+    for (const type of ["pointermove", "pointerdown", "scroll", "keydown", "touchstart"]) addEventListener(type, back, { passive: true });
+    back();
+  }
+
+  /* ---- start ---- */
+  measure();
+  try {
+    if (!root.classList.contains("room")) throw Error("the page started without it");
+    office = window.Office.start($("#c"), keys, {
+      at,
+      frame,
+      phone: () => phone.matches,
+      levelAt: index("level"),
+      press: () => { if ($("#approve").hidden) office.cheer(); else $("#approve [value=yes]").click(); },
+      fresh: freshBox,
+    });
+    document.body.classList.add("ready");
+  } catch (error) {
+    console.info("Showing the page without 3D:", error.message);
+    root.classList.remove("room");
+    document.body.removeAttribute("style");
+  }
+  settle();
+  document.fonts?.ready.then(settle);
+  addEventListener("load", settle);
+  addEventListener("resize", measure);
+  const watch = new ResizeObserver(measure);
+  for (const section of sections) watch.observe(section.firstElementChild);
 })();
