@@ -1591,7 +1591,9 @@ class Session:
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
                     error = copilot_adapter.response_failure(text)
-                    if error and self.copilot_retrying:
+                    # Execution failures were already explicit provider diagnostics
+                    # before retry notices were added. They need no preceding notice.
+                    if error and (self.copilot_retrying or text.lstrip().startswith("Error: Execution failed:")):
                         self.pending_retry_error = error
                         return
                     if not error and text.lstrip().startswith("Error: Execution failed:"):
@@ -1607,7 +1609,10 @@ class Session:
                 named = isinstance(message_id, str) and bool(message_id)
                 if named:
                     event["message_id"] = message_id
-                same_block = not self.after_progress or message_id != self.current_message_id
+                # A tool or thought can arrive between a failed retry and a late
+                # fragment. Only a fresh answer may supersede that failure.
+                same_block = (not self.after_progress or message_id != self.current_message_id
+                              or self.copilot_retrying or self.pending_retry_error is not None)
                 continuing_message = named and message_id in self.message_texts and same_block
                 if continuing_message:
                     # A late delta belongs to its original message, even after the final answer starts.
