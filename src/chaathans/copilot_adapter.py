@@ -297,7 +297,7 @@ def private_launch(cli, directory, project, background, extensions):
                          (not background and extensions.get("search_project_chats"), "search_project_chats")):
         if active:
             workspace_tools.append(tool)
-    if extensions.get("pr_tests"):
+    if extensions.get("pr_tests") or extensions.get("pr_files"):
         workspace_tools.append("read_pr_file")
     for server in internal:
         if workspace_tools:

@@ -292,7 +292,7 @@ def write_reply(path, response):
     os.replace(temp, path.with_suffix(".reply"))
 
 
-async def serve_turn(directory, emit, *, host_calls=True, experiment_command=None, task_workspace=False, checkout_root=None, pr_tests=False, proposal_requests=False):
+async def serve_turn(directory, emit, *, host_calls=True, experiment_command=None, task_workspace=False, checkout_root=None, pr_tests=False, pr_files=False, proposal_requests=False):
     """Only the workspace MCP and the host can access this session's private inbox."""
     inbox = Path(directory) / "workspace-proposals"
     workers = set()
@@ -311,6 +311,8 @@ async def serve_turn(directory, emit, *, host_calls=True, experiment_command=Non
         patterns.append("*.checkout")
     if pr_tests:
         patterns.extend(["*.prtests", "*.prfile", "*.frozen"])
+    elif pr_files:
+        patterns.append("*.prfile")
     test_lock = asyncio.Lock()
 
     async def answer(path, arguments):
@@ -374,11 +376,11 @@ async def serve_turn(directory, emit, *, host_calls=True, experiment_command=Non
 
 
 @contextlib.asynccontextmanager
-async def handle_calls(directory, emit, enabled, *, experiment_command=None, task_workspace=False, checkout_root=None, pr_tests=False, proposal_requests=False):
+async def handle_calls(directory, emit, enabled, *, experiment_command=None, task_workspace=False, checkout_root=None, pr_tests=False, pr_files=False, proposal_requests=False):
     inbox = Path(directory) / "workspace-proposals"
     # Some ACP launches have no workspace MCP server (e.g. a registered read-only agent).
     proposal_requests = proposal_requests and inbox.is_dir()
-    if not (enabled or experiment_command or task_workspace or pr_tests or proposal_requests):
+    if not (enabled or experiment_command or task_workspace or pr_tests or pr_files or proposal_requests):
         yield
         return
     for pattern in ("*.task", "*.memory", "*.watch", "*.peer", "*.search", "*.interface", "*.customization", "*.pages", "*.browser", "*.terminal", "*.checkout", "*.experiment", "*.prtests", "*.prfile", "*.frozen", "*.title", "*.visual", "*.reply", "*.reply-part"):
@@ -392,10 +394,10 @@ async def handle_calls(directory, emit, enabled, *, experiment_command=None, tas
         (inbox / "peer-enabled").touch(mode=0o600)
     if experiment_command:
         (inbox / "experiment-active").touch(mode=0o600)
-    if pr_tests:
+    if pr_tests or pr_files:
         (inbox / "pr-tests-active").touch(mode=0o600)
     server = asyncio.create_task(serve_turn(directory, emit, host_calls=enabled, experiment_command=experiment_command, task_workspace=task_workspace,
-                                            checkout_root=checkout_root, pr_tests=pr_tests, proposal_requests=proposal_requests))
+                                            checkout_root=checkout_root, pr_tests=pr_tests, pr_files=pr_files, proposal_requests=proposal_requests))
     try:
         yield
     finally:

@@ -2116,6 +2116,7 @@ class Host:
             if run.get("native_command") and not extensions.get("native_owner_tools"):
                 self.finish(run, "blocked", "Native commands need an owner turn in a native workspace.")
                 return
+            pinned_feedback = None
             verified_pr_inputs = None
             review_packet_inputs = None
             frozen_review_files = None
@@ -2131,6 +2132,14 @@ class Host:
                 verified_pr_inputs = pr_review_source.original_records(captured)
                 if len(verified_pr_inputs) != len(captured):
                     raise Problem(409, "The saved PR inputs do not match their verified source.")
+                # Contributor feedback may have only changed files. Bind additional
+                # reads to this verified snapshot without granting test execution.
+                if run.get("origin") == "watch" and run.get("github_work") == "feedback_fix":
+                    source = orchestration.source_record(store, run)
+                    if (source.get("remote_kind") == "pr" and source.get("repository")
+                            and source.get("watch_id") == run.get("watch_id") and not run.get("review_of")):
+                        pinned_feedback = {"repository": source["repository"], "revision": source["revision"]}
+                        extensions["pr_files"] = True
             elif run.get("review_of") and not run.get("helper_of"):
                 packet_inputs, verified = review_sources.packet_files(store.directory, run["review_digest"])
                 if verified:
@@ -2335,11 +2344,13 @@ class Host:
                     return page
                 if kind == "read_pr_file":
                     owner = store.get("run", run["review_of"]) if run.get("review_of") else run
-                    if not extensions.get("pr_tests") or not owner.get("source_run_id") or stop.is_set():
+                    if (not owner.get("source_run_id") or stop.is_set()
+                            or store.get("run", identifier)["status"] != "running"
+                            or not (pinned_feedback or extensions.get("pr_tests"))):
                         return {"error":"This session has no active pinned PR source."}
                     from . import pr_checks
-                    sensor = orchestration.source_record(store, owner)
-                    return await asyncio.to_thread(pr_checks.read_pinned_file, sensor, event["arguments"])
+                    source = pinned_feedback or orchestration.source_record(store, owner)
+                    return await asyncio.to_thread(pr_checks.read_pinned_file, source, event["arguments"])
                 if kind == "run_pr_tests":
                     if not extensions.get("pr_tests") or store.get("run", identifier)["status"] != "running":
                         return {"error": "PR tests are available during an active maintainer review."}
