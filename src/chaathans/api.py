@@ -24,7 +24,7 @@ from . import elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
 from .drafts import decide_draft, decide_project_files, preserve_recovery_fork
-from .host import BUSY, Host
+from .host import Host
 from .native_date_repair import repair_native_dates
 from .models import (
     GitHubDraftFeedback,
@@ -821,22 +821,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             delta["archived_at"] = None
             if current.get("archive_reason"):
                 delta["archive_reason"] = None
-        if delta.get("project_id"):
-            db().get("project", delta["project_id"])
-        if "project_id" in delta and any(
-            r["status"] in BUSY for r in db().items("run", chat_id=identifier)
-        ):
-            raise Problem(409, "Wait for the active turn before changing this chat's project.")
-        if "project_id" in delta and delta["project_id"] != current.get("project_id") and goals.open_goal(db(), identifier):
-            raise Problem(409, "Finish or cancel this chat's goal before moving it.")
-        if ("project_id" in delta and delta["project_id"] != current.get("project_id")
-                and goals.has_work(db(), "tonight", identifier, {"scheduled", "queued"})):
-            raise Problem(409, "Finish or cancel this chat's Tonight plan before moving it.")
-        if "project_id" in delta and (source := current.get("native_import")):
-            if source.get("scope_project_id") and delta["project_id"] != source["scope_project_id"]:
-                raise Problem(403, "This registered adapter's chat belongs to its trusted project.")
-            project = db().get("project", delta["project_id"]) if delta["project_id"] else None
-            delta["native_import"] = native_history.mapped_import({**source, "destination":"project" if project else "standalone"}, project)
+        if "project_id" in delta:
+            chat_lifecycle.check_move(db(), current, delta)
         if "title" in delta and not delta["title"]:
             raise Problem(422, "Enter a chat title.")
         if "title" in delta:

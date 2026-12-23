@@ -2215,7 +2215,7 @@ class Host:
                     if isinstance(current, str):
                         self.catalogs.remember(provider_row.get("catalog_revision"), current, authority == "review", options)
                 if kind == "task_workspace":
-                    from . import task_workspace, serpapi_plugin
+                    from . import chat_projects, task_workspace, serpapi_plugin
                     from .github_source import SourceError
                     if not extensions.get("task_workspace") or stop.is_set() or store.get("run", identifier)["status"] != "running":
                         return {"error":"This task workspace is inactive."}
@@ -2227,10 +2227,21 @@ class Host:
                             any(serpapi_plugin.is_builtin_server(s) for s in extensions.get("mcp_servers", []))) else None
                         connections = task_connections.configured(store.directory, builtin) if online else {}
                         async with lock:
-                            if stop.is_set():
+                            if stop.is_set() or store.get("run", identifier)["status"] != "running":
                                 return {"error":"The run stopped."}
-                            return await task_workspace.execute(store, chat["id"], event["arguments"], online=online, connections=connections, emit=emit)
-                    except (OSError, RuntimeError, ValueError, TimeoutError, SourceError) as exc:
+
+                            async def project_action(args, area):
+                                return await chat_projects.handle(store, run, args, area, owner=bool(owner_turn), ask=ask)
+
+                            args = event["arguments"]
+                            result = await task_workspace.execute(
+                                store, chat["id"], args, online=online, connections=connections, emit=emit,
+                                project_action=project_action,
+                            )
+                            if args["action"] == "info":
+                                result.update(chat_projects.info(store, run, owner=bool(owner_turn)))
+                            return result
+                    except (OSError, RuntimeError, ValueError, TimeoutError, SourceError, Problem) as exc:
                         return {"error":str(exc) or type(exc).__name__}
                 if kind == "tool_image":
                     from .browser_evidence import store_image
