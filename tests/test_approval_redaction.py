@@ -1,7 +1,64 @@
 """Regression cases for the permission evidence retained by the ACP transport."""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
-from chaathans.acp_transport import RedactedTool, redact_payload
+from chaathans.acp_transport import Connection, RedactedTool, redact_payload
+from chaathans.agent_runtime import Session
+
+
+@pytest.mark.parametrize("method", ["resume", "load"])
+def test_redaction_routes_updates_to_the_exact_restored_session(tmp_path, method):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        stream = asyncio.StreamReader()
+        session.conn = Connection(SimpleNamespace(stdout=stream), session.notify, None, credential="fixture")
+        session.conn.send = AsyncMock()
+        session.emit = AsyncMock()
+        stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+        caps = {"resume_session": method == "resume", "load_session": method == "load"}
+        await session.restore_session("fixture-one", {}, caps, session.emit)
+        session.expected_permission = "default"
+        session.conn._prompt_response = asyncio.get_running_loop().create_future()
+        for sid, mode in [("[redacted]-one", "bypassPermissions"), ("fixture-one", "acceptEdits")]:
+            update = {"sessionUpdate": "current_mode_update", "currentModeId": mode}
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                         "params": {"sessionId": sid, "update": update}}).encode() + b"\n")
+        stream.feed_eof()
+        await session.conn.reader
+        assert session.reported_permission == "acceptEdits"
+        assert session.conn.send.await_count == 2
+        session.conn.send.assert_awaited_with({"method": "session/cancel", "params": {"sessionId": "fixture-one"}})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["tool_call", "tool_call_update"])
+def test_redaction_denies_cached_diff_at_session_boundary(tmp_path, kind):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock()
+        session.worker = True
+        request = {"sessionId": "s", "toolCall": {"toolCallId": "t"},
+                   "options": [{"optionId": "ok", "kind": "allow_once"}]}
+        assert (await session.handle_request("session/request_permission", request))["outcome"]["outcome"] == "selected"
+        message = {"method": "session/update", "params": {"sessionId": "s", "update": {
+            "sessionUpdate": kind, "toolCallId": "t", "kind": "edit", "title": "Edit notes",
+            "content": [{"type": "diff", "path": "notes", "newText": "fixture value"}],
+        }}}
+        await session.notify("session/update", redact_payload(message, "params", None, "fixture"))
+        assert session.tool_calls["t"]["redacted"]
+        assert "fixture value" not in str(session.emit.await_args_list)
+        denied = await session.handle_request("session/request_permission", request)
+        assert denied == {"outcome": {"outcome": "cancelled"}}
+        session.ask.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("kind", ["tool_call", "tool_call_update"])

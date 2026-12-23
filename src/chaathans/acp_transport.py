@@ -189,6 +189,7 @@ class Connection:
         self.credentials = (credential,) if isinstance(credential, str) else tuple(credential or ())
         self.sequence = 0
         self.pending = {}
+        self._restored_session = None
         self._prompt_response = None
         self.serving = set()
         self.elicitations = {}
@@ -213,6 +214,8 @@ class Connection:
     async def request(self, method, params, timeout=60):
         if self.failure:
             raise self.failure
+        if method in ("session/resume", "session/load", "session/new"):
+            self._restored_session = None if method == "session/new" else params.get("sessionId")
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
@@ -297,11 +300,22 @@ class Connection:
                 request_method, result = (None, None)
                 if "method" not in msg:
                     request_method, result = self.pending.get(msg.get("id"), (None, None))
+                # Match the exact host-supplied ID before redaction. Distinct
+                # sessions can have the same scrubbed ID. Never route by it.
+                restored = self._restored_session
+                routing = (restored is not None and msg.get("method") == "session/update"
+                           and "id" not in msg and isinstance(msg.get("params"), dict))
+                if routing and msg["params"].get("sessionId") != restored:
+                    continue
                 if msg.get("method") != "$/cancel_request" or "id" in msg:
                     for field in ("params", "error", "result"):
                         if field in msg:
                             for secret in self.credentials:
                                 msg[field] = redact_payload(msg, field, request_method, secret)
+                if routing:
+                    # Only the local envelope gets this value. The update
+                    # itself, including nested session IDs, stays scrubbed.
+                    msg["params"]["sessionId"] = restored
                 if "method" in msg:
                     if "id" in msg:
                         task = asyncio.create_task(self.serve(msg))
