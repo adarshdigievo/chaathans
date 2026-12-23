@@ -315,6 +315,8 @@ def account_tag(identity):
 
 def allowance_identity(provider, auth=None):
     """Opaque cache binding. Never open a credential file or return an account identifier."""
+    if os.name == "nt" and provider == "codex":
+        acp_allowance.recover_windows_probe(codex_auth_file())
     cli = executable(provider)
     if provider == "copilot":
         from .copilot_adapter import native_binary

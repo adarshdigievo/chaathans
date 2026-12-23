@@ -37,6 +37,9 @@ jobs:
         with:
           version: '0.13.9'
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
+      - name: Check SDK cleanup after the usage wrapper exits
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/test_footer_allowance.py -k probe_stops_group
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py

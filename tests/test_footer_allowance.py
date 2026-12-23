@@ -142,6 +142,83 @@ def test_probe_does_not_remove_unknown_folders(tmp_path):
     assert sentinel.read_text() == "keep"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link recovery")
+def test_signout_reclaims_only_abandoned_probe(tmp_path, monkeypatch):
+    auth = tmp_path / "auth.json"
+    auth.write_text("fixture only")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(agent_runtime, "executable", lambda provider: None)
+    with acp_allowance.windows_probe_path(tmp_path) as home:
+        link = Path(home) / "auth.json"
+        link.hardlink_to(auth)
+        auth.unlink()
+        assert agent_runtime.allowance_identity("codex") is None
+        assert link.exists()  # The live lease must win.
+    assert agent_runtime.allowance_identity("codex") is None
+    assert not link.parent.exists() and not auth.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows probe staging")
+def test_probe_disk_operations_do_not_block_host(tmp_path, monkeypatch):
+    import threading
+    from chaathans import windows_data
+
+    calls = []
+    host = threading.get_ident()
+
+    def record(function):
+        def wrapped(*args, **kwargs):
+            calls.append((function.__name__, threading.get_ident()))
+            return function(*args, **kwargs)
+        return wrapped
+
+    async def exercise():
+        async with acp_allowance.probe_directory(tmp_path) as folder:
+            assert Path(folder).is_dir()
+            with pytest.raises(OSError):
+                with acp_allowance.windows_probe_path(tmp_path):
+                    pytest.fail("Lost lease")
+
+    monkeypatch.setattr(os, "fsync", record(os.fsync))
+    monkeypatch.setattr(windows_data, "remove_stage", record(windows_data.remove_stage))
+    asyncio.run(exercise())
+    assert {name for name, _ in calls} == {"fsync", "remove_stage"}
+    assert all(thread != host for _, thread in calls)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows staging cancellation")
+def test_cancel_while_publishing_releases_slot(tmp_path, monkeypatch):
+    import threading
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        resume = threading.Event()
+
+        def slow_sync(fd):
+            loop.call_soon_threadsafe(entered.set)
+            assert resume.wait(5)
+
+        async def stage():
+            async with acp_allowance.probe_directory(tmp_path):
+                pytest.fail("Cancelled probe ran")
+
+        monkeypatch.setattr(os, "fsync", slow_sync)
+        task = asyncio.create_task(stage())
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            task.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not (tmp_path / ".chaathans-usage" / "probe").exists()
+        async with acp_allowance.probe_directory(tmp_path) as fresh:
+            assert Path(fresh).is_dir()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows hard-link volume")
 def test_login_staging_uses_resolved_file_and_directory(tmp_path, monkeypatch):
     original = tmp_path / "auth.json"
@@ -235,6 +312,55 @@ def test_oversized_usage_output_cannot_block_process_teardown(tmp_path, monkeypa
             pytest.fail("Oversized stdout blocked quota probe cleanup")
         assert await task is None
         assert len(children) == 1 and children[0].returncode is not None
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process group cleanup")
+def test_probe_stops_group_even_after_wrapper_exit(tmp_path, monkeypatch):
+    import fcntl
+
+    # A separate lock avoids treating an already reaped or zombie child as alive.
+    ready = tmp_path / "ready"
+    lock = tmp_path / "child.lock"
+    spawn = asyncio.create_subprocess_exec
+
+    async def probe(*argv, **kwargs):
+        child = """
+import fcntl, sys, time
+from pathlib import Path
+with open(sys.argv[1], "w") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    Path(sys.argv[2]).touch()
+    time.sleep(6)
+"""
+        wrapper = """
+import subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, "-I", "-c", *sys.argv[1:]],
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+for _ in range(200):
+    if Path(sys.argv[3]).exists():
+        break
+    time.sleep(0.01)
+print('{"five_hour":{"utilization":23}}')
+"""
+        process = await spawn(sys.executable, "-I", "-c", wrapper, child, str(lock), str(ready), **kwargs)
+        await process.wait()
+        return process
+
+    async def exercise():
+        result = await acp_allowance.inspect("claude", "fake", sys.executable, tmp_path, dict(os.environ), None)
+        assert result["windows"][0]["remaining_percent"] == 77 and ready.exists()
+        with lock.open() as stream:
+            for _ in range(100):
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    await asyncio.sleep(0.01)
+        pytest.fail("SDK process still owns the lock")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
     asyncio.run(exercise())
