@@ -7,7 +7,8 @@ from chaathans import chat_projects
 from chaathans.store import Store
 
 
-def test_schedule_checks_created_directory_identity_after_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", ["replacement", "reused_inode", "parent_checkout", "parent_worktree"])
+def test_schedule_checks_created_directory_identity_after_restart(tmp_path, monkeypatch, change):
     root = tmp_path / "projects"
     root.mkdir()
     monkeypatch.setattr(chat_projects, "projects_root", lambda: root)
@@ -35,10 +36,17 @@ def test_schedule_checks_created_directory_identity_after_restart(tmp_path, monk
         path = root / "Reports"
         save("First")
         assert (path / "First").is_dir()
-        path.rename(root / "Original")
-        path.mkdir()
+        if change == "parent_checkout":
+            (root / ".git").mkdir()
+        elif change == "parent_worktree":
+            (root / ".git").write_text("gitdir: fixture", encoding="utf-8")
+        else:
+            path.rename(root / "Original")
+            path.mkdir()
+            if change == "reused_inode":
+                monkeypatch.setattr(chat_projects, "folder_identity", lambda _: project["task_folder_id"])
         with pytest.raises(ValueError, match="managed project"):
             save("Second")
-        assert not list(path.iterdir())
+        assert not (path / "Second").exists()
     finally:
         store.close()

@@ -165,12 +165,14 @@ def test_pausing_a_schedule_while_staging_blocks_publication(tmp_path, monkeypat
     root = tmp_path / "projects"
     monkeypatch.setattr(chat_projects, "projects_root", lambda: root)
     path = root / "Reports"
-    path.mkdir(parents=True)
+    staged = root / "staged"
+    staged.mkdir(parents=True)
     with client(tmp_path / "state") as http:
         store = http.app.state.host.store
         chat = post(http, "/chats")["id"]
-        project_id = store.add("project", task_chat_id=chat, name=path.name, path=str(path),
-                               task_folder_id=chat_projects.folder_identity(path))["id"]
+        chat_projects.create(store, store.get("chat", chat), path.name, staged, move_chat=False)
+        project_id = store.items("project")[0]["id"]
+        original = list(path.iterdir())
         store.update("chat", chat, project_id=project_id)
         watch = store.add("watch", kind="schedule", chat_id=chat, project_id=project_id, enabled=True)
         run = store.add("run", origin="watch", chat_id=chat, project_id=project_id,
@@ -187,7 +189,7 @@ def test_pausing_a_schedule_while_staging_blocks_publication(tmp_path, monkeypat
         with pytest.raises(ValueError):
             asyncio.run(chat_projects.handle(store, run, request, tmp_path, owner=False, ask=None))
         assert not store.get("watch", watch["id"])["enabled"]
-        assert not list(path.iterdir())
+        assert list(path.iterdir()) == original
 
 
 @pytest.mark.parametrize("folder", [{"name": "../escape"}, {"name": ".git"}, {"name": "a", "source": "../outside"},

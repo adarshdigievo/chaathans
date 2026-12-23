@@ -27,6 +27,15 @@ def folder_identity(path):
     return f"{info.st_dev}:{info.st_ino}"
 
 
+def in_checkout(path):
+    return any(os.path.lexists(folder / ".git") for folder in (path, *path.parents))
+
+
+def project_marker(path, project):
+    # Filesystems may recycle the original directory ID after deletion.
+    return path / f".chaathans-project-{project['id']}"
+
+
 def destination(store, run, chat, *, owner):
     """Recheck the live project and schedule after copying, before publishing."""
     if not chat.get("project_id") or chat.get("archived"):
@@ -47,8 +56,9 @@ def destination(store, run, chat, *, owner):
                 or not (run.get("requested_schedule") or orchestration.watch_enabled(watch, project, preferences))):
             return None
     path = Path(project["path"])
+    marker = project_marker(path, project)
     if (path.parent == projects_root() and path.resolve() == path and path.is_dir()
-            and not os.path.lexists(path / ".git")
+            and not in_checkout(path) and not marker.is_symlink() and marker.is_file()
             and project.get("task_folder_id") == folder_identity(path)):
         return path
     return None
@@ -135,11 +145,12 @@ def move(store, chat, project, *, moving_run=None, new_project=False):
 def create(store, chat, name, staged, *, move_chat, moving_run=None):
     path = projects_root() / component(name)
     if (path.resolve() != path or not project_picker.selectable(path, store.directory)
-            or os.path.lexists(path) or project_lifecycle.by_folder(store, path)):
+            or in_checkout(path.parent) or os.path.lexists(path) or project_lifecycle.by_folder(store, path)):
         raise ValueError("This folder is unavailable. Choose a new name or move to an open project.")
     with store.transaction():
         project = store.add("project", name=name, path=str(path), mode="open", is_git=False,
                             task_chat_id=chat["id"], task_folder_id=folder_identity(staged))
+        project_marker(staged, project).touch(mode=0o600, exist_ok=False)
         result = {"project": name, "path": str(path), "moved": move_chat}
         if move_chat:
             result["active_schedules"] = move(store, chat, project, moving_run=moving_run, new_project=True)
@@ -215,7 +226,7 @@ async def handle(store, run, args, area, *, owner, ask):
         parent = destination(store, run, chat, owner=owner)
         if not parent or not args.get("folders"):
             raise ValueError("Choose folders in this chat's own managed project.")
-    if parent.resolve() != parent or not parent.is_dir():
+    if parent.resolve() != parent or not parent.is_dir() or in_checkout(parent):
         raise ValueError("The project directory is unavailable.")
     original = parent.stat()
     with tempfile.TemporaryDirectory(dir=projects_root(), prefix=".chaathans-") as temp:
