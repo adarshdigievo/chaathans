@@ -1048,8 +1048,23 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
         remarkPlugins={[remarkGfm]}
         components={{
           ...(copyCode && {pre: ResponseCodeBlock}),
-          img: ({ alt, src }) => typeof src === "string" && projectId ? <PreviewLink href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink> : <em>{alt || "Image attachment"}</em>,
-          a: ({ href, children }) => <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{children}</PreviewLink>,
+          img: ({ alt, src }) => typeof src === "string" && (chatId || projectId)
+            ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
+            : <em>{alt || "Image attachment"}</em>,
+          a: ({ href, children, node }) => {
+            // Keep each image's own preview and download outside the link.
+            const images: string[] = [];
+            function visit(child: NonNullable<typeof node>["children"][number]) {
+              if (child.type !== "element") return;
+              if (child.tagName === "img") images.push(String(child.properties.src ?? ""));
+              else child.children.forEach(visit);
+            }
+            node?.children.forEach(visit);
+            const destination = {href,run,chatId,projectId,messageId};
+            if (!images.length || (!chatId && !projectId)) return <PreviewLink {...destination}>{children}</PreviewLink>;
+            return <>{children}{href && !images.includes(href) &&
+              <PreviewLink {...destination} actionOnly>Open link</PreviewLink>}</>;
+          },
         }}
       >
         {children}
