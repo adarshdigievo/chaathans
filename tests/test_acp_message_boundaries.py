@@ -212,6 +212,7 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
             await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
         if case in {"current_after_tool", "current_after_thought"}:
             await chunk("!", "b")
+            assert events[-1].get("new_message") is False
         if case in {"tool", "thought", "recovery"}:
             await chunk("Clean answer")
         return {"stopReason": "cancelled" if case == "cancelled" else "end_turn"}
@@ -231,9 +232,52 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     assert not any("private" in event.get("text", "") for event in events)
 
 
+@pytest.mark.parametrize("case", ["indent", "no_space", "retry_boundary", "continuation_space"])
+def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def chunk(text, message=None):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": message,
+            "content": {"type": "text", "text": text},
+        }})
+
+    async def request(*args, **kwargs):
+        if case in {"indent", "no_space"}:
+            await chunk("    Error: Execution failed: example" if case == "indent" else "Error: Execution failed:example")
+            await chunk(" is an example.")
+        else:
+            await chunk("First", "a")
+            if case == "retry_boundary":
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Thinking"},
+                }})
+            await chunk("Info: Request failed due to a transient API error. Retrying...")
+            if case == "continuation_space":
+                await chunk(" ", "a")
+            await chunk("second", "a")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    if case == "retry_boundary":
+        assert events[-1]["new_message"] is True
+        assert "".join(session.text) == "second"
+    elif case == "continuation_space":
+        assert "".join(session.text) == "First second"
+    else:
+        assert "".join(session.text).endswith("example is an example.")
+
+
 @pytest.mark.parametrize("mode", [
     "exhausted", "wrapped", "wrapped_alone", "recovered", "quoted", "untagged", "split",
-    "retry_quote", "blank", "fallback", "tagged",
+    "retry_quote", "blank", "fallback", "tagged", "wrapped_blank", "wrapped_tagged_blank",
 ])
 def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -241,7 +285,7 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     retry = "Info: Request failed due to a transient API error. Retrying..."
     error = ("Error: Failed to get response from the AI model; retried 5 times "
              "(total retry wait time: 14.65 seconds) Last error: 502 Bad Gateway")
-    if mode in {"wrapped", "wrapped_alone"}:
+    if mode.startswith("wrapped"):
         error = error.replace("Error: ", "Error: Execution failed: ")
     events = []
 
@@ -252,6 +296,8 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         chunks = (retry, error if mode != "recovered" else "Reviewed successfully.")
         if mode == "wrapped_alone":
             chunks = (error,)
+        if mode in {"wrapped_blank", "wrapped_tagged_blank"}:
+            chunks = (error, "\n")
         if mode == "retry_quote":
             chunks = (retry, error, " ", "is the quoted warning.")
         if mode == "blank":
@@ -268,7 +314,7 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
             # Only an explicit answer frame distinguishes a quote from a raw
             # provider diagnostic immediately following a real retry notice.
             tagged = (mode == "quoted" or (mode == "retry_quote" and index > 0)
-                      or (mode == "tagged" and text == chunks[-1]))
+                      or (mode in {"tagged", "wrapped_tagged_blank"} and text == chunks[-1]))
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "messageId": "answer" if tagged else None,
                 "content": {"type": "text", "text": text},
@@ -282,10 +328,10 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
             asyncio.run(session.request_prompt([]))
         assert "private-provider-detail" not in str(failure.value)
         assert not events and not session.text
-    elif mode in {"exhausted", "wrapped", "wrapped_alone", "blank"}:
+    elif mode in {"exhausted", "blank"} or mode.startswith("wrapped"):
         with pytest.raises(AgentError, match="HTTP 502.*5 retries"):
             asyncio.run(session.request_prompt([]))
-        expected = [] if mode == "wrapped_alone" else ["notice"]
+        expected = [] if mode.startswith("wrapped_") else ["notice"]
         assert [e["type"] for e in events] == expected and not session.text
     else:
         asyncio.run(session.request_prompt([]))

@@ -1571,10 +1571,17 @@ class Session:
                 if self.conn is not None and not self.conn.prompt_open:
                     return
                 message_id = update.get("messageId")
-                if self.copilot_retrying and not text.strip():
+                named = isinstance(message_id, str) and bool(message_id)
+                # A pending failure keeps late fragments with their old message.
+                # A retry notice alone does not erase a tool or thought boundary.
+                same_block = (not self.after_progress or message_id != self.current_message_id
+                              or self.pending_retry_error is not None)
+                continuing_message = named and message_id in self.message_texts and same_block
+                if ((self.copilot_retrying or self.pending_retry_error is not None)
+                        and not text.strip() and not continuing_message):
                     self.record_progress()
                     return
-                if isinstance(message_id, str) and message_id and message_id not in self.message_texts:
+                if named and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that
                     # prefix, but never revive an old reply after a fresh ID appeared.
                     if message_id in self.prior_message_ids:
@@ -1593,10 +1600,11 @@ class Session:
                     error = copilot_adapter.response_failure(text)
                     # Execution failures were already explicit provider diagnostics
                     # before retry notices were added. They need no preceding notice.
-                    if error and (self.copilot_retrying or text.lstrip().startswith("Error: Execution failed:")):
+                    execution_failure = text.startswith("Error: Execution failed: ")
+                    if error and (self.copilot_retrying or execution_failure):
                         self.pending_retry_error = error
                         return
-                    if not error and text.lstrip().startswith("Error: Execution failed:"):
+                    if execution_failure:
                         self.provider_error = "Copilot could not complete the request. Retry this turn."
                         return
                     continuing = self.text and not self.after_progress
@@ -1606,16 +1614,11 @@ class Session:
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
                 event = {"type": "delta"}
-                named = isinstance(message_id, str) and bool(message_id)
                 if named:
                     event["message_id"] = message_id
-                # A tool or thought can arrive between a failed retry and a late
-                # fragment. Only a fresh answer may supersede that failure.
-                same_block = (not self.after_progress or message_id != self.current_message_id
-                              or self.copilot_retrying or self.pending_retry_error is not None)
-                continuing_message = named and message_id in self.message_texts and same_block
                 if continuing_message:
                     # A late delta belongs to its original message, even after the final answer starts.
+                    event["new_message"] = False
                     parts = self.message_texts[message_id]
                 else:
                     distinct = (self.after_progress or self.pending_retry_error is not None
