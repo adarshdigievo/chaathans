@@ -23,8 +23,16 @@ async function write(scope: string, files: DraftFile[]) {
   // A page reload can abort an IndexedDB transaction. Retain the user's removals
   // synchronously so the older database record cannot restore deleted chips.
   const desktop = window.chaathansDesktop;
+  const manifest = "chaathans.draft-file-keys." + scope;
+  let stale: string | null = null;
   if (!desktop?.writeDraftFiles) {
-    try { draftStorage.setItem("chaathans.draft-file-keys."+scope, JSON.stringify(files.map(f=>f.key))); } catch { /* IndexedDB may still be available. */ }
+    try {
+      draftStorage.setItem(manifest, JSON.stringify(files.map(f => f.key)));
+    } catch {
+      // Quota can block the new list while IndexedDB still accepts the files.
+      // Keep the old deletion guard until the replacement actually commits.
+      stale = draftStorage.getItem(manifest);
+    }
   }
   // WebKit can reject File objects in IndexedDB while accepting their bytes.
   const entries = await Promise.all(files.map(async ({key,file})=>({
@@ -44,10 +52,21 @@ async function write(scope: string, files: DraftFile[]) {
     tx.oncomplete = () => resolve();
     tx.onabort = tx.onerror = () => reject(tx.error);
   });
+  if (stale !== null && memory.get(scope) === files && draftStorage.getItem(manifest) === stale) {
+    // Without a manifest the reader restores the entire committed record.
+    draftStorage.removeItem(manifest);
+  }
 }
 function restoreDraft(entry: DesktopDraftFile | DraftFile): DraftFile {
-  if ("file" in entry) return entry; // Earlier web clients stored File directly.
+  if (!entry || typeof entry.key !== "string" || !entry.key) throw Error("Invalid draft attachment");
+  if ("file" in entry) {
+    // Earlier web clients stored File directly.
+    if (!(entry.file instanceof File)) throw Error("Invalid draft file");
+    return entry;
+  }
   const {key, name, type, lastModified, bytes} = entry;
+  if (typeof name !== "string" || typeof type !== "string" || !Number.isFinite(lastModified)
+    || !(bytes instanceof Uint8Array)) throw Error("Invalid draft file data");
   return {key, file:new File([bytes],name,{type,lastModified})};
 }
 async function read(scope: string) {

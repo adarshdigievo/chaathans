@@ -1922,6 +1922,40 @@ test("theme creation keeps an existing one-off draft and its files separate", as
   await expect(file).toBeVisible();
 });
 
+test("a full attachment manifest store does not hide a saved draft file on reload", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const chat = await (await page.request.post(chats, {data: {title:"Quota test"}})).json();
+  await page.goto(new URL("#/chat?id=" + chat.id, page.url()).href);
+  await expect(page.getByRole("textbox", {name:"Message", exact:true})).toBeEditable();
+  await page.evaluate(id => {
+    const key = "chaathans.draft-file-keys." + id;
+    localStorage.setItem(key, "[]");
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(k, value) {
+      if (k === key) throw new DOMException("Full", "QuotaExceededError");
+      set.call(this, k, value);
+    };
+  }, chat.id);
+  const file = page.getByRole("button", {name:"Remove notes.txt"});
+  await page.getByLabel("Choose files to attach").setInputFiles({
+    name:"notes.txt", mimeType:"text/plain", buffer:Buffer.from("Notes"),
+  });
+  await expect(file).toBeVisible();
+  // Wait for the file transaction itself so this is distinct from an interrupted write.
+  await expect.poll(() => page.evaluate(id => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open("chaathans-chat-drafts", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const request = open.result.transaction("files").objectStore("files").get(id);
+      request.onsuccess = () => { open.result.close(); resolve(request.result?.length ?? 0); };
+      request.onerror = () => reject(request.error);
+    };
+  }), chat.id)).toBe(1);
+  await page.reload();
+  await expect(file).toBeVisible();
+});
+
 test("side drafts with files require the main composer before sending", async ({page,workspace}) => {
   await page.goto(workspace.url);
   const parent = await page.request.post(new URL("/api/chats",page.url()).href,{data:{title:"Parent chat"}});
@@ -1988,7 +2022,8 @@ test("side drafts block sending after interrupted or corrupt attachment writes",
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const tx = request.result.transaction("files","readwrite");
-      tx.objectStore("files").put([null],id);
+      // Matching the manifest key is insufficient if the stored bytes are missing.
+      tx.objectStore("files").put([{key:"lost",name:"notes.txt",type:"text/plain",lastModified:1}],id);
       tx.oncomplete = () => { request.result.close(); resolve(); };
       tx.onabort = () => reject(tx.error);
     };
