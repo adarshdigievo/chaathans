@@ -1247,8 +1247,10 @@ window.Office =
           o.pupil.position.x += (Math.max(-0.115, Math.min(0.115, (px - x) * 0.12)) - o.pupil.position.x) * 0.15;
           o.pupil.position.y += (Y(22.3) + Math.max(-0.03, Math.min(0.045, py * 0.05)) - o.pupil.position.y) * 0.15;
         });
-        glow.intensity += ((want ? 90 : 26) - glow.intensity) * 0.06;
-        sun.intensity += ((want ? 0.55 : 2.1) - sun.intensity) * 0.05;
+        // Reduced motion draws one frame per state change.
+        const screenLight = want ? 90 : 26, sunlight = want ? 0.55 : 2.1;
+        glow.intensity = calm ? screenLight : glow.intensity + (screenLight - glow.intensity) * 0.06;
+        sun.intensity = calm ? sunlight : sun.intensity + (sunlight - sun.intensity) * 0.05;
         R.render(scene, cam);
       });
       return {

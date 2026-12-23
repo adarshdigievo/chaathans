@@ -159,12 +159,16 @@ test("reopening the menu gives it a fresh scroll allowance", async ({ page }) =>
 
 test("landscape scene playback stays below the fixed header", async ({ page }) => {
   await without3D(page);
-  await page.setViewportSize({ width: 844, height: 390 });
   await page.addInitScript(() => { HTMLMediaElement.prototype.play = async () => {}; });
-  await page.goto(base + "name/index.html");
-  await page.locator("[data-time]").last().click();
-  const bottom = await bar(page).evaluate(el => el.getBoundingClientRect().bottom);
-  await expect.poll(() => page.locator(".film").evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(bottom);
+  for (const viewport of [{ width: 844, height: 390 }, { width: 667, height: 320 }, { width: 568, height: 320 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(base + "name/index.html");
+    await page.locator("[data-time]").last().click();
+    const bottom = await bar(page).evaluate(el => el.getBoundingClientRect().bottom);
+    const film = page.locator(".film");
+    await expect.poll(() => film.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(bottom);
+    expect(await film.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(viewport.height);
+  }
 });
 
 test("tabbing out of the phone menu closes it", async ({ page }) => {
@@ -427,19 +431,27 @@ test.describe("the 3D office", () => {
     const canvas = page.locator("#c");
     await canvas.scrollIntoViewIfNeeded();
     await still(page);
-    const heights = await page.evaluate(() => {
-      type Scene = {children: {isGroup?: boolean; position: {y:number}}[]; onAfterRender: () => void};
+    const frames = await page.evaluate(async () => {
+      type Child = {isGroup?: boolean; isPointLight?: boolean; isDirectionalLight?: boolean;
+        position: {y:number}; intensity: number};
+      type Scene = {children: Child[]; onAfterRender: () => void};
       const proto = (window as unknown as {THREE:{Scene:{prototype: Scene}}}).THREE.Scene.prototype;
       const original = proto.onAfterRender;
-      return new Promise<number[]>(resolve => {
+      const frame = (event: string) => new Promise<{heights:number[]; glow?:number; sun?:number}>(resolve => {
         proto.onAfterRender = function () {
           proto.onAfterRender = original;
-          resolve(this.children.filter(child => child.isGroup).map(child => child.position.y));
+          resolve({
+            heights: this.children.filter(child => child.isGroup).map(child => child.position.y),
+            glow: this.children.find(child => child.isPointLight)?.intensity,
+            sun: this.children.find(child => child.isDirectionalLight)?.intensity,
+          });
         };
-        document.querySelector("video")!.dispatchEvent(new Event("ended"));
+        document.querySelector("video")!.dispatchEvent(new Event(event));
       });
+      return {playing: await frame("play"), ended: await frame("ended")};
     });
-    expect(heights).toEqual(Array(9).fill(0.02));
+    expect(frames.playing).toMatchObject({glow:90, sun:0.55});
+    expect(frames.ended).toEqual({heights:Array(9).fill(0.02), glow:26, sun:2.1});
   });
 
   test("the glass box is thrown away and a new one arrives", async ({ page }) => {

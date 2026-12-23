@@ -34,6 +34,14 @@ html:not(.room) .story { margin-top: 44px; }
 @media (max-width: 860px), (max-height: 520px) {
   html:not(.folds) main { padding-top: 24px; }
 }
+@media (max-height: 520px) {
+  /* Leave room for the fixed bar and the playback controls in landscape. */
+  .folds .screen {
+    min-width: 0;
+    width: min(560px, calc(100% - 28px));
+    max-width: calc((100svh - var(--bar) - 28px) * 16 / 9 + 16px);
+  }
+}
 @media (max-width: 900px) { .scenes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 374px) { .scenes b span { white-space: normal; } }
 @media (max-width: 600px) {
