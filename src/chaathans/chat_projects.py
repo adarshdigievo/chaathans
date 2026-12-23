@@ -20,6 +20,13 @@ def component(name):
     return name
 
 
+def folder_identity(path):
+    info = path.stat()
+    if not info.st_ino:
+        raise ValueError("Cannot verify the managed project folder on this filesystem.")
+    return f"{info.st_dev}:{info.st_ino}"
+
+
 def destination(store, run, chat, *, owner):
     """Recheck the live project and schedule after copying, before publishing."""
     if not chat.get("project_id") or chat.get("archived"):
@@ -41,7 +48,8 @@ def destination(store, run, chat, *, owner):
             return None
     path = Path(project["path"])
     if (path.parent == projects_root() and path.resolve() == path and path.is_dir()
-            and not os.path.lexists(path / ".git")):
+            and not os.path.lexists(path / ".git")
+            and project.get("task_folder_id") == folder_identity(path)):
         return path
     return None
 
@@ -131,7 +139,7 @@ def create(store, chat, name, staged, *, move_chat, moving_run=None):
         raise ValueError("This folder is unavailable. Choose a new name or move to an open project.")
     with store.transaction():
         project = store.add("project", name=name, path=str(path), mode="open", is_git=False,
-                            task_chat_id=chat["id"])
+                            task_chat_id=chat["id"], task_folder_id=folder_identity(staged))
         result = {"project": name, "path": str(path), "moved": move_chat}
         if move_chat:
             result["active_schedules"] = move(store, chat, project, moving_run=moving_run, new_project=True)

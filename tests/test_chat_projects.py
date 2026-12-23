@@ -169,7 +169,8 @@ def test_pausing_a_schedule_while_staging_blocks_publication(tmp_path, monkeypat
     with client(tmp_path / "state") as http:
         store = http.app.state.host.store
         chat = post(http, "/chats")["id"]
-        project_id = store.add("project", task_chat_id=chat, name=path.name, path=str(path))["id"]
+        project_id = store.add("project", task_chat_id=chat, name=path.name, path=str(path),
+                               task_folder_id=chat_projects.folder_identity(path))["id"]
         store.update("chat", chat, project_id=project_id)
         watch = store.add("watch", kind="schedule", chat_id=chat, project_id=project_id, enabled=True)
         run = store.add("run", origin="watch", chat_id=chat, project_id=project_id,
