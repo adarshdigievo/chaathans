@@ -131,6 +131,42 @@ test("the phone menu opens, closes and holds Download, GitHub and About the name
   await expect(name).toHaveAttribute("aria-current", "page");
 });
 
+test("the night header keeps contrast on desktop and phone", async ({ page }) => {
+  await without3D(page);
+  await page.goto(base);
+  await page.evaluate(() => document.body.classList.add("night"));
+  await expect(bar(page)).toHaveCSS("color", "rgb(255, 255, 255)");
+  await page.setViewportSize(phone);
+  await expect(bar(page)).toHaveCSS("color", "rgb(34, 48, 74)");
+  await expect(page.locator(".cli")).toContainText("Node.js 22");
+});
+
+test("reopening the menu gives it a fresh scroll allowance", async ({ page }) => {
+  await without3D(page);
+  await page.setViewportSize(phone);
+  await page.goto(base);
+  const menu = menuButton(page);
+  await menu.click();
+  await page.evaluate(() => scrollTo({top: 130, behavior: "instant"}));
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await menu.click();
+  await page.evaluate(() => new Promise<void>(resolve => {
+    addEventListener("scroll", () => requestAnimationFrame(() => resolve()), { once: true });
+    scrollBy({top: 4, behavior: "instant"});
+  }));
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+});
+
+test("landscape scene playback stays below the fixed header", async ({ page }) => {
+  await without3D(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.addInitScript(() => { HTMLMediaElement.prototype.play = async () => {}; });
+  await page.goto(base + "name/index.html");
+  await page.locator("[data-time]").last().click();
+  const bottom = await bar(page).evaluate(el => el.getBoundingClientRect().bottom);
+  await expect.poll(() => page.locator(".film").evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(bottom);
+});
+
 test("tabbing out of the phone menu closes it", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 600 });
   await page.goto(base);
@@ -355,6 +391,24 @@ test.describe("the 3D office", () => {
     await expect(page.locator('#says [aria-pressed="true"]')).toHaveCount(0);
   });
 
+  test("reduced motion rests after confetti falls outside the office", async ({ page }) => {
+    await page.goto(base + "#desk");
+    await expect(page.locator("#c")).toHaveCSS("opacity", "1");
+    const before = await still(page);
+    // Launch the confetti past the right edge of the floor.
+    await page.evaluate(() => { Math.random = () => 0.999; });
+    await page.getByRole("button", { name: "Approve both" }).click();
+    await expect(page.locator("#approve-say")).toContainText("Done.");
+    await expect.poll(() => draws(page)).toBeGreaterThan(before);
+    let previous = -1;
+    await expect.poll(async () => {
+      const count = await draws(page);
+      const stopped = count === previous;
+      previous = count;
+      return stopped;
+    }, { intervals: [750], timeout: 30000 }).toBe(true);
+  });
+
   test("the glass box is thrown away and a new one arrives", async ({ page }) => {
     await page.goto(base + "#glass");
     await expect(page.locator("#c")).toHaveCSS("opacity", "1");
@@ -379,6 +433,20 @@ test.describe("the 3D office", () => {
 
   test.describe("on a touchscreen", () => {
     test.use({ hasTouch: true, isMobile: true, viewport: phone });
+
+    test("landscape touchscreens keep a scroll stop at each section", async ({ page }) => {
+      await page.route("**/office.js", (route) => route.fulfill({
+        contentType: "text/javascript",
+        body: "window.Office = { start: () => new Proxy({}, { get: () => () => {} }) };",
+      }));
+      await page.goto(base);
+      for (const [width, height] of [[844, 390], [915, 412]]) {
+        await page.setViewportSize({ width, height });
+        await expect(page.locator("html")).toHaveCSS("scroll-snap-type", "y mandatory");
+        await expect(page.locator("#post")).toHaveCSS("scroll-snap-align", "start");
+        await expect(page.locator("#post")).toHaveCSS("scroll-snap-stop", "always");
+      }
+    });
 
     async function swipe(page: Page, distance: number, seconds: number) {
       const session = await page.context().newCDPSession(page);

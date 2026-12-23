@@ -5,7 +5,7 @@
   const $$ = (selector) => [...document.querySelectorAll(selector)];
   const icon = (name) => `<svg class="i" aria-hidden="true"><use href="assets/icons.svg#${name}"/></svg>`;
   const still = matchMedia("(prefers-reduced-motion: reduce)");
-  const phone = matchMedia("(max-width: 819px), (max-aspect-ratio: 1/1)");
+  const phone = matchMedia("(max-width: 819px), (max-aspect-ratio: 1/1), (max-height: 520px) and (pointer: coarse)");
   const barFolds = matchMedia("(max-width: 860px), (max-height: 520px)");
   let office = null;
 

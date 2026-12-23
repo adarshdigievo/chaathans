@@ -106,9 +106,13 @@ h2 { font-weight: 800; font-size: clamp(35px, 3.5vw, 54px); line-height: 0.92; l
 .hush .i { color: #875600; width: 26px; height: 26px; }
 .hero :is(h1, p, .own) { transition: color 0.4s; }
 .night .hero :is(h1, p, .own) { color: #fff; }
+@media (min-width: 861px) and (min-height: 521px) {
+  .night .bar { color: #fff; }
+  .night .bar .home .i { color: #4fd1a5; }
+}
 
 /* The office on a phone: the scene on top, the panel in reach of your thumb. */
-@media (max-width: 819px), (max-aspect-ratio: 1/1) {
+@media (max-width: 819px), (max-aspect-ratio: 1/1), (max-height: 520px) and (pointer: coarse) {
   .panel { border-radius: 26px; padding: 20px 18px 18px; gap: 14px; }
   .tx, .says button { font-size: 18px; }
   .says button { min-height: 48px; }
@@ -125,7 +129,7 @@ h2 { font-weight: 800; font-size: clamp(35px, 3.5vw, 54px); line-height: 0.92; l
   .room .hush { bottom: 16px; padding: 11px 16px 8px; gap: 9px; font-size: 16.5px; }
 }
 /* On a touchscreen, one swipe moves one stop. A panel taller than the screen still scrolls freely. */
-@media (max-width: 819px) and (pointer: coarse), (max-aspect-ratio: 1/1) and (pointer: coarse) {
+@media (max-width: 819px) and (pointer: coarse), (max-aspect-ratio: 1/1) and (pointer: coarse), (max-height: 520px) and (pointer: coarse) {
   .room.folds { scroll-snap-type: y mandatory; }
   .room section { scroll-snap-stop: always; }
 }

@@ -24,7 +24,12 @@
       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
       const box = film.getBoundingClientRect();
-      if (box.top < 80 || box.bottom > innerHeight) film.scrollIntoView({ block: "center" });
+      const bar = document.querySelector(".bar");
+      const inset = getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect().bottom + 8 : 0;
+      if (box.top < inset || box.bottom > innerHeight) {
+        const top = inset + Math.max(0, (innerHeight - inset - box.height) / 2);
+        window.scrollBy({ top: box.top - top });
+      }
       start(Number(scene.dataset.time));
     });
   }

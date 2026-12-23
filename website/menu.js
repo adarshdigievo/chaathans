@@ -11,6 +11,7 @@
   bar.before(shade);
   shade.addEventListener("click", () => set(false));
   function set(open) {
+    if (open) from = scrollY;
     bar.classList.toggle("open", open);
     shade.classList.toggle("on", open);
     button.setAttribute("aria-expanded", open);

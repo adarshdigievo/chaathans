@@ -1074,6 +1074,8 @@ window.Office =
             c.v.y -= 11 * rdt;
             c.v.multiplyScalar(1 - rdt * 1.1);
             c.p.addScaledVector(c.v, rdt);
+            // A particle that misses the floor will no longer be integrated.
+            if (c.p.y <= -1) c.v.set(0, 0, 0);
             if (c.p.y < 0.03 && Math.abs(c.p.x) < 8.7 && Math.abs(c.p.z) < 6.4) {
               c.p.y = 0.03;
               c.v.set(0, 0, 0);
@@ -1130,7 +1132,7 @@ window.Office =
           o.pupil.position.y += (Y(22.3) + (phone ? 0 : (dy / L) * 0.045 * g) - o.pupil.position.y) * 0.16;
           if (o.hop > 0) {
             o.base ??= [o.g.position.y, o.g.rotation.y];
-            o.hop = Math.max(0, o.hop - rdt * 1.7);
+            o.hop = calm ? 0 : Math.max(0, o.hop - rdt * 1.7);
             o.g.position.y = o.base[0] + Math.sin(o.hop * Math.PI) * 0.9;
             o.g.rotation.y = o.base[1] - ease(o.hop) * TAU;
           }
