@@ -102,7 +102,19 @@ def redact_payload(message, field, request_method, secret):
         clean["options"] = [redact_credential(entry, secret, permission=True) for entry in payload["options"]]
         # Keep the marker local and sticky across multiple credentials. Literal
         # "[redacted]" in a user's command is not evidence of a substitution.
-        return RedactedTool(clean) if isinstance(payload, RedactedTool) or clean != payload else clean
+        # A scrubbed display name cannot change the chosen option. Keep the
+        # cleaned name for display, but compare every other field as before.
+        def decision(option):
+            if not isinstance(option, dict):
+                return option
+            return {k: v for k, v in option.items() if k != "name"}
+
+        def evidence(request):
+            return {**request, "options": [decision(o) for o in request["options"]]}
+
+        if isinstance(payload, RedactedTool) or evidence(clean) != evidence(payload):
+            return RedactedTool(clean)
+        return clean
     if (field == "params" and message.get("method") == "session/update"
             and "id" not in message and isinstance(payload, dict)):
         update = payload.get("update")
@@ -113,7 +125,7 @@ def redact_payload(message, field, request_method, secret):
             clean = redact_credential({k: v for k, v in update.items() if k not in ("sessionUpdate", "toolCallId")}, secret)
             clean["sessionUpdate"] = kind
             clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
-            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta")
+            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content")
             if isinstance(update, RedactedTool) or any(clean.get(k) != update.get(k) for k in fields):
                 clean = RedactedTool(clean)
             return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
