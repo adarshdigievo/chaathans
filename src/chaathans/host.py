@@ -2646,6 +2646,8 @@ class Host:
             # again immediately before submitting the correction to the agent.
             def authorize_revision():
                 reason = review_loop.stop_reason(self, parent)
+                if not reason and run["provider"] in self.disabled_providers():
+                    reason = "The writer was disabled while preparing this revision."
                 current_chat = store.get("chat", run["chat_id"])
                 if not reason and permission_modes.for_retry(current_chat, run) != mode:
                     reason = "Chat permissions changed while preparing this revision."
