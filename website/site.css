@@ -213,7 +213,18 @@ button {
 }
 .play.staged {
   position: relative;
-  height: 640vh;
+}
+/* Only the scroll-driven layout needs space to scroll through the scenes. */
+@media not all and (pointer: coarse) {
+  .play.staged {
+    height: 640vh;
+  }
+}
+/* Reserve the drag before the browser starts panning. Taps and pinch zoom
+   still work. The last scene, short layouts and zoomed pages pan normally. */
+.play.swipe,
+.play.swipe .house {
+  touch-action: pinch-zoom;
 }
 .staged .house {
   position: sticky;
@@ -237,30 +248,8 @@ button {
   width: 100%;
   height: 100%;
 }
-#motion {
-  position: absolute;
-  right: 12px;
-  bottom: 28px;
-  min-height: 36px;
-  padding: 4px 12px;
-  font-size: 16px;
-  border-radius: 4px;
-  background: var(--hall);
-  border: 1px solid var(--lit);
-}
-@media (min-width: 861px) {
-  #motion {
-    bottom: 6px;
-  }
-}
-.play.paused *,
-.play.paused *::before,
-.play.paused *::after {
-  animation: none !important;
-  transition: none !important;
-}
 .lamp {
-  animation: fl 2.300s infinite alternate ease-in-out;
+  animation: fl 2.300s 2 alternate ease-in-out;
 }
 @keyframes fl {
   0% {
@@ -581,6 +570,8 @@ h1 {
   display: grid;
   grid-template-rows: 0fr;
   visibility: hidden;
+}
+.needs.animate .panel {
   transition: grid-template-rows .42s cubic-bezier(.2, .8, .2, 1), visibility .42s;
 }
 .needs:not(.interactive) .panel,

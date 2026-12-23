@@ -92,8 +92,9 @@
     }
     g.querySelector(".pu").style.transform = `translateX(${(id === "imp" ? 1 : 3) * (p.look * 0.7 + mx * 1.5)}px)`;
   }
-  function frame(t) {
-    const e = calm ? 1 : 0.075;
+  function frame(time) {
+    const t = Math.min(time, animateUntil);
+    const e = calm || t >= animateUntil ? 1 : 0.075;
     for (const n in base) {
       const T = { ...base[n], ...S[act][n] || {} };
       if (done && act === S.length - 1) {
@@ -128,11 +129,16 @@
     $("pb").setAttribute("transform", `translate(${q[1]} ${-300 - q[0]})`);
     $("far").setAttribute("transform", `translate(${mx * 4} 0)`);
     $("glow").setAttribute("gradientTransform", `translate(${((now.imp.x + 720) / 2 - 660) * 0.8 - mx * 60} ${-my * 26})`);
-    running = false;
-    if (!calm) redraw();
+    if (!calm && inView && t < animateUntil) requestAnimationFrame(frame);
+    else running = false;
   }
-  let inView = true, running = false;
+  let inView = true, running = false, animateUntil = 0;
   function redraw() {
+    // Let the scene settle instead of animating indefinitely while someone reads.
+    animateUntil = performance.now() + 3000;
+    requestFrame();
+  }
+  function requestFrame() {
     if (inView && !running) {
       running = true;
       requestAnimationFrame(frame);
@@ -144,37 +150,67 @@
   }).observe(stage);
   const caps = [...document.querySelectorAll(".cap")], play = $("play");
   const names = ["Start", "A review comes in", "Working on a copy", "Trying an idea", "A second check", "You decide"];
+  const touch = matchMedia("(pointer: coarse)");
+  const zoomed = () => window.visualViewport?.scale > 1;
   const goTo = (i) => {
+    if (touch.matches) {
+      if (!zoomed()) play.scrollIntoView({ block: "start", behavior: "instant" });
+      showScene(i);
+      return;
+    }
     const progress = i ? (i + 0.5) / caps.length : 0;
     scrollTo({ top: play.offsetTop + (play.offsetHeight - innerHeight) * progress, behavior: calm ? "instant" : "smooth" });
   };
-  $("cues").innerHTML = names.map((n) => `<button aria-label="${n}" title="${n}"></button>`).join("");
+  $("cues").innerHTML = names.map((n) => `<button tabindex="0" aria-label="${n}" title="${n}"></button>`).join("");
   const cues = [...$("cues").children];
   cues.forEach((b, i) => b.onclick = () => goTo(i));
   // A scroll can carry the focused cue completely off screen. Resume tabbing
   // at the visible section instead of returning to controls above it.
   function focusReadingPosition() {
     const sections = ["get", "reasons", "needs"].map($);
-    if (!play.classList.contains("staged")) sections.push(...caps.slice().reverse());
     const current = sections.find(section => section.getBoundingClientRect().top < innerHeight / 2);
-    if (!current) return false;
+    if (!current) return;
     current.tabIndex = -1;
     current.focus({ preventScroll: true });
-    return true;
   }
   play.addEventListener("keydown", event => {
     if (event.key === "Tab" && play.getBoundingClientRect().bottom <= 0) focusReadingPosition();
   });
+  // Save the reader’s place before a rotation changes the caption layout.
+  const blocks = [...document.querySelectorAll("#needs .t, #needs .item, #reasons h2, #grid article, #get h2, #get .own, #get .os a, #get .cli, #get footer")];
+  let readingScene = -1, readingBlock = null;
   function setAct() {
-    if (!play.classList.contains("staged")) return;
+    const staged = play.classList.contains("staged");
+    if (touch.matches) {
+      if (staged !== tall.matches || zoomed()) return;
+      const middle = innerHeight / 2;
+      readingScene = -1;
+      readingBlock = null;
+      if (play.getBoundingClientRect().bottom <= middle) {
+        // Prefer a complete row near the top over a sliver of the previous one.
+        const edge = innerHeight / 10;
+        const block = blocks.find(node => {
+          const top = node.getBoundingClientRect().top;
+          return top >= edge && top <= middle;
+        }) || blocks.find(node => node.getBoundingClientRect().bottom > edge);
+        if (block) readingBlock = { block, top: block.getBoundingClientRect().top };
+      } else if (!staged) {
+        readingScene = caps.findIndex(caption => caption.getBoundingClientRect().bottom > middle);
+      }
+      return;
+    }
+    if (!staged) return;
     const progress = (scrollY - play.offsetTop) / (play.offsetHeight - innerHeight);
-    const next = Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length)));
+    showScene(Math.max(0, Math.min(caps.length - 1, Math.floor(progress * caps.length))));
+  }
+  function showScene(next) {
     if (next === act && cues[act].hasAttribute("aria-current")) return;
     // Scrolling can replace a caption while one of its links or buttons has focus.
     if (caps.some((caption, i) => i !== next && caption.contains(document.activeElement))) {
       cues[next].focus({ preventScroll: true });
     }
     act = next;
+    updateTouchAction();
     caps.forEach((caption, i) => {
       caption.inert = i !== act;
       caption.classList.toggle("on", i === act);
@@ -182,20 +218,97 @@
     cues.forEach((cue, i) => i === act ? cue.setAttribute("aria-current", "true") : cue.removeAttribute("aria-current"));
     redraw();
   }
-  // When the stage would crowd out the text, read all captions in normal page flow.
   const tall = matchMedia("(min-height: 600px)");
+  // On a touchscreen the scene is independent of scroll position, so native
+  // momentum (including a flick back from below) cannot skip through the play.
+  function updateTouchAction() {
+    play.classList.toggle("swipe", touch.matches && tall.matches && !zoomed() && act < caps.length - 1);
+  }
+  window.visualViewport?.addEventListener("resize", updateTouchAction);
+  const tapSlop = 10, swipeThreshold = 32;
+  let gesture = null;
+  play.addEventListener("touchstart", event => {
+    gesture = null;
+    if (!touch.matches || !tall.matches || event.touches.length !== 1 || zoomed()) return;
+    const { clientX, clientY } = event.touches[0];
+    gesture = { x: clientX, y: clientY, scene: act, captured: false, moved: false };
+  }, { passive: true });
+  play.addEventListener("touchmove", event => {
+    if (!gesture || gesture.nativeExit) return;
+    if (!event.cancelable || event.touches.length !== 1 || zoomed()) {
+      gesture = null;
+      return;
+    }
+    if (gesture.moved) {
+      event.preventDefault();
+      return;
+    }
+    const { clientX, clientY } = event.touches[0];
+    const dy = gesture.y - clientY;
+    const next = gesture.scene + Math.sign(dy);
+    const across = Math.abs(clientX - gesture.x);
+    // Keep taps native. Once dragging, contain diagonal movement until we
+    // know which way the finger is travelling.
+    if (Math.hypot(across, dy) < tapSlop) return;
+    const vertical = Math.abs(dy) >= swipeThreshold && Math.abs(dy) > across;
+    // Let even a slow exit scroll naturally from its first movement.
+    // Track a small upward wobble in case the user reverses direction.
+    if (!gesture.captured && gesture.scene === caps.length - 1 && dy > across) {
+      if (dy >= swipeThreshold || scrollY > 1) gesture = null;
+      else gesture.nativeExit = true;
+      return;
+    }
+    if (!gesture.captured && vertical && next < 0 && scrollY <= 1) {
+      gesture = null;
+      return;
+    }
+    event.preventDefault();
+    gesture.captured = true;
+    if (!vertical) return;
+    gesture.moved = true;
+    if (next >= caps.length) {
+      // A curved start already cancelled native scrolling for this touch.
+      $("needs").scrollIntoView({ behavior: calm ? "instant" : "smooth" });
+    } else {
+      goTo(Math.max(0, next));
+    }
+  }, { passive: false });
+  play.addEventListener("touchend", event => {
+    const start = gesture;
+    gesture = null;
+    // Once a native pan starts, never move the page. Only a reversal that
+    // finishes back at the top can change the last scene on release.
+    if (!start?.nativeExit || event.touches.length || zoomed() || scrollY > 1 || act !== start.scene) return;
+    const { clientX, clientY } = event.changedTouches[0];
+    const down = clientY - start.y;
+    if (down >= swipeThreshold && down > Math.abs(clientX - start.x)) showScene(act - 1);
+  }, { passive: true });
+
+  // When the stage would crowd out the text, read all captions in normal page flow.
   function layout() {
+    gesture = null;
     const focusedCue = cues.indexOf(document.activeElement);
+    const anchor = touch.matches && !zoomed() ? readingBlock : null;
+    const leavingStage = touch.matches && !zoomed() && play.classList.contains("staged");
     play.classList.toggle("staged", tall.matches);
+    updateTouchAction();
     if (!tall.matches) {
-      act = 0;
       caps.forEach(caption => { caption.inert = false; });
       cues.forEach(cue => cue.removeAttribute("aria-current"));
       if (focusedCue >= 0) {
-        const caption = caps[focusedCue];
+        const caption = caps[touch.matches ? act : focusedCue];
         caption.tabIndex = -1;
-        caption.focus();
+        caption.focus({ preventScroll: true });
+        if (!touch.matches) caption.scrollIntoView({ block: "center", behavior: "instant" });
       }
+      if (leavingStage && !anchor) caps[act].scrollIntoView({ block: "center", behavior: "instant" });
+    } else if (touch.matches) {
+      if (readingScene >= 0) goTo(readingScene);
+      else showScene(act);
+    }
+    if (anchor) {
+      const top = Math.min(anchor.top, innerHeight / 2);
+      scrollBy({ top: anchor.block.getBoundingClientRect().top - top, behavior: "instant" });
     }
     setAct();
     redraw();
@@ -214,35 +327,19 @@
   fit();
   new ResizeObserver(fit).observe(stage);
   tall.addEventListener("change", layout);
+  touch.addEventListener("change", layout);
   addEventListener("resize", setAct);
   addEventListener("scroll", setAct, { passive: true });
-  const toggleMotion = $("motion");
-  let paused = false;
-  function applyMotion() {
-    calm = motion.matches || paused;
-    if (motion.matches && document.activeElement === toggleMotion) {
-      const offscreen = toggleMotion.getBoundingClientRect().bottom <= 0;
-      if (!offscreen || !focusReadingPosition()) {
-        const next = play.classList.contains("staged") ? cues[act] : caps[0].querySelector("a");
-        next.focus({ preventScroll: offscreen });
-      }
-    }
-    toggleMotion.hidden = motion.matches;
-    toggleMotion.textContent = paused ? "Resume motion" : "Pause motion";
-    play.classList.toggle("paused", paused);
+  motion.addEventListener("change", () => {
+    calm = motion.matches;
     if (calm) mx = my = 0;
     redraw();
-  }
-  toggleMotion.onclick = () => {
-    paused = !paused;
-    applyMotion();
-  };
-  motion.addEventListener("change", applyMotion);
-  applyMotion();
+  });
   addEventListener("pointermove", (e) => {
     if (!calm && e.pointerType === "mouse") {
       mx = e.clientX / innerWidth * 2 - 1;
       my = e.clientY / innerHeight * 2 - 1;
+      requestFrame();
     }
   }, { passive: true });
   const line = $("line"), first = line.textContent;
@@ -257,6 +354,7 @@
         cues[0].focus({ preventScroll: true });
         goTo(0);
       } else {
+        act = 0;
         caps[0].querySelector("a").focus();
       }
       redraw();

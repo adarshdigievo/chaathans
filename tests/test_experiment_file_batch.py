@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,20 @@ def seed(http, tmp_path):
                          kind="workspace_change", status="pending", tool="propose_rule")
         return "/api/runs/" + run["id"] + "/experiment-files", files, rule["id"]
     return (*http.portal.call(setup), Path(p["path"]))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows folders without hard link support")
+def test_approved_files_do_not_require_windows_hard_links(tmp_path, monkeypatch):
+    with client(tmp_path/"data") as http:
+        url, files, _, root = seed(http, tmp_path)
+
+        def unavailable(*args, **kwargs):
+            raise PermissionError("Hard links unavailable")
+
+        monkeypatch.setattr(os, "link", unavailable)
+        response = http.post(url, json={"decision":"approve", "approval_ids":files})
+        assert response.status_code == 200, response.text
+        assert (root/"first.py").read_bytes() == b"candidate\n"
 
 
 @pytest.mark.parametrize("verb,status", [("approve", "approved"), ("reject", "closed")])

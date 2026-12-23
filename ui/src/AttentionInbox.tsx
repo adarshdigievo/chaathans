@@ -101,7 +101,7 @@ export function AttentionInbox({ data, items, route, go, refresh, report }: {
           {item.kind === "signin" ? <span className="attention-icon"><AgentMark id={item.provider.id}/></span> : <Icon className="attention-icon" aria-hidden="true"/>}
           <span className="attention-content">
             <strong id={detailsId+"-title"}>{item.approval ? approvalPath(item.title,item.approval.path).content :
-              expanded && item.kind === "question" ? item.run.question?.message || item.title : item.title}</strong>
+              expanded && item.kind === "question" && !item.run.question?.delivery_note ? item.run.question?.message || item.title : item.title}</strong>
             <span className="approval-inbox-meta">{item.kind === "signin"
               ? <small>{chat ? projectName+" · "+chatName : "Workspace sign-in"}</small>
               : <>{item.approval ? <ApprovalStatusTag status={item.approval.status} label={draftStatus}/> : <span className="attention-type">{filesLabel || label}</span>}<small>{measured && measured + " · "}{projectName}{item.kind === "experiment" ? " · Completed experiment" : " · " + chatName}</small></>}

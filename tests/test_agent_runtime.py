@@ -436,6 +436,35 @@ def test_scheduled_report_requests_at_most_one_followup_in_the_same_session(nati
     assert sum("returned no report" in e.get("text", "") for e in events) == len(answers) - 1
 
 
+def test_deep_review_alias_checks_binding(tmp_path):
+    from chaathans.orchestration import _windows_review_directory
+    from chaathans.store import Problem
+
+    # Simulate the Windows path budget on all hosts, including a surrogate pair.
+    padding = 202 - len(str(tmp_path).encode("utf-16-le")) // 2 - 3
+    if padding < 0:
+        pytest.skip("Temporary root is too deep for a Windows review")
+    root = tmp_path / ("d" * padding + "\U0001f4c2")
+    directory = root / ("a" * 64)
+    if padding > 46:
+        existing = tmp_path / ("b" * (padding - 46) + "\U0001f4c2") / directory.name
+        existing.mkdir(parents=True)
+        assert _windows_review_directory(existing) == existing
+        # Frozen Codex reviews launch in experiment-agent, seven units longer.
+        with pytest.raises(Problem, match="too long"):
+            _windows_review_directory(existing, frozen_codex=True)
+        assert not existing.with_name("a" * 32).exists()
+        fresh = existing.with_name("b" * 64)
+        assert _windows_review_directory(fresh, frozen_codex=True).name == "b" * 32
+    alias = _windows_review_directory(directory)
+    assert alias.parent == root
+    assert _windows_review_directory(directory) == alias
+    with pytest.raises(Problem, match="does not match"):
+        _windows_review_directory(root / ("a" * 63 + "b"))
+    with pytest.raises(Problem, match="too long"):
+        _windows_review_directory(root / "too-deep-for-launch" / directory.name)
+
+
 def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, tmp_path):
     from test_core_api import Runtime, client, eventually, post, project
 
@@ -453,7 +482,11 @@ def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, t
     root = native["session_dir"]
     root.mkdir()
     (root / "review-responses.json").write_text(json.dumps(["I'll inspect the files.", "Checking the repository."]))
-    with client(tmp_path / "app", WriterAndReviewer()) as http:
+    data = tmp_path / "app"
+    if os.name == "nt":
+        # Exercise CreateProcess with the fixture reviewer in a deeply nested workspace.
+        data = tmp_path / ("d" * max(3, 159 - len(str(tmp_path).encode("utf-16-le")) // 2))
+    with client(data, WriterAndReviewer()) as http:
         p = project(http, tmp_path)
         chat = post(http, "/chats", {"project_id": p["id"], "provider": "test"})
         http.patch("/api/projects/" + p["id"], json={"reviewer_profiles":[

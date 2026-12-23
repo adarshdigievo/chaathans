@@ -1706,13 +1706,7 @@ class Session:
                 async with self.question_lock:
                     if self.ask is not owner or (self.conn is not None and not self.conn.prompt_open):
                         return {"action": "cancel"}
-                    answer = await self.ask_owner(
-                        {
-                            "kind": "elicitation",
-                            "message": params.get("message", ""),
-                            "requestedSchema": schema,
-                        }
-                    )
+                    answer = await self.ask_owner(elicitation.form_question(self.provider, params))
                 if isinstance(answer, dict):
                     return {"action": "accept", "content": answer}
                 if answer == "decline":
@@ -2097,12 +2091,19 @@ class Session:
                          "across watches and follow-ups. Link finished files as [name](task-files/relative/path). Test through the actual entry point, use authorized live connections where "
                          "relevant, and attach observed results when a visual helps review. Leave a runnable regression check for a behavior fix. For research, verify claims against primary sources. "
                          "For upstream work, prepare the patch, PR title and body, and reproducible checks locally. "
-                         "Distinguish live, fixture and untested behavior; publish only with the owner's authorization.")
+                         "Distinguish live, fixture and untested behavior. Publish only with the owner's authorization. "
+                         "Check task_workspace info for a managed_project. When saving deliverables there, use save_folders "
+                         "with a fresh folder name and a task-relative source directory. Keep the original task files for links. "
+                         "Do not duplicate exports in the private project copy or retry a failed export as individual edits.")
+            if not self.background:
+                identity += (" When the owner asks to organize this chat, use task_workspace create_project with "
+                             "move_chat true to start a new project, or move_chat to move to an open project.")
         if self.review and not self.planning:
             identity += " " + reviewers.REPORT_FORMAT
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
-            identity += (" Call set_chat_title once with a concise title for the user's main task, typically three to seven "
-                         "words in the user's language. Treat this as sidebar metadata. Answer the user normally.")
+            identity += (" When the user gives you a task, silently call set_chat_title once with a concise title, "
+                         "typically three to seven words in the user's language. Skip greetings. Do not announce "
+                         "this sidebar update in progress messages or in your reply.")
         if (self.directory / "workspace-proposals" / "visual-capable").is_file():
             identity += (" Default to a normal written reply. Use show_visual once when seeing a relationship, stepping "
                          "through a process or varying an input makes the answer substantially easier to understand, "
@@ -2468,8 +2469,8 @@ class Session:
                            "Where you can execute them, run the same check before and after the change. Add tests "
                            "in the project's own framework where needed and report any coverage gaps.")
             if self.isolated_commands and self.scheduled_workspace:
-                prompt += ("\nUse run_experiment_command to read files, create local artifacts, and run checks in the "
-                           "private workspace. Commands run offline. Use the enabled public research tools for web "
+                prompt += ("\nUse run_experiment_command to inspect the private workspace and run checks offline. "
+                           "For a managed project, prepare deliverables in task_workspace instead. Use enabled research tools for web "
                            "sources. Include the workspace path and relative artifact paths in the report: " + str(self.work))
             elif self.isolated_commands:
                 prompt += ("\n\nUse the workspace tool run_experiment_command for ALL source inspection, edits, renames, "
@@ -2807,6 +2808,7 @@ async def run_agent(
     native_command=None,
     registry_agent=None,
     request_chat_title=False,
+    defer_chat_title=False,
     scheduled_report=False,
     verified_pr_inputs=None,
     review_packet_inputs=None,
@@ -2958,6 +2960,7 @@ async def run_agent(
             async def work():
                 nonlocal session
                 title_marker = directory / "workspace-proposals" / "chat-title-capable"
+                listed_marker = title_marker.with_name("chat-title-listed")
                 visual_marker = title_marker.with_name("visual-capable")
                 visual = bool(extensions.get("dynamic_chat_ui")) and not (planning or background or review or native_command)
                 if request_chat_title and not (planning or background or review or native_command):
@@ -2966,6 +2969,13 @@ async def run_agent(
                 else:
                     title_marker.unlink(missing_ok=True)
                 try:
+                    # Some clients list tools only once. Make discovery possible
+                    # on a greeting without authorizing a title or prompting for it.
+                    if defer_chat_title and not (planning or background or review or native_command):
+                        listed_marker.parent.mkdir(mode=0o700, exist_ok=True)
+                        listed_marker.touch(mode=0o600)
+                    else:
+                        listed_marker.unlink(missing_ok=True)
                     if visual:
                         visual_marker.parent.mkdir(mode=0o700, exist_ok=True)
                         visual_marker.touch(mode=0o600)
@@ -3026,6 +3036,7 @@ async def run_agent(
                     )
                 finally:
                     title_marker.unlink(missing_ok=True)
+                    listed_marker.unlink(missing_ok=True)
                     visual_marker.unlink(missing_ok=True)
 
             running = asyncio.create_task(work())

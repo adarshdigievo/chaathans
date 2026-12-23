@@ -764,6 +764,77 @@ test("appearance previews, saves and restores the three fonts on a real host", a
   await expect(page.locator("html")).toHaveCSS("font-size","13px");
 });
 
+test("settings section icons and labels line up in narrow workspaces", async ({page,workspace},info) => {
+  await page.setViewportSize({width:664,height:830});
+  await page.goto(workspace.url+"#/settings");
+  const nav = page.getByRole("navigation",{name:"Settings sections"});
+  const browser = nav.getByRole("button",{name:"Computer & browser"});
+  await browser.click();
+  await expect(browser).toHaveAttribute("aria-current","page");
+  await page.screenshot({path:info.outputPath("settings-narrow.png")});
+  async function measure() {
+    return nav.locator(":scope > button").evaluateAll(buttons => buttons.map(button => {
+      const icon = button.querySelector("svg")!;
+      const range = document.createRange();
+      range.setStartAfter(icon);
+      range.setEnd(button,button.childNodes.length);
+      const lines = Array.from(range.getClientRects());
+      return {icon:icon.getBoundingClientRect().left, labels:lines.map(line=>line.left),
+        overflow:button.scrollWidth > button.clientWidth + 1};
+    }));
+  }
+  const normal = await measure();
+  expect(normal.every(row=>row.labels.length === 1 && !row.overflow)).toBe(true);
+  await nav.getByRole("button",{name:"Appearance"}).click();
+  await page.getByRole("combobox",{name:"Interface font size"}).selectOption("20");
+  await page.getByRole("button",{name:"Apply fonts"}).click();
+  await expect(page.locator("html")).toHaveCSS("font-size","20px");
+  await browser.click();
+  const large = await measure();
+  const navWidth = await nav.evaluate(el => el.clientWidth / el.parentElement!.clientWidth);
+  expect(navWidth).toBeLessThan(0.34);
+  for (const rows of [normal,large]) {
+    expect(rows.every(row=>!row.overflow && row.icon === rows[0].icon)).toBe(true);
+    expect(rows.flatMap(row=>row.labels).every(x=>Math.abs(x-rows[0].labels[0]) < 1)).toBe(true);
+  }
+  await page.screenshot({path:info.outputPath("settings-large-text.png")});
+  await page.setViewportSize({width:390,height:844});
+  await expect(browser).toBeHidden();
+  await expect(nav.getByRole("combobox",{name:"Settings section"})).toHaveValue("Computer & browser");
+});
+
+test("recent responses aligns Retry with the error and reloads the feed", async ({page,workspace},info) => {
+  await page.setViewportSize({width:664,height:760});
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Retry policy"});
+  const message = "Recent responses are temporarily unavailable. Please try again.";
+  let offline = true;
+  await page.route("**/api/responses/recent",route=>offline
+    ? route.fulfill({status:503,json:{detail:message}})
+    : route.fulfill({json:[{id:"answer",chat_id:chat.id,preview:"All tests passed.",at:stamp}]}));
+  await page.reload();
+  await page.getByRole("button",{name:"Recent responses",exact:true}).click();
+  const panel = page.getByRole("dialog",{name:"Recent responses"});
+  const alert = panel.getByRole("alert");
+  await expect(alert).toContainText(message);
+  await panel.screenshot({path:info.outputPath("retry.png")});
+  const boxes = await alert.evaluate(el => {
+    function bounds(node: Node) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const {left,top,bottom} = range.getBoundingClientRect();
+      return {left,top,bottom};
+    }
+    return {message:bounds(el.firstChild!),retry:bounds(el.querySelector("button")!)};
+  });
+  expect(Math.abs(boxes.message.left-boxes.retry.left)).toBeLessThan(1);
+  expect(boxes.retry.top).toBeGreaterThan(boxes.message.bottom);
+  offline = false;
+  await alert.getByRole("button",{name:"Retry"}).click();
+  await expect(alert).toHaveCount(0);
+  await expect(panel.getByText("All tests passed.")).toBeVisible();
+});
+
 test("the response bell opens the exact reply in a project or one-off chat", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const folder = join(workspace.dir,"Catalog");
@@ -2113,7 +2184,7 @@ test("the composer attaches up to eight related chats and sends them with the tu
   const current = new URLSearchParams(page.url().split("?")[1]).get("id");
   await overlay(page, (state) =>
     state.runs.unshift(
-      run({ id: "fixture-live", chat_id: current, status: "running", title: "Live turn", provider: "codex" }),
+      run({ id: "fixture-live", chat_id: current, status: "running", steering: true, title: "Live turn", provider: "codex" }),
     ),
   );
   await page.route("**/api/chats/*/messages", (route) => route.fulfill({ json: {} }));
@@ -2268,6 +2339,26 @@ test("Settings search omits controls unavailable on a managed desktop", async ({
     await search.fill(title);
     await expect(page.getByText("No matching settings")).toBeVisible();
   }
+});
+
+test("release notes keep linked screenshots actionable without a chat", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    const url = "https://example.org/screenshot.png";
+    Object.assign(window, {chaathansDesktop: {
+      platform:"linux", pickFolder:async () => null, openInEditor:async () => {},
+      getUpdateState:async () => ({
+        version:"1.4.0", availableVersion:"1.5.0", status:"available", automatic:true,
+        lastChecked:null, message:"An update is available.", progress:null,
+        notes:"[![Screenshot](" + url + ")](" + url + ")",
+      }),
+    }});
+  });
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:/^Settings/}).click();
+  await section(page, "Updates").click();
+  const notes = page.locator(".record", {hasText:"Release notes"});
+  await expect(notes.getByRole("button", {name:"Screenshot"})).toBeVisible();
+  await expect(notes.locator("img")).toHaveCount(0);
 });
 
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
@@ -3061,6 +3152,34 @@ test("Browser opens the live workspace browser from a command-only run without s
     fixture.closeAllConnections();
     await new Promise<void>(resolve => fixture.close(() => resolve()));
   }
+});
+
+test("a chat opened ahead of the workspace snapshot waits for its project inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const launcher = page.getByRole("button", {name:"Workspace inspector"});
+  await expect(launcher).toBeVisible();
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/api/state", async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    const folder = join(workspace.dir, "New project");
+    await mkdir(folder);
+    const project = await post(page, "/api/projects", {path:folder});
+    const chat = await post(page, "/api/chats", {title:"Inspect this", project_id:project.id});
+    await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+    await expect(page.locator(".chat-view:not(.fresh)")).toBeVisible();
+    expect(await launcher.isVisible()).toBe(false);
+  } finally {
+    resume();
+  }
+  await launcher.click();
+  const tools = page.getByRole("group", {name:"Workspace tools"});
+  await expect(tools.getByRole("button", {name:"Files", exact:true})).toBeEnabled();
+  await tools.getByRole("button", {name:"Terminal", exact:true}).click();
+  await expect(tools.getByRole("button", {name:"Terminal", exact:true})).toHaveAttribute("aria-pressed", "true");
 });
 
 test("the surface menu opens scoped tools, preserves files under reviews and across a resize", async ({ page, workspace }) => {
@@ -5299,6 +5418,91 @@ test("choosing a model from the first signed-in agent binds workspace and projec
   await expect.poll(async()=>(await hostState(page)).projects.find((p:Json)=>p.id===project.id)).toMatchObject({provider:"codex",model:"fixture-gpt"});
 });
 
+test("the composer offers queue next until steering is ready", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Starting", provider:"codex"});
+  const active: Json = run({id:"starting", chat_id:chat.id, status:"running", provider:"codex"});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  await message.fill("Next steps");
+  await expect(page.getByRole("button", {name:"Queue follow-up"})).toBeEnabled();
+  await expect(page.getByLabel("Follow-up action")).toHaveCount(0);
+  await page.route("**/api/chats/*/messages", route => route.fulfill({json:{}}));
+  const sent = messagePosted(page);
+  await message.press("Enter");
+  expect((await sent).postDataJSON()).toMatchObject({mode:"queue", content:"Next steps"});
+  await expect(message).toHaveValue("");
+  active.steering = true;
+  await expect(page.getByLabel("Follow-up action")).toHaveValue("steer");
+});
+
+test("a rejected steer explains queue next even after an in-flight edit", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  let attempts = 0;
+  await page.route("**/api/chats/*/messages", async route => {
+    attempts++;
+    await message.fill("Edited while waiting");
+    await route.fulfill({status:409, json:{code:"steering_unavailable", detail:"Steering unavailable"}});
+  });
+  await message.fill("Original instruction");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Edited while waiting");
+  active.status = "completed";
+  await expect(action).toHaveCount(0);
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(page.getByText(/Send again to queue it/)).toHaveCount(0);
+  await expect(message).toHaveValue("Edited while waiting");
+  expect(attempts).toBe(1);
+});
+
+test("a rejected steer keeps the draft and offers queue next without resending", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Live", provider:"codex"});
+  const active = run({id:"live", chat_id:chat.id, status:"running", provider:"codex", steering:true});
+  await overlay(page, state => state.runs.unshift(active));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const requests: Json[] = [];
+  await page.route("**/api/chats/*/messages", route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (body.mode === "queue") return route.fulfill({json:{}});
+    return route.fulfill({status:409, json:requests.length === 1
+      ? {detail:"Other conflict"}
+      : {code:"steering_unavailable", detail:"This run cannot accept a correction right now. Queue the message to send it next."}});
+  });
+  const message = page.getByRole("textbox", {name:"Message", exact:true});
+  const action = page.getByLabel("Follow-up action");
+  await expect(action).toHaveValue("steer");
+  await message.fill("Create a PR for it");
+  await message.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("Other conflict");
+  await expect(action).toHaveValue("steer");
+  await message.press("Enter");
+  await expect(action).toHaveValue("queue");
+  await expect(page.getByText(/Your draft is unsent/)).toBeVisible();
+  await expect(message).toHaveValue("Create a PR for it");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer"]);
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  await expect(page.getByText(/Your draft is unsent/)).toHaveCount(0);
+  expect(requests).toEqual([requests[0], requests[0], {...requests[0], mode:"queue"}]);
+  await message.fill("One more follow-up");
+  await expect(action).toHaveValue("queue");
+  await message.press("Enter");
+  await expect(message).toHaveValue("");
+  expect(requests.map(r => r.mode)).toEqual(["steer", "steer", "queue", "queue"]);
+});
+
 test("an agent falling back to its own effort can still receive steering",async({page,workspace})=>{
   await page.goto(workspace.url);
   const chat=await post(page,"/api/chats",{title:"Fixed reasoning",provider:"claude",model:"fixture-sonnet",effort:"high"});
@@ -6592,6 +6796,70 @@ test("single-choice permissions send the selected ID in one click while forms re
     expect(sent).toHaveLength(3);
 });
 
+test("Needs you keeps every async prompt visible with a JSON answer", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Test configuration"});
+  const first = "Which suite?";
+  const second = "How should it run?";
+  const question = {id:"async-json", kind:"elicitation", message:first+"\n"+second,
+    delivery_note:"Codex keeps working while you answer.", requestedSchema:{
+      type:"object", properties:{
+        suite:{type:"string", title:first},
+        options:{type:"object", title:second},
+      },
+    }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which suite/}).click();
+  const form = page.getByRole("form",{name:first});
+  await expect(form.getByLabel("Response JSON")).toBeVisible();
+  await expect(form.locator(".question-prompt")).toContainText(second);
+  await expect(form.locator("details")).not.toHaveAttribute("open");
+});
+
+test("Codex delivery guidance follows the answer controls in chat and Needs you", async ({page,workspace},info) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Choose a test suite"});
+  const prompt = "Which tests should I run?";
+  const note = "Codex keeps working while you answer. An answer sent after it finishes is not delivered.";
+  const question = {id:"async", kind:"elicitation", message:prompt, delivery_note:note, requestedSchema:{
+    type:"object", properties:{
+      question_0:{type:"string", title:prompt, oneOf:[{const:"Unit tests"},{const:"All tests"}]},
+      question_0_note:{type:"string", title:"Additional answer or note"},
+    },
+  }};
+  const pending = run({id:"input", chat_id:chat.id, provider:"codex", status:"waiting", question});
+  await overlay(page, state => {state.runs=[pending];});
+  await page.route("**/api/chats/"+chat.id, route=>route.fulfill({json:{...chat,messages:[],runs:[pending]}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const form = page.getByRole("form",{name:prompt});
+  const guidance = form.getByRole("note");
+  await expect(guidance).toHaveText(note);
+  await expect(form).toHaveAccessibleDescription(note);
+  await expect(form.getByRole("group",{name:prompt})).toBeVisible();
+  await expect(form.getByText(prompt)).toHaveCount(1);
+  const actions = await form.getByRole("button",{name:"Send answer"}).boundingBox();
+  expect((await guidance.boundingBox())!.y).toBeGreaterThanOrEqual(actions!.y + actions!.height);
+  const emphasis = await form.evaluate(el => {
+    const title = getComputedStyle(el.querySelector("legend")!);
+    const hint = getComputedStyle(el.querySelector('[role="note"]')!);
+    return Number(hint.fontWeight) < Number(title.fontWeight) && hint.color !== title.color;
+  });
+  expect(emphasis).toBe(true);
+  await form.screenshot({path:info.outputPath("codex-question.png")});
+  await page.setViewportSize({width:360,height:740});
+  await page.emulateMedia({colorScheme:"dark"});
+  await expect(guidance).toBeVisible();
+  expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await form.screenshot({path:info.outputPath("codex-question-narrow.png")});
+  await page.goto(origin(page)+"/#/approvals");
+  await page.locator(".attention-page").getByRole("button",{name:/Question .*Which tests/}).click();
+  await expect(guidance).toHaveText(note);
+  await expect(form.getByRole("group",{name:prompt})).toBeVisible();
+  await page.locator(".attention-list li").filter({has:form}).screenshot({path:info.outputPath("codex-question-inbox.png")});
+});
+
 test("elicitation renders declared text fields and sends decline or cancel without content", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const chat = await post(page, "/api/chats", {title:"Plan a test run"});
@@ -6712,6 +6980,7 @@ test("setup reuses a registered project, explains idle work, and can skip import
     .toMatchObject({role:"Maintainer",initiative:"high"});
   await expect(setup.getByRole("button",{name:"Continue"})).toBeEnabled();
   const limits = setup.locator(".setup-limits");
+  await expect(limits).toContainText("100 at once");
   await expect(limits).toContainText("No daily limit");
   await limits.locator("summary").press("Enter");
   const perDay = limits.getByRole("combobox",{name:"Per day"});
@@ -7648,7 +7917,10 @@ test("slash commands choose a completed run for peer review and keep attached fi
   await expect(dialog).toHaveCount(0);
   const attached={name:"note.txt",mimeType:"text/plain",buffer:Buffer.from("Example.\n")};
   await page.getByLabel("Choose files to attach").setInputFiles(attached);
+  await expect(page.getByText("note.txt",{exact:true})).toBeVisible();
+  await message.click();
   await message.fill("/status");
+  await expect(message).toBeFocused();
   await expect(page.getByRole("option",{name:/status.*Codex/})).toBeVisible();
   await message.press("Enter");
   await expect(page.getByRole("alert").filter({hasText:"Remove attachments"})).toBeVisible();
@@ -7691,6 +7963,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const permission=page.getByRole("dialog",{name:"Chat permissions"});
     await permission.getByRole("radio",{name:"Ask"}).check();
     await permission.getByRole("button",{name:"Apply"}).click();
+    await expect(permission).toBeHidden();
+    await message.click();
     await expect(list.getByRole("option",{name:/current-mode/})).toBeVisible();
     const older=page.waitForResponse(r=>r.url().includes("/codex/commands"));
     release();await older;
@@ -7699,6 +7973,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const agents=page.getByRole("dialog",{name:"Choose agent and model"});
     await agents.getByRole("button",{name:"Claude",exact:true}).click();
     await agents.getByRole("button",{name:"Use selection"}).click();
+    await expect(agents).toBeHidden();
+    await message.click();
     await expect(page.getByText("Reconnect Claude to check its commands.")).toBeVisible();
     await expect(list.getByRole("option",{name:/current-mode/})).toHaveCount(0);
     await list.getByRole("option",{name:/watch.*Chaathans/}).click();
@@ -7989,18 +8265,48 @@ test("a completed handoff downloads its file from the originating chat", async (
   const body = "Reviewed local change\n";
   await writeFile(join(folder, "PR draft.md"), body);
   await overlay(page, () => {});
-  const message = {id:"handoff", role:"assistant", content:"[PR draft](task-files/review/PR%20draft.md)", created_at:stamp};
+  await writeFile(join(folder, "PR#1.md"), "Literal number sign");
+  const message = {id:"handoff", role:"assistant",
+    content:"[PR draft](task-files/review/PR%20draft.md#testing) and [Numbered file](task-files/review/PR%231.md)", created_at:stamp};
   await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, messages:[message], runs:[]}}));
   await page.goto(origin(page) + "/#/chat?id=" + chat.id);
   const link = page.getByRole("link", {name:"PR draft"});
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("download", "PR draft.md");
+  const numbered = page.getByRole("link", {name:"Numbered file"});
+  await expect(numbered).toHaveAttribute("download", "PR#1.md");
+  const file = await page.request.get(new URL((await numbered.getAttribute("href"))!, page.url()).href);
+  expect(await file.text()).toBe("Literal number sign");
   const [download] = await Promise.all([page.waitForEvent("download", {timeout:8000}), link.click()]);
   expect(download.suggestedFilename()).toBe("PR draft.md");
   const stream = await download.createReadStream();
   const chunks: Buffer[] = [];
   for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
   expect(Buffer.concat(chunks).toString()).toBe(body);
+});
+
+test("earlier reviewer images use the reviewing run's project", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Project images"});
+  const writer = run({id:"writer",chat_id:chat.id,final_message_id:"answer"});
+  const peer = run({id:"review",chat_id:chat.id,project_id:"sample",origin:"review",reviewer_name:"Reviewer",
+    review_of:writer.id,review_outcome:"assessed",final_message_id:"report"});
+  const runs = [writer,peer];
+  const messages = [
+    {id:"answer",role:"assistant",run_id:writer.id,content:"See chart.",created_at:stamp},
+    {id:"early",role:"assistant",run_id:peer.id,content:"![Result](figure.png)",created_at:stamp},
+    {id:"report",role:"assistant",run_id:peer.id,content:"Reviewed.",created_at:stamp},
+  ];
+  await overlay(page,s=>{s.runs=runs;});
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await page.route("**/api/projects/sample/screenshot?path=figure.png", route =>
+    route.fulfill({body:Buffer.from(png,"base64"),contentType:"image/png"}));
+  await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,runs,messages}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const review = page.locator(".review-report");
+  await review.getByRole("button",{name:"View",exact:true}).click();
+  await review.getByText("Earlier reviewer messages").click();
+  await expect(review.getByRole("button",{name:"Preview Result"})).toBeVisible();
 });
 
 test("a watch result keeps two reviewer reports folded and opens either review alongside the writer", async ({page, workspace}, info) => {

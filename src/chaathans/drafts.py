@@ -9,7 +9,7 @@ from pathlib import Path
 from . import acp_workspace, artifacts, github_drafts, pr_review_source, orchestration
 from .acp_workspace import source_path
 from .experiment_results import proposal_status
-from .paths import digest, file_patch
+from .paths import digest, file_patch, publish_new_file
 from .store import Problem, now
 
 
@@ -293,6 +293,8 @@ def checkout_state(project, proposal, store):
     target = destination(project, proposal["path"])
     current = original(target)
     base = digest(current) if current is not None else None
+    # An interrupted write records the final bytes, before Git line-ending normalization.
+    recorded_result = proposal.get("applying") and base == proposal.get("result_sha256", base)
     content = None if proposal.get("delete") else proposal["content"].encode()
     if proposal.get("binary_digest"):
         content = artifacts.read(store.directory, proposal["binary_digest"])
@@ -302,8 +304,12 @@ def checkout_state(project, proposal, store):
             # A PR can be checked out after the draft was prepared from its Git blob.
             # Keep the raw bytes in current for the final race check before replacement.
             base = proposal["base_sha256"]
-        # A feedback checkout may only become available at approval time.
-        content = checkout_text(proposal["path"], current, content)
+        # Do not treat a completed CRLF write as a new request to convert the file to LF.
+        if (recorded_result and proposal.get("result_sha256") and content is not None
+                and windows_github_base(current, digest(content))):
+            content = current
+        else:
+            content = checkout_text(proposal["path"], current, content)
     changed = base != proposal["base_sha256"]
     # A content-changing Windows write can only be verified by bytes. A
     # POSIX executable flag may have been saved on another platform.
@@ -312,7 +318,7 @@ def checkout_state(project, proposal, store):
     bits = execute_bits(target) if check_mode else None
     # A permission-only replacement leaves the original hash on disk. Recover
     # only when both the reviewed contents and the requested mode reached disk.
-    completed = bool(proposal.get("applying")) and current == content and (
+    completed = bool(recorded_result) and current == content and (
         permission_matches(bits, proposal["executable"]) if check_mode else changed
     )
     mode_changed = check_mode and bits != proposal.get("base_execute_bits", bits)
@@ -387,9 +393,9 @@ def decide_draft(store, identifier, *, approve):
         raise Problem(409, "This draft is no longer pending. Review the latest result.")
     project = store.get("project", proposal["project_id"])
     stale_reason = None
-    recovering_issue = (proposal.get("github_work") == "issue_fix" and proposal.get("applying")
-                        and not proposal.get("feedback_target"))
-    writable = not recovering_issue or issue_checkout_writable(
+    check_issue = (proposal.get("github_work") == "issue_fix" and (approve or proposal.get("applying"))
+                   and not proposal.get("feedback_target"))
+    writable = not check_issue or issue_checkout_writable(
         store, store.get("run", proposal["run_id"]), project, [proposal]
     )
     if not approve and proposal.get("feedback_target") and not proposal.get("applying"):
@@ -397,7 +403,7 @@ def decide_draft(store, identifier, *, approve):
     try:
         if proposal.get("feedback_target"):
             project = {**project, "path": str(github_drafts.require_checkout(store, proposal))}
-        elif approve and proposal.get("github_work") and not recovering_issue:
+        elif approve and proposal.get("github_work") and not check_issue:
             run = store.get("run", proposal["run_id"])
             if not matches_github_project(store, run, project):
                 stale_reason = STALE_CHECKOUT
@@ -444,7 +450,7 @@ def decide_draft(store, identifier, *, approve):
                         os.chmod(staged, 0o700)
                     if proposal.get("feedback_target"):
                         github_drafts.require_checkout(store, proposal)
-                    os.link(staged, target)
+                    publish_new_file(staged, target)
                 else:
                     mode = stat.S_IMODE(target.stat().st_mode) & 0o777
                     if "executable" in proposal:

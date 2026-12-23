@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -309,7 +310,7 @@ def test_local_theme_and_extension(tmp_path):
         assert not http.patch("/api/extensions/" + new["id"], json={"enabled": False}).json()["enabled"]
 
 
-def test_watch_baseline_compare_validated_draft_and_idempotence(tmp_path):
+def test_watch_baseline_compare_validated_draft_and_idempotence(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
     with client(root) as http:
         p = project(http, tmp_path)
@@ -340,6 +341,15 @@ def test_watch_baseline_compare_validated_draft_and_idempotence(tmp_path):
         assert len(http.get("/api/state").json()["runs"]) == 2
     with client(root) as http:
         assert http.get("/api/state").json()["approvals"][0]["status"] == "pending"
+        if os.name == "nt":
+            def unavailable(*args, **kwargs):
+                raise PermissionError("Hard links unavailable")
+
+            monkeypatch.setattr(os, "link", unavailable)
+        target.write_text("owner edit")
+        assert http.post("/api/approvals/" + a["id"] + "/approve").status_code == 409
+        assert target.read_text() == "owner edit"
+        target.unlink()
         assert post(http, "/approvals/" + a["id"] + "/approve")["status"] == "approved"
         assert json.loads(target.read_text()) == {"name": "Test", "version": 2}
         assert post(http, "/approvals/" + a["id"] + "/approve")["status"] == "approved"
@@ -561,6 +571,31 @@ def test_explicit_rule_with_source_scope_and_undo(tmp_path):
         assert not next(x for x in http.get("/api/state").json()["memories"] if x["id"] == rule_id)[
             "active"
         ]
+
+
+def test_followup_waits_only_for_its_own_chat(tmp_path):
+    with client(tmp_path) as http:
+        def status(run_id):
+            return http.get(f"/api/runs/{run_id}").json()["status"]
+
+        chat = post(http, "/chats")
+        url = f"/chats/{chat['id']}/messages"
+        first = post(http, url, {"content": "ask me"})["run"]["id"]
+        eventually(lambda: status(first) == "waiting")
+        followup = post(http, url, {"mode": "queue", "content": "next turn"})["run"]["id"]
+
+        others = []
+        for _ in range(4):
+            other = post(http, "/chats")
+            run = post(http, f"/chats/{other['id']}/messages", {"content": "wait here"})["run"]
+            others.append(run["id"])
+        eventually(lambda: all(status(run) == "running" for run in others))
+        assert status(followup) == "queued"
+
+        post(http, f"/runs/{first}/answer", {"color": "gold"})
+        eventually(lambda: status(followup) == "completed")
+        assert status(first) == "completed"
+        assert all(status(run) == "running" for run in others)
 
 
 def test_unanswered_forms_survive_restart_and_hold_queued_followups(tmp_path):

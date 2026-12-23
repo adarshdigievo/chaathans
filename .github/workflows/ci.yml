@@ -40,9 +40,14 @@ jobs:
       - name: Check SDK cleanup after the usage wrapper exits
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_footer_allowance.py -k probe_stops_group
+      - name: Check managed project folders on the native filesystem
+        run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py
+      - name: Test desktop and review gateway certificate settings
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q desktop/test/test_service_tls.py tests/test_review_worker.py::test_apple_gateway_keeps_custom_trust_out_of_guest_commands
 
   test:
     name: Python ${{ matrix.python }}

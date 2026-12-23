@@ -298,3 +298,44 @@ def test_private_draft_feedback_can_learn_only_from_the_actual_owner_message(tmp
         assert "error" in capture(retry, feedback) and len(store.items("memory")) == 1
     finally:
         store.close()
+
+
+def test_interrupted_feedback_write_recovers_only_the_recorded_windows_bytes(tmp_path, monkeypatch):
+    from contextlib import closing
+    from types import SimpleNamespace
+    from chaathans import drafts
+
+    # Select Windows line-ending handling without changing pathlib on the test host.
+    monkeypatch.setattr(drafts, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    root = tmp_path / "project"
+    root.mkdir()
+    target = root / "run.cmd"
+    target.write_bytes(b"old\r\n")
+    base = b"old\n"
+    monkeypatch.setattr(drafts.github_drafts, "original", lambda *args: (base, {"ref": "test"}, False))
+    monkeypatch.setattr(drafts.github_drafts, "checkout_hint", lambda _: "Ready")
+    monkeypatch.setattr(drafts.github_drafts, "require_checkout", lambda *args: root)
+    with closing(Store(tmp_path / "data")) as store:
+        project = store.add("project", path=str(root.resolve()), name="test")
+        run = store.add("run", project_id=project["id"], chat_id="chat", status="completed", github_work="feedback_fix")
+        proposal = drafts.create_draft(store, run, {"path": "run.cmd", "base_sha256": digest(base), "content": "new\n"})
+        store.update("approval", proposal["id"], status="pending")
+        update = store.update
+
+        def interrupted(kind, identifier, **changes):
+            if changes.get("status") == "approved":
+                raise InterruptedError("Stopped before recording approval")
+            return update(kind, identifier, **changes)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "update", interrupted)
+            with pytest.raises(InterruptedError):
+                drafts.apply_draft(store, proposal["id"])
+        pending = store.get("approval", proposal["id"])
+        assert target.read_bytes() == b"new\r\n" and pending["applying"]
+        assert pending["result_sha256"] == digest(target.read_bytes())
+        target.write_bytes(b"new\n")
+        assert not drafts.recover_pr_receipt(store, pending)
+        target.write_bytes(b"new\r\n")
+        assert drafts.recover_pr_receipt(store, pending)
+        assert store.get("approval", proposal["id"])["status"] == "approved"

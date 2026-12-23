@@ -464,8 +464,11 @@ test.describe("streamed chat chronology", () => {
         return positions.every((pos,index)=>pos>=0 && (!index || pos>positions[index-1]));
       }).toBe(true);
     }
+    const current = transcript.getByText(update, {exact:true});
+    let mounted;
     try {
       await expect(transcript.getByText("Run engine checks",{exact:true})).toBeVisible();
+      mounted = await current.elementHandle();
       await expect(working).toBeVisible();
       await inOrder([...ordered,"Working for "]);
       await expect(transcript.getByText("List engines",{exact:true})).toHaveCount(1);
@@ -474,23 +477,240 @@ test.describe("streamed chat chronology", () => {
       await writeFile(join(workspace.dir,"finish-turn"),"done");
     }
     await expect(worked).toBeVisible();
+    // Remounting the earlier prose releases the inspector opened by its links.
+    expect(await mounted.evaluate(node => node.isConnected)).toBe(true);
     const duration = await worked.innerText();
     await inOrder([intro,update,duration,answer]);
+    const notes = transcript.getByRole("note",{name:"Agent progress"});
+    const actions = transcript.getByRole("group",{name:"Response actions"});
+    await expect(actions).toHaveCount(1);
+    await expect(notes).toHaveText([intro,update]);
     await expect(working).toHaveCount(0);
     await page.reload();
     await expect(worked).toHaveText(duration);
     await expect(transcript.getByText(answer,{exact:true})).toHaveCount(1);
     await inOrder([intro,update,duration,answer]);
+    await expect(notes).toHaveText([intro,update]);
+    await expect(actions).toHaveCount(1);
+    const reply = transcript.getByRole("article").filter({hasText:answer});
+    await expect(reply.getByRole("button",{name:"Copy response",exact:true})).toBeVisible();
+    await expect(reply.getByRole("button",{name:"Quote in reply"})).toBeVisible();
     await worked.click();
     await inOrder([...ordered,duration,answer]);
     await transcript.screenshot({path:info.outputPath("chronological-result.png")});
     const detail = await (await page.request.get(base+"chats/"+chat.id)).json();
     const final = detail.messages.find((m:{id:string})=>m.id===detail.runs[0].final_message_id);
     expect(final.content).toBe(answer);
+    // A wide progress table should scroll inside its note, even on a phone.
+    const columns = Array(30).fill("Engine");
+    const table = [columns, columns.map(() => "---"), columns.map(() => "Pass")]
+      .map(row => "|" + row.join("|") + "|").join("\n");
+    const progress = detail.messages.find((m:{content:string}) => m.content === update);
+    progress.content = table;
+    await page.route("**/api/chats/"+chat.id, route => route.fulfill({json:detail}));
+    await page.setViewportSize({width:375,height:740});
+    await page.reload();
+    const grid = notes.getByRole("table");
+    await expect(grid).toBeVisible();
+    expect(await grid.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await transcript.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   });
 });
 test.describe("workspace recovery", () => {
   test.use({fixtureAgent: true});
+  for (const moved of [false, true]) test("diff discussions append while a saved chat is opening" +
+    (moved ? " and keep a later keyboard selection" : " and focus the composer"), async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    const folder = join(workspace.dir,"Project");
+    await mkdir(folder);
+    const project = await (await page.request.post(host+"/api/projects",{data:{path:folder}})).json();
+    const chat = await (await page.request.post(host+"/api/chats",{data:{project_id:project.id,title:"Review"}})).json();
+    const key = "chaathans.draft."+chat.id;
+    await page.evaluate(key => localStorage.setItem(key,"My notes"),key);
+    await page.route("**/api/projects/"+project.id+"/changes",route=>route.fulfill({json:{
+      is_git:true, groups:{unstaged:[{path:"example.txt",status:"M"}]},
+    }}));
+    await page.route("**/api/projects/"+project.id+"/diff?*",route=>route.fulfill({json:{
+      path:"example.txt",content:"@@ -1 +1 @@\n-one\n+two\n@@ -20 +20 @@\n-three\n+four",
+    }}));
+    let resume!: () => void;
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/api/chats/"+chat.id, async route=>{await held;await route.continue();});
+    try {
+      await page.goto(host+"/#/chat?id="+chat.id);
+      await page.reload();
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await page.getByRole("button",{name:"Open project diff",exact:true}).click();
+      const changes = page.getByRole("region",{name:"Project changes"});
+      await changes.getByRole("button",{name:/example\.txt/}).click();
+      for (const hunk of ["0","1"]) {
+        await changes.getByLabel("Diff hunk").selectOption(hunk);
+        await changes.getByRole("button",{name:"Discuss hunk"}).press("Enter");
+      }
+      if (moved) await changes.getByLabel("Diff hunk").focus();
+    } finally {
+      resume();
+    }
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    await expect(message).toHaveValue(/^My notes[\s\S]+\+two[\s\S]+\+four/);
+    await expect(moved ? page.getByLabel("Diff hunk") : message).toBeFocused();
+  });
+
+  test("a rejected first message survives reload before its transcript arrives", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{provider:"test"}});
+    await page.reload();
+    const editor = page.getByRole("textbox",{name:"Message",exact:true});
+    await editor.fill("Keep this rejected message");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/\/api\/chats\/[^/]+$/, async route => {
+      if (route.request().method() === "GET") await pending;
+      await route.continue();
+    });
+    await page.route("**/api/chats/*/messages", route => route.fulfill({status:409,json:{detail:"Try later"}}));
+    try {
+      await editor.press("Enter");
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await page.reload();
+    } finally { release(); }
+    await expect(editor).toHaveValue("Keep this rejected message");
+  });
+
+  test.describe("touch restore", () => {
+    test.use({hasTouch:true});
+    test("archived chat focuses the composer after a delayed transcript", async ({page,workspace}) => {
+      await page.goto(workspace.url);
+      const host = new URL(page.url()).origin;
+      const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Slow restore"}})).json();
+      const path = host+"/api/chats/"+chat.id;
+      await page.request.patch(path,{data:{archived:true}});
+      await page.goto(host+"/#/archive");
+      await page.reload();
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      await page.route(path, async route => {
+        if (route.request().method() === "GET") await pending;
+        await route.continue();
+      });
+      try {
+        await page.getByRole("button",{name:/^Restore Slow restore/}).tap();
+        await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      } finally { release(); }
+      await expect(page.getByRole("textbox",{name:"Message",exact:true})).toBeFocused();
+    });
+  });
+
+  for (const restored of [false,true]) for (const target of ["side chat", "sidebar menu", "keyboard selection"]) test(
+    (restored ? "restoring an archived chat" : "opening a saved chat") +
+    " waits for its transcript without stealing focus from the " + target,
+    async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const baseUrl = new URL("/api/", page.url()).href;
+    const chat = await (await page.request.post(baseUrl + "chats", {data:{title:"Saved conversation", provider:"test"}})).json();
+    const prompt = "A message from earlier";
+    expect((await page.request.post(baseUrl + "chats/" + chat.id + "/messages", {data:{content:prompt}})).ok()).toBeTruthy();
+    if (restored) {
+      await expect.poll(async () => {
+        const detail = await (await page.request.get(baseUrl+"chats/"+chat.id)).json();
+        return detail.runs[0]?.status;
+      }).toBe("completed");
+      expect((await page.request.patch(baseUrl+"chats/"+chat.id,{data:{archived:true}})).ok()).toBeTruthy();
+      await page.goto(new URL("#/archive",page.url()).href);
+    }
+    await page.reload();
+    const composer = page.getByRole("textbox", {name:"Message", exact:true});
+    if (!restored) await expect(composer).toBeEditable();
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/chats/" + chat.id, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      await pending;
+      await route.continue();
+    });
+    const opening = page.getByText("Opening chat…", {exact:true});
+    const saved = page.getByRole("button", {name:"Saved conversation", exact:true});
+    const pin = page.getByRole("menuitem", {name:"Pin to sidebar", exact:true});
+    const draft = page.getByRole("textbox", {name:"Side message"});
+    try {
+      if (restored) await page.getByRole("button",{name:/^Restore Saved conversation/}).click();
+      else await saved.click();
+      await expect(opening).toBeVisible();
+      await expect(composer).toBeHidden();
+      if (target === "keyboard selection") {
+        await saved.focus();
+        await page.keyboard.press("Tab");
+        await expect(saved).not.toBeFocused();
+        await page.locator(":focus").evaluate(el => el.setAttribute("data-test-focus", "selected"));
+      } else if (target === "side chat") {
+        await page.getByRole("button", {name:"Open side chat", exact:true}).click();
+        await draft.fill("Side question");
+        await expect(draft).toBeFocused();
+      } else {
+        await saved.click({button:"right"});
+        await expect(pin).toBeFocused();
+      }
+    } finally {
+      release();
+    }
+    await expect(page.locator(".transcript .message.user").getByText(prompt, {exact:true})).toBeVisible();
+    await expect(opening).toBeHidden();
+    await expect(composer).toBeEditable();
+    if (target === "keyboard selection") {
+      await expect(page.locator('[data-test-focus="selected"]')).toBeFocused();
+    } else if (target === "side chat") {
+      await expect(draft).toBeFocused();
+      await page.keyboard.type(" here");
+      await expect(draft).toHaveValue("Side question here");
+      await expect(composer).toHaveValue("");
+    } else {
+      await expect(pin).toBeFocused();
+      await pin.click();
+    }
+  });
+
+  test("switching new chats between projects focuses the new composer", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const projects = ["First notes", "Second notes"];
+    for (const name of projects) {
+      const path = join(workspace.dir, name);
+      await mkdir(path);
+      expect((await page.request.post(new URL("/api/projects", page.url()).href, {data:{path}})).ok()).toBeTruthy();
+    }
+    await page.reload();
+    const message = page.getByRole("textbox", {name:"Message", exact:true});
+    for (const name of projects) {
+      const previous = await message.elementHandle();
+      await page.getByRole("button", {name:"New chat in " + name, exact:true}).press("Enter");
+      // WebKit can leave focus on the old textarea until the new scope mounts.
+      await previous.waitForElementState("hidden");
+      await expect(message).toBeEditable();
+      await expect(message).toBeFocused();
+      await expect(message).toHaveValue("");
+      await page.keyboard.type(name);
+      await expect(message).toHaveValue(name);
+    }
+  });
+
+  test("restoring the last conversation skips the new chat screen", async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const url = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(url, {data:{title:"Restore me", provider:"test"}})).json();
+    await page.addInitScript(id => {
+      localStorage.setItem("chaathans.lastRoute", "#/chat?id=" + id);
+      // Catch even a single render before the browser dispatches hashchange.
+      new MutationObserver(() => {
+        if (document.querySelector(".chat-view.fresh")) sessionStorage.setItem("saw-new-chat", "yes");
+      }).observe(document, {childList:true, subtree:true});
+    }, chat.id);
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp("#/chat\\?id=" + chat.id + "$"));
+    await expect(page.getByRole("textbox", {name:"Message", exact:true})).toBeEditable();
+    expect(await page.evaluate(() => sessionStorage.getItem("saw-new-chat"))).toBeNull();
+  });
   test("a failed refresh keeps the transcript and unsent draft through manual reconnect", async ({page, workspace}) => {
     await page.addInitScript(() => Object.defineProperty(window, "chaathansDesktop", {value: {
       platform: "darwin", reconnectWorkspace: async () => { sessionStorage.setItem("host-retried", "yes"); },
@@ -636,6 +856,23 @@ test("the workspace header opens the matching PR and clears it when the active c
 
 test.describe("project sidebar visibility", () => {
   test.use({sidebarFixture: true, fixtureAgent: true});
+  test("duplicate project tabs include their folder qualifiers", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const tabs = page.getByRole("tablist",{name:"Open tabs"});
+    for (const parent of ["main","work"]) {
+      await page.getByRole("button",{name:"New chat in Juniper · " + parent,exact:true}).click();
+    }
+    for (const parent of ["main","work"]) {
+      const label = "Juniper · " + parent;
+      const tab = tabs.getByRole("tab",{name:label,exact:true});
+      await expect(tab).toHaveText(label);
+      await expect(tab).toHaveAttribute("title",label);
+      await expect(page.getByRole("button",{name:"Close tab for " + label})).toBeVisible();
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected","true");
+    }
+  });
+
   test("an approved chat customization reorders and pages sidebar chat lists", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const api = new URL("/api/",page.url()).href;
@@ -670,6 +907,76 @@ test.describe("project sidebar visibility", () => {
     await recent.getByRole("button",{name:/Show more/}).click();
     await expect(recent.locator(".chat-tree-row")).toHaveCount(10);
   });
+  test("slash commands stay active on menu padding and return with dialog focus", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button",{name:/^New chat/}).first().click();
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    const commands = page.getByRole("listbox",{name:"Chat commands"});
+    await message.fill("/");
+    await expect(commands).toBeVisible();
+    await page.locator(".composer-command-menu").click({position:{x:10,y:2}});
+    await expect.soft(message).toBeFocused({timeout:1500});
+    await expect.soft(commands).toBeVisible({timeout:1500});
+    await message.focus();
+    await page.keyboard.press("Control+k");
+    await expect(commands).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(message).toBeFocused();
+    await expect(commands).toBeVisible();
+    await message.press("ArrowDown");
+    await expect(commands.getByRole("option").nth(1)).toHaveAttribute("aria-selected","true");
+  });
+
+  test("slash options clear on outside interaction without losing the draft", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button",{name:"Organize my sidebar",exact:true}).click();
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    const commands = page.getByRole("listbox",{name:"Chat commands"});
+    await message.fill("/");
+    await expect(commands).toBeVisible();
+    await page.getByRole("tab",{name:"One-off chats"}).click();
+    await expect(commands).toBeHidden();
+    await expect(message).toHaveValue("/");
+    const review = page.getByRole("button",{name:"Review details",exact:true}).last();
+    await review.click({trial:true});
+    await message.fill("/wat");
+    await expect(commands).toBeVisible();
+    await message.press("Escape");
+    await expect(commands).toBeHidden();
+    await expect(message).toHaveValue("/wat");
+  });
+
+  test("slash selection stays visible below the tab bar in a short window", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button",{name:/^New chat/}).first().click();
+    await page.setViewportSize({width:400,height:420});
+    const message = page.getByRole("textbox",{name:"Message",exact:true});
+    await message.fill("/");
+    const selected = page.getByRole("listbox",{name:"Chat commands"}).getByRole("option",{selected:true});
+    const fullyVisible = () => selected.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return [box.top + 5, box.bottom - 5].every(y => el.contains(document.elementFromPoint(box.left + 12, y)));
+    });
+    await expect(selected).toContainText("/goal");
+    await expect.poll(fullyVisible).toBe(true);
+    const menuHeight = () => selected.evaluate(el => el.closest(".composer-command-menu")!.clientHeight);
+    await page.setViewportSize({width:400,height:860});
+    await expect.poll(menuHeight).toBeGreaterThan(200);
+    await message.press("ArrowDown");
+    await message.press("ArrowDown");
+    await message.press("ArrowDown");
+    await expect(selected).toContainText("/tonight");
+    await expect.poll(fullyVisible).toBe(true);
+    await page.setViewportSize({width:400,height:420});
+    await expect.poll(menuHeight).toBeLessThan(160);
+    await expect.poll(fullyVisible).toBe(true);
+    await message.press("ArrowUp");
+    await message.press("ArrowUp");
+    await expect(selected).toContainText("/side");
+    await selected.click();
+    await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
+  });
+
   test("review, decline, hide and restore projects while keeping chats and top tabs", async ({page, workspace}) => {
     await page.goto(workspace.url);
     const nav = page.getByLabel("Workspace navigation", {exact: true});
@@ -742,9 +1049,25 @@ test("Appearance opens a verified source checkout with a reusable unsent draft",
   await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
   await expect(dialog.getByRole("alert")).toBeVisible();
   await dialog.getByLabel("Project folder").fill(checkout);
-  await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/chats/*", async route => {
+    if (route.request().method() === "GET") await pending;
+    await route.continue();
+  });
+  const pin = page.getByRole("menuitem", { name:"Pin to sidebar", exact:true });
+  try {
+    await dialog.getByRole("button",{name:"Open source chat",exact:true}).click();
+    await expect(page.getByText("Opening chat…", {exact:true})).toBeVisible();
+    await page.getByRole("button", {name:"Customize Chaathans", exact:true}).click({button:"right"});
+    await expect(pin).toBeFocused();
+  } finally {
+    release();
+  }
   const composer = page.locator(".composer textarea");
   await expect(composer).toHaveValue(/Test the change and build a local preview/);
+  await expect(pin).toBeFocused();
+  await page.keyboard.press("Escape");
   const chatUrl = page.url();
   await composer.fill("Move the project actions closer to the title.");
   dialog = await openDialog();
@@ -846,8 +1169,8 @@ test("sidebar project actions have separate hit targets beside a two-line label"
     await folder.getByRole("button",{name:"New chat in " + name}).tap();
     await expect(mobile).toHaveURL(/#\/new\?project=/);
     const tabs = mobile.getByRole("tablist",{name:"Open tabs"});
-    const tab = tabs.getByRole("tab",{name:"juniper-python",exact:true});
-    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for juniper-python"}));
+    const tab = tabs.getByRole("tab",{name,exact:true});
+    await longPressForMenu(mobile,tab,mobile.getByRole("menu",{name:"Actions for " + name, exact:true}));
     await mobile.keyboard.press("Escape");
     await expect(tab).toBeFocused();
   } finally { await phone.close(); }
@@ -1489,6 +1812,141 @@ test("large project trees remember folder choices and distinguish duplicate chec
   await expect(fold).toHaveAttribute("aria-expanded","true");
 });
 
+test("Windows caption buttons leave space for all six project chat tools", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const post = async (path:string,data:object) =>
+    (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+  const project = await post("projects",{path:folder});
+  const chat = await post("chats",{title:"Review this",project_id:project.id});
+  await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+  await page.reload();
+  await page.getByRole("button",{name:"Workspace inspector"}).click();
+  const tools = page.getByRole("group",{name:"Workspace tools"});
+  await expect(tools.getByRole("button")).toHaveCount(6);
+  await page.locator(".with-inspector").evaluate(el => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width","255px");
+    (el as HTMLElement).style.setProperty("--inspector-width","520px");
+  });
+  const scope = page.locator(".inspector-heading .eyebrow");
+  const files = tools.getByRole("button",{name:"Files",exact:true});
+  await expect(scope).toBeVisible();
+  const label = (await scope.boundingBox())!;
+  const firstTool = (await files.boundingBox())!;
+  expect(label.x + label.width).toBeLessThanOrEqual(firstTool.x);
+  expect(firstTool.y).toBeGreaterThanOrEqual(40);
+  // At lower Electron zoom the caption grows in both dimensions. The
+  // narrow dock puts the tools on a separate row below the close button.
+  for (const [width, height, dock] of [[284,83,420], [340,100,450]]) {
+    await page.locator(".with-inspector").evaluate((el, [w,h,d]) => {
+      document.documentElement.style.setProperty("--caption-width", w+"px");
+      document.documentElement.style.setProperty("--caption-height", h+"px");
+      (el as HTMLElement).style.setProperty("--inspector-width", d+"px");
+    }, [width,height,dock]);
+    const blocked = await page.locator(".inspector-header button").evaluateAll((buttons,[w,h]) =>
+      buttons.filter(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width && rect.right > innerWidth-w && rect.top < h;
+      }).map(button => button.getAttribute("aria-label")), [width,height]);
+    expect(blocked).toEqual([]);
+  }
+});
+
+test.describe("Windows caption with a compact Side chat", () => {
+  test.use({hasTouch:true});
+  test("keeps the close button and the first content row below or beside the controls", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    const folder = join(workspace.dir,"Sample");
+    await mkdir(folder);
+    const post = async (path:string,data:object) =>
+      (await page.request.post(new URL("/api/"+path,workspace.url).href,{data})).json();
+    const project = await post("projects",{path:folder});
+    const chat = await post("chats",{title:"Review this",project_id:project.id});
+    await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+    await page.reload();
+    await page.getByRole("button",{name:"Open a surface",exact:true}).click();
+    await page.getByRole("menuitem",{name:"Side chat",exact:true}).click();
+    const popout = page.getByRole("button",{name:"Open side chat in main view"});
+    await expect(popout).toBeVisible();
+    for (const [dock,width,height] of [[328,230,67],[352,255,74],[640,340,100]]) {
+      await page.locator(".with-inspector").evaluate((el,[d,w,h]) => {
+        const root = document.documentElement;
+        root.classList.add("windows-overlay");
+        root.style.setProperty("--caption-width",w+"px");
+        root.style.setProperty("--caption-height",h+"px");
+        (el as HTMLElement).style.setProperty("--inspector-width",d+"px");
+      },[dock,width,height]);
+      for (const button of [page.getByRole("button",{name:"Close inspector"}),popout]) {
+        const rect = (await button.boundingBox())!;
+        expect(rect.y >= height || rect.x+rect.width <= page.viewportSize()!.width-width).toBe(true);
+      }
+    }
+  });
+});
+
+test("Windows caption space follows the docked inspector", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const project = await (await page.request.post(new URL("/api/projects",workspace.url).href,{data:{path:folder}})).json();
+  await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
+  // Chromium outside Electron has no native window buttons.
+  await page.evaluate(() => {
+    document.documentElement.classList.add("windows-overlay");
+    document.documentElement.style.setProperty("--caption-width", "140px");
+  });
+  const toolbar = page.locator(".workbar");
+  const rightGap = () => toolbar.evaluate(el =>
+    el.closest(".work")!.getBoundingClientRect().right - el.getBoundingClientRect().right);
+  const open = page.getByRole("button",{name:"Workspace inspector"});
+  await expect(open).toBeVisible();
+  await expect.poll(rightGap).toBe(140);
+  await open.click();
+  const close = page.getByRole("button",{name:"Close inspector"});
+  await expect(close).toBeVisible();
+  await expect.poll(rightGap).toBe(0);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","0px");
+  // A wider Inspector can show all five Workspace tools in the title row.
+  const layout = page.locator(".with-inspector");
+  const original = await layout.evaluate(el => {
+    const style = (el as HTMLElement).style;
+    const width = style.getPropertyValue("--inspector-width");
+    style.setProperty("--inspector-width","520px");
+    document.documentElement.style.setProperty("--caption-width","340px");
+    return width;
+  });
+  expect(await close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 340;
+  })).toBe(true);
+  await layout.evaluate((el,width) => {
+    (el as HTMLElement).style.setProperty("--inspector-width",width);
+    document.documentElement.style.setProperty("--caption-width","140px");
+  },original);
+  await page.setViewportSize({width:880,height:800});
+  await expect.poll(rightGap).toBe(0);
+  expect(await close.evaluate(el => innerWidth - el.getBoundingClientRect().right)).toBeGreaterThanOrEqual(140);
+  // At high display scale, the caption can span the Inspector and the splitter.
+  const dock = await page.locator(".with-inspector").evaluate(el =>
+    parseFloat(getComputedStyle(el).getPropertyValue("--inspector-width")));
+  await page.evaluate(width => document.documentElement.style.setProperty("--caption-width",width+"px"),dock+40);
+  await expect.poll(rightGap).toBe(32);
+  expect(await close.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(40);
+  await expect(page.locator(".open-projects")).toHaveCSS("margin-right","-32px");
+  await page.evaluate(() => document.documentElement.style.setProperty("--caption-width","140px"));
+  // At 879px the dock becomes a modal sheet, still under the native window controls.
+  await page.setViewportSize({width:879,height:800});
+  await expect(page.locator(".inspector-sheet")).toBeVisible();
+  await expect.poll(() => close.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 40 || innerWidth - box.right >= 140;
+  })).toBe(true);
+  await close.click();
+  await expect.poll(rightGap).toBe(140);
+});
+
 test("workspace switches inspector tools and keeps Settings navigable on mobile", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const sidebar = page.getByRole("complementary",{name:"Workspace navigation"});
@@ -1531,6 +1989,31 @@ test("workspace switches inspector tools and keeps Settings navigable on mobile"
   await expect(sections).toBeVisible();
   await sections.getByRole("combobox",{name:"Settings section"}).selectOption("Appearance");
   await expect(page.getByRole("heading",{name:"Appearance",exact:true})).toBeVisible();
+});
+
+test("usage headings stay clear of the toolbar when a new chat shrinks", async ({page,workspace}) => {
+  await page.route("**/api/state", async route => {
+    const response = await route.fetch({headers:{...route.request().headers(),"if-none-match":""}});
+    const state = await response.json();
+    state.providers = Array.from({length:7}, (_,i) => ({
+      id:"sample-"+i, name:"Sample "+i, status:"signed_out", available:false, allowance_supported:true,
+    }));
+    await route.fulfill({response,headers:{...response.headers(),etag:""},json:state});
+  });
+  await page.setViewportSize({width:600,height:860});
+  await page.goto(workspace.url);
+  await page.getByRole("button",{name:"Usage limits"}).click();
+  const panel = page.getByRole("region",{name:"Provider quotas"});
+  await expect(panel.getByText("Sample 0")).toBeVisible();
+  await page.setViewportSize({width:600,height:580});
+  for (const name of ["Usage limits","Sample 0"]) {
+    await expect.poll(() => panel.getByRole("heading",{name}).evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + 10,r.top + 5));
+    })).toBe(true);
+  }
+  await panel.getByText("Sample 6").scrollIntoViewIfNeeded();
+  await expect(panel.getByText("Sample 6")).toBeInViewport();
 });
 
 test("one-off chats align with their heading and the welcome mark centers in both themes", async ({page, workspace}, info) => {
@@ -1653,6 +2136,94 @@ test("Appshot distinguishes Mac picker cancellation from a restricted named capt
   await (await chooser).setFiles({name:"sample.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
   await expect(dialog.getByRole("button",{name:"Attach",exact:true})).toBeEnabled();
   await expect(settings).toBeHidden();
+});
+
+test("agent images preview inline without changing task downloads", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await (await page.request.post(new URL("/api/chats",workspace.url).href,{data:{title:"Screenshots"}})).json();
+  const files = join(workspace.dir,"state","task-workspaces",chat.id,"workspace");
+  await mkdir(join(files,"shots"),{recursive:true});
+  const png = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200;
+    return canvas.toDataURL().split(",")[1];
+  }),"base64");
+  await writeFile(join(files,"before.png"),png);
+  await writeFile(join(files,"shots","after image.png"),png);
+  await writeFile(join(files,"shots","after#2.png"),png);
+  await writeFile(join(files,"invalid.png"),"<svg></svg>");
+  await writeFile(join(files,"notes.txt"),"Notes");
+  const content = [
+    "[Before](task-files/before.png) · ![After](task-files/shots/after%20image.png)",
+    "[![Version](task-files/shots/after%232.png#detail)](task-files/shots/after%232.png#detail) ![Fragment](task-files/unused#fragment.png)",
+    "[Empty anchor](task-files/#detail)",
+    "[![First](task-files/before.png) ![Second](task-files/shots/after%20image.png)](task-files/before.png)",
+    "[![Evidence](task-files/before.png)](https://example.org/report)",
+    "[Notes](task-files/notes.txt) [Invalid](task-files/invalid.png)",
+    "![External](https://example.org/pixel.png)",
+  ].join("\n\n");
+  await page.route("**/api/chats/"+chat.id, route => route.fulfill({json:{...chat,runs:[],messages:[
+    {id:"reply",role:"assistant",created_at:chat.created_at,content},
+  ]}}));
+  await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+  await page.reload();
+  const reply = page.locator(".markdown").filter({hasText:"Before"});
+  await expect(reply.getByLabel("Preview unavailable")).toBeVisible();
+  await expect.poll(() => reply.locator("img").evaluateAll(images =>
+    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([1200,1200,1200,1200,1200,1200]);
+  await expect(reply.getByRole("link",{name:"Evidence",exact:true})).toHaveAttribute("download","before.png");
+  await expect(reply.getByRole("button",{name:"Open link",exact:true})).toBeVisible();
+  await expect(reply.getByRole("button",{name:"Preview Second",exact:true})).toBeVisible();
+  await expect(reply.locator("a button, a a")).toHaveCount(0);
+  await expect(reply.getByRole("link",{name:"Version"})).toHaveAttribute("download","after#2.png");
+  await expect(reply.getByRole("button",{name:"Preview Version",exact:true})).toBeVisible();
+  await expect(reply.getByRole("link",{name:"Empty anchor"})).toHaveCount(0);
+  await expect(reply.getByRole("link",{name:"Notes"})).toHaveAttribute("download","notes.txt");
+  await reply.getByRole("button",{name:"Preview After"}).click();
+  await expect(page.getByRole("dialog").getByRole("img",{name:"After"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  const download = page.waitForEvent("download");
+  await reply.getByRole("link",{name:"Before"}).click();
+  expect(await readFile(await (await download).path())).toEqual(png);
+
+  await page.request.patch(new URL("/api/preferences",workspace.url).href,{data:{chat_image_previews:false}});
+  await page.reload();
+  await expect(reply.getByRole("link",{name:"After"})).toHaveAttribute("download","after image.png");
+  await expect(reply.locator("img")).toHaveCount(0);
+});
+
+test("agent images in project Markdown preview only local embeds", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Sample");
+  await mkdir(folder);
+  const project = await (await page.request.post(new URL("/api/projects",workspace.url).href,{data:{path:folder}})).json();
+  const chat = await (await page.request.post(new URL("/api/chats",workspace.url).href,
+    {data:{title:"Diagram",project_id:project.id}})).json();
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await writeFile(join(folder,"flow chart.png"),Buffer.from(png,"base64"));
+  await writeFile(join(folder,"flow#2.png"),Buffer.from(png,"base64"));
+  await writeFile(join(folder," leading.png"),Buffer.from(png,"base64"));
+  await writeFile(join(folder,"flow.png"),Buffer.from(png,"base64"));
+  const content = [
+    "![Chart](flow%20chart.png) [Link only](chart.png) ![Remote](https://example.org/pixel.png)",
+    "[![Version](flow%232.png)](flow%232.png) ![Encoded](flow%2Epng) ![Leading](%20leading.png)",
+    "![Query](flow?other.png) ![Fragment](flow#2.png) ![Parent](%2E%2E%2Fflow.png) ![Absolute](%2Fflow.png)",
+  ].join("\n\n");
+  await page.route("**/api/chats/"+chat.id, route => route.fulfill({json:{...chat,runs:[],messages:[
+    {id:"reply",role:"assistant",created_at:chat.created_at,content},
+  ]}}));
+  await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+  await page.reload();
+  const reply = page.locator(".markdown").filter({hasText:"Link only"});
+  await expect(reply.locator("button button")).toHaveCount(0);
+  await expect.poll(() => reply.locator("img").evaluateAll(images =>
+    images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([300,300,300,300]);
+  await reply.getByRole("button",{name:"Preview Version"}).click();
+  await expect(page.getByRole("dialog").getByRole("img",{name:"Version"})).toBeVisible();
+  await expect(page.getByRole("complementary",{name:"Inspector"})).not.toBeVisible();
+  await page.keyboard.press("Escape");
+  await reply.getByRole("button",{name:"Version",exact:true}).click();
+  await expect(page.getByRole("complementary",{name:"Inspector"}).getByRole("img",{name:"flow#2.png"})).toBeVisible();
 });
 
 test("Appshot attaches a reviewed image to an unsent draft without creating a chat", async ({page, workspace}) => {
@@ -2619,8 +3190,9 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
   await page.keyboard.press("Control+k");
   await input.fill("Juniper release");
-  await expect(dialog.getByRole("option")).toHaveCount(1);
-  await expect(dialog.getByRole("option")).toHaveAccessibleName("Release review Juniper SDK");
+  // A project path may itself contain "release". Check the scoped chat matches.
+  await expect(options).toHaveCount(1);
+  await expect(options).toHaveAccessibleName("Release review Juniper SDK");
   await input.fill("unfindable-composer");
   await expect(dialog.getByRole("status")).toContainText("No matches");
   await input.press("Enter");
@@ -3231,7 +3803,7 @@ test("Watches and Recent responses show blocked and failed chat schedules withou
     // Older persisted outcomes can lack a transcript message. Exercise real list, watch-target and receipt APIs.
     execFileSync(python,["-c",[
       "import sqlite3,sys,json",
-      "sensor,worker=json.load(sys.stdin)",
+      "sensor,worker=json.load(sys.stdin.buffer)",
       "with sqlite3.connect(sys.argv[1]) as db:",
       "    db.executemany(\"INSERT INTO objects(kind,id,data) VALUES('run',?,?)\", [(r['id'],json.dumps(r)) for r in (sensor,worker)])",
       "    db.execute(\"UPDATE objects SET data=json_set(data,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(worker['id'],worker['chat_id']))",
@@ -3987,6 +4559,9 @@ test("top tabs keep pinned chats and projects through directional closes and a f
 });
 
 test("a first-commit worktree keeps Unicode paths, real file previews and hunk drafts usable on a narrow screen", async ({page,workspace},info)=>{
+  // Inspecting a real worktree starts several Git processes on each reopen.
+  test.slow(process.platform === "win32", "Native Git process startup on Windows");
+  const expectGit = expect.configure({timeout: 15_000});
   await page.goto(workspace.url);
   const host=new URL(page.url()).origin;
   const projectDir=join(workspace.dir,"Atlas");
@@ -4002,7 +4577,8 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await page.goto(host+"/#/chat?id="+chat.id); await page.reload();
   await page.getByRole("button",{name:"Open project diff"}).press("Enter");
   const view=page.getByRole("region",{name:"Project changes"});
-  await expect(view.getByText("No changes to viewable project files.")).toBeVisible();
+  await expect(view).toBeVisible();
+  await expectGit(view.getByText("No changes to viewable project files.")).toBeVisible();
   const base=Array.from({length:48},(_,i)=>i===0 ? "# Measurements" : "Observation "+i);
   await writeFile(join(directory,leaf),base.join("\n")+"\n"); git("add","--",relative);
   base[3]="First draft update"; base[39]="Calibration Δ";
@@ -4019,7 +4595,7 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await view.getByRole("button",{name:"Clear file filter"}).click();
   const staged=view.getByRole("region",{name:"Staged",exact:true}).getByRole("button",{name:/第 2 章/});
   const unstaged=view.getByRole("region",{name:"Unstaged",exact:true}).getByRole("button",{name:/第 2 章/});
-  await staged.press("Enter"); await expect(view.getByLabel("Unified diff")).toContainText("+# Measurements");
+  await staged.press("Enter"); await expectGit(view.getByLabel("Unified diff")).toContainText("+# Measurements");
   await staged.press("Space"); await expect(view.getByLabel("Unified diff")).toHaveCount(0);
   await unstaged.press("Enter"); await view.getByLabel("Diff hunk").selectOption("1");
   await expect(view.getByLabel("Unified diff")).toContainText("+Calibration Δ");
@@ -4065,7 +4641,7 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(files.getByRole("alert")).not.toContainText(projectDir);
   await expect(empty).toHaveCount(0);
   await tools.getByRole("button",{name:"Diff",exact:true}).click();
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("1");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("1");
   await view.getByLabel("Diff hunk").selectOption("0");
   await view.getByRole("button",{name:"Discuss hunk"}).press("Enter");
   await expect(panel).toHaveCount(0); await expect(draft).toBeFocused();
@@ -4073,11 +4649,11 @@ test("a first-commit worktree keeps Unicode paths, real file previews and hunk d
   await expect(draft).toHaveValue(/First draft update/);
   await page.getByRole("button",{name:"Workspace inspector"}).press("Enter");
   await expect(panel.getByRole("heading",{name:"Diff",exact:true})).toBeVisible();
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("0");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("0");
   await expect(view.getByLabel("Unified diff")).toContainText("First draft update");
   base[3]="Revised units"; await writeFile(join(directory,leaf),base.join("\n")+"\n");
   await panel.getByRole("button",{name:"Refresh changes"}).press("Enter");
-  await expect(view.getByLabel("Diff hunk")).toHaveValue("-1");
+  await expectGit(view.getByLabel("Diff hunk")).toHaveValue("-1");
   await expect(view.getByLabel("Unified diff")).toContainText("+Revised units");
   await expect(view.getByRole("button",{name:/empty.txt/})).toHaveCount(0);
   await page.keyboard.press("Escape"); await expect(panel).toHaveCount(0);
@@ -4333,7 +4909,7 @@ test("maintainer experiments link evidence to file decisions, save feedback and 
   execFileSync(python, ["-c",[
     "import json, sqlite3, sys",
     "with sqlite3.connect(sys.argv[1]) as db:",
-    "    for kind, row in json.load(sys.stdin):",
+    "    for kind, row in json.load(sys.stdin.buffer):",
     "        db.execute('INSERT INTO objects(kind,id,data) VALUES(?,?,?)',(kind,row['id'],json.dumps(row)))",
     "        if kind == 'run':",
     "            db.execute(\"UPDATE objects SET data=json_set(data,'$.origin','watch','$.watch_kind','initiative','$.experiment_run_id',?,'$.latest_result_id',?) WHERE kind='chat' AND id=?\",(row['id'],row['id'],row['chat_id']))",
@@ -4665,8 +5241,8 @@ test.describe("suggested next prompts", () => {
     }, {times:1});
     try {
       await page.goto(thread);
-      await expect(editor).toHaveAttribute("aria-busy", "true");
-      await expect(editor).not.toBeEditable();
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      await expect(editor).toHaveCount(0);
     } finally {
       resume();
     }
@@ -4813,12 +5389,17 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   const limits = page.getByRole("region", {name:"Background run limits"});
   const concurrent = limits.getByRole("combobox", {name:"At once"});
+  const experiments = limits.getByRole("checkbox", {name:"Unlimited concurrent experiments"});
   const daily = limits.getByRole("combobox", {name:"Per day"});
   const editor = limits.getByRole("spinbutton", {name:"Per day"});
   const saved = async () => (await (await page.request.get(new URL("/api/state",page.url()).href)).json()).preferences;
-  await expect(concurrent.locator("option:checked")).toHaveText("3 runs");
+  await expect(concurrent.locator("option:checked")).toHaveText("100 runs");
   await expect(daily.locator("option:checked")).toHaveText("No limit");
   await limits.screenshot({path:info.outputPath("limits-desktop.png")});
+  await expect(experiments).not.toBeChecked();
+  await experiments.click();
+  await expect(experiments).toBeChecked();
+  await expect.poll(async () => (await saved()).unlimited_concurrent_experiments).toBe(true);
   await concurrent.selectOption("2");
   await expect.poll(async () => (await saved()).background_concurrency).toBe(2);
   await daily.selectOption("custom");
@@ -4830,6 +5411,9 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await workspaceTab.click();
   await expect(daily).toHaveValue("7");
   await expect(concurrent).toHaveValue("2");
+  await expect(experiments).toBeChecked();
+  await concurrent.selectOption("100");
+  await expect.poll(async () => (await saved()).background_concurrency).toBe(100);
   await page.setViewportSize({width:360,height:780});
   await daily.selectOption("custom");
   for (const invalid of ["-1", "1.5", "1001", "0", ""]) {
@@ -4848,6 +5432,9 @@ test("Workspace background run limits show unlimited and save custom daily caps"
   await limits.getByRole("button", {name:"Save"}).click();
   await expect(daily.locator("option:checked")).toHaveText("1000 runs");
   await limits.screenshot({path:info.outputPath("limits-narrow.png")});
+  await experiments.click();
+  await expect(experiments).not.toBeChecked();
+  await expect.poll(async () => (await saved()).unlimited_concurrent_experiments).toBe(false);
   expect(await limits.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
   await daily.selectOption("0");
   await expect(daily.locator("option:checked")).toHaveText("No limit");
@@ -5522,6 +6109,30 @@ test.describe("Independent feedback receipts", () => {
 
 test.describe("Side conversations", () => {
   test.use({fixtureAgent:true});
+  test("keeps the compact surface menu inside the side chat", async ({workspace,page}, info) => {
+    await page.emulateMedia({colorScheme:"dark"});
+    await page.goto(workspace.url);
+    const response = await page.request.post(new URL("/api/chats", page.url()).href, {data:{title:"Five-minute Chaathans tour on Windows",provider:"test"}});
+    const {id} = await response.json();
+    await page.goto(new URL("#/chat?id=" + id, page.url()).href);
+    await page.getByRole("button",{name:"Open side chat",exact:true}).click();
+    await expect(page.getByRole("textbox",{name:"Side message"})).toBeVisible();
+    await page.getByRole("separator",{name:"Inspector width"}).press("Home");
+    await expect(page.getByRole("heading",{name:"Side chat",exact:true})).toBeVisible();
+    const trigger = page.getByRole("button",{name:"Open a surface"});
+    await trigger.click();
+    const menu = page.getByRole("menu",{name:"Workspace surfaces"});
+    await expect(menu).toBeInViewport({ratio:1});
+    await page.locator(".inspector-side").screenshot({path:info.outputPath("side-chat-menu.png")});
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.setViewportSize({width:390,height:360});
+    await trigger.click();
+    await expect(menu).toBeInViewport({ratio:1});
+    await expect(menu.getByRole("menuitem",{name:"Side chat"})).toBeFocused();
+    await page.getByRole("menuitem",{name:"Activity"}).click();
+    await expect(page.getByRole("heading",{name:"Activity",exact:true})).toBeVisible();
+  });
   test("slash command opens and reuses the side chat without steering the running main task", async ({workspace,page}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
@@ -5602,6 +6213,34 @@ test.describe("Side conversations", () => {
     await expect(commands.getByRole("option", {name:/^\/goal\b.*Chaathans/i})).toBeVisible();
     await expect(commands.getByRole("option", {name:/^\/side\b.*Chaathans/i, disabled:false})).toHaveCount(0);
   });
+  test("a rejected side question is saved before a slow parent opens without stealing side focus", async ({workspace,page}) => {
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{provider:"test"}});
+    await page.reload();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/chats/*/messages", r => r.fulfill({status:503,json:{detail:"Temporary send failure"}}));
+    await page.route(/\/api\/chats\/[^/]+$/, async route => {
+      const parentId = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("id");
+      if (parentId && route.request().url().endsWith("/"+parentId)) await pending;
+      await route.continue();
+    });
+    const command = "/side Check the trace";
+    const composer = page.getByRole("textbox",{name:"Message",exact:true});
+    const side = page.getByRole("textbox",{name:"Side message"});
+    try {
+      await composer.fill(command);
+      await composer.press("Enter");
+      await expect(page.getByText("Opening chat…",{exact:true})).toBeVisible();
+      const parent = new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("id");
+      expect.soft(await page.evaluate(id => localStorage.getItem("chaathans.draft."+id),parent)).toBe(command);
+      await side.fill("Keep typing here");
+    } finally { release(); }
+    await expect(composer).toHaveValue(command);
+    await expect(side).toBeFocused();
+  });
+
   test("a rejected side question in a new chat can be retried once from its saved draft", async ({workspace,page}) => {
     await page.setViewportSize({width:390,height:780});
     await page.goto(workspace.url);

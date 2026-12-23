@@ -35,10 +35,12 @@ function choices(field: QuestionField): Choice[] | undefined {
   }));
 }
 
-function FormField({ name, field, required, permission, errorId }: {
+function FormField({ name, field, required, permission, errorId, titleInHeading }: {
+  titleInHeading?: boolean;
   errorId?:string;
   name: string; field: QuestionField; required: boolean; permission: boolean;
 }) {
+  const label = titleInHeading ? <span className="sr-only">{field.title}</span> : field.title || name;
   const hint = !permission && <small className="question-requirement" aria-hidden="true">{required ? "Required" : "Optional"}</small>;
   const many = field.type === "array";
   const options = choices(many ? field.items || {} : field);
@@ -50,7 +52,7 @@ function FormField({ name, field, required, permission, errorId }: {
       const choice = event.currentTarget.querySelectorAll<HTMLInputElement>("input[data-answer-option]")[Number(event.key) - 1];
       if (choice) { event.preventDefault(); choice.focus(); choice.click(); }
     } : undefined}>
-      <legend>{field.title || name}{hint}</legend>
+      <legend>{label}{hint}</legend>
       {field.description && <p className="meta">{field.description}</p>}
       {options.map((option, index) => {
         const value = JSON.stringify(option.value);
@@ -66,7 +68,7 @@ function FormField({ name, field, required, permission, errorId }: {
     </fieldset>;
   }
   const numeric = field.type === "integer" || field.type === "number";
-  return <label className="field"><span>{field.title || name}{hint}</span>
+  return <label className="field"><span>{label}{hint}</span>
     <input name={name} required={required} defaultValue={field.default == null ? "" : String(field.default)}
       type={numeric ? "number" : field.format === "email" ? "email" : field.format === "date" ? "date" : field.format === "uri" ? "url" : "text"}
       minLength={field.minLength} maxLength={field.maxLength} step={numeric ? field.type === "integer" ? 1 : "any" : undefined}
@@ -109,6 +111,7 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
 }) {
   const [error, setError] = useState("");
   const errorId = useId();
+  const noteId = useId();
   const [invalidField, setInvalidField] = useState<string>();
   const [sending, setSending] = useState(false);
   const submitting = useRef(false);
@@ -156,8 +159,12 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
   }
 
   const title = question.message.split("\n")[0];
+  // Async forms already show each prompt as a field label. The inbox names the first one above the form.
+  const promptsInFields = !!question.delivery_note && supported && !restriction;
+  const firstTitleInHeading = promptsInFields && !!labelledBy && fields[0]?.[1].title === title;
   return <form className="question" data-decision-key={questionKey(run)} data-decision-title={title}
     onChange={() => { if (invalidField) { setError(""); setInvalidField(undefined); } }}
+    aria-describedby={question.delivery_note ? noteId : undefined}
     tabIndex={-1} aria-label={labelledBy ? undefined : title} aria-labelledby={labelledBy} aria-busy={sending} onSubmit={event => {
       event.preventDefault();
       if (submitting.current || restriction || direct) return;
@@ -174,7 +181,7 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
       {permission ? <ShieldQuestionMark aria-hidden="true"/> : <MessageSquare aria-hidden="true"/>}
       {permission ? "Native permission request" : "Question"}{agentName && " · " + agentName}
     </div>
-    {!labelledBy && <p className="question-prompt">{permission && question.tool?.input ? title : question.message}</p>}
+    {!promptsInFields && (!labelledBy || question.delivery_note) && <p className="question-prompt">{permission && question.tool?.input ? title : question.message}</p>}
     {permission && question.tool?.input && <PermissionInput tool={question.tool}/>}
     {restriction ? <p role="alert" className="inline-error">{restriction}</p>
       : direct ? <fieldset className="question-choices question-decisions" disabled={sending}>
@@ -187,8 +194,9 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
             <ArrowRight size={15} aria-hidden="true"/>
           </button>
         )}
-      </fieldset> : (!permission || validOptions) && (supported ? fields.map(([key, field]) =>
-        <FormField key={key} errorId={invalidField === key && error ? errorId : undefined} name={key} field={field} required={required.has(key)} permission={permission}/>
+      </fieldset> : (!permission || validOptions) && (supported ? fields.map(([key, field], index) =>
+        <FormField key={key} titleInHeading={index === 0 && firstTitleInHeading}
+          errorId={invalidField === key && error ? errorId : undefined} name={key} field={field} required={required.has(key)} permission={permission}/>
       ) : <>
         <details><DisclosureSummary>Expected response</DisclosureSummary><pre>{JSON.stringify(schema, null, 2)}</pre></details>
         <label className="field">Response JSON<textarea required name="_json" placeholder="{}" /></label>
@@ -203,5 +211,6 @@ export function Question({run, question, agent, refresh, resolved, labelledBy}: 
       </>}
     </div>
     {error && <p id={errorId} role="alert" className="inline-error">{error}</p>}
+    {question.delivery_note && <p id={noteId} role="note" className="question-delivery">{question.delivery_note}</p>}
   </form>;
 }
