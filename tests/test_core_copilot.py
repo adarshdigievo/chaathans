@@ -46,7 +46,7 @@ def test_private_native_profile_stages_selected_source_only(tmp_path, monkeypatc
     (work / ".credentials").write_text("private")
     private = tmp_path / "session"
     private.mkdir()
-    argv, env, setup = copilot.launch("/usr/bin/copilot", private, work)
+    argv, env, setup = copilot.launch(sys.executable, private, work)
     cwd = Path(setup["cwd"])
     assert "GITHUB_TOKEN" not in env and "COPILOT_ALLOW_ALL" not in env
     assert (
@@ -224,7 +224,7 @@ def test_owner_chat_uses_native_tools_and_installs_only_enabled_extensions(tmp_p
     sdk.write_text("{}")
     monkeypatch.setenv("SERVICE_TOKEN", "service-token-for-fixture")
     monkeypatch.setenv("COPILOT_ALLOW_ALL", "true")
-    native, env, setup = copilot.launch("/usr/bin/copilot", state, work, native_tools=True)
+    native, env, setup = copilot.launch(sys.executable, state, work, native_tools=True)
     copilot.configure_extensions(native, env, setup, state, {
         "search_project_chats": True,
         "skills": [{"name": "audit", "instructions": "Review the project.", "description": "Review the project."}],
