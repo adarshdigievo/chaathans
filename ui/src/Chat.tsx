@@ -1066,8 +1066,23 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
         remarkPlugins={[remarkGfm]}
         components={{
           ...(copyCode && {pre: ResponseCodeBlock}),
-          img: ({ alt, src }) => typeof src === "string" && projectId ? <PreviewLink href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink> : <em>{alt || "Image attachment"}</em>,
-          a: ({ href, children }) => <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{children}</PreviewLink>,
+          img: ({ alt, src }) => typeof src === "string" && (chatId || projectId)
+            ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
+            : <em>{alt || "Image attachment"}</em>,
+          a: ({ href, children, node }) => {
+            // Keep each image's own preview and download outside the link.
+            const images: string[] = [];
+            function visit(child: NonNullable<typeof node>["children"][number]) {
+              if (child.type !== "element") return;
+              if (child.tagName === "img") images.push(String(child.properties.src ?? ""));
+              else child.children.forEach(visit);
+            }
+            node?.children.forEach(visit);
+            const destination = {href,run,chatId,projectId,messageId};
+            if (!images.length || (!chatId && !projectId)) return <PreviewLink {...destination}>{children}</PreviewLink>;
+            return <>{children}{href && !images.includes(href) &&
+              <PreviewLink {...destination} actionOnly>Open link</PreviewLink>}</>;
+          },
         }}
       >
         {children}
@@ -1927,7 +1942,23 @@ export function Composer({
   const canPost = draft.ready && (!!text.trim() || draft.files.length > 0) && !busy && !posting && !checkingPermissions;
   const options = invocation ? commands.filter(row => [row.invocation, ...(row.aliases ?? [])].some(
     name => name.slice(1).toLowerCase().includes(invocation.slice(1).toLowerCase()))) : [];
-  const showCommands = !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
+  // Losing focus hides suggestions without treating an unknown command as literal text.
+  const [messageFocused, setMessageFocused] = useState(false);
+  useLayoutEffect(() => {
+    // Native events also fire when a closing dialog restores focus during React's commit.
+    const message = input.current;
+    if (!message) return;
+    const focus = () => setMessageFocused(true);
+    const blur = () => setMessageFocused(false);
+    setMessageFocused(message === document.activeElement);
+    message.addEventListener("focus", focus);
+    message.addEventListener("blur", blur);
+    return () => {
+      message.removeEventListener("focus", focus);
+      message.removeEventListener("blur", blur);
+    };
+  }, []);
+  const showCommands = messageFocused && !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
   const position = Math.min(highlight,Math.max(0, options.length-1));
   async function openHost(command: HostCommand, args: string) {
     if (openingCommand.current || !draft.ready) return;

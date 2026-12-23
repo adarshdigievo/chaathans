@@ -2341,6 +2341,26 @@ test("Settings search omits controls unavailable on a managed desktop", async ({
   }
 });
 
+test("release notes keep linked screenshots actionable without a chat", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    const url = "https://example.org/screenshot.png";
+    Object.assign(window, {chaathansDesktop: {
+      platform:"linux", pickFolder:async () => null, openInEditor:async () => {},
+      getUpdateState:async () => ({
+        version:"1.4.0", availableVersion:"1.5.0", status:"available", automatic:true,
+        lastChecked:null, message:"An update is available.", progress:null,
+        notes:"[![Screenshot](" + url + ")](" + url + ")",
+      }),
+    }});
+  });
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:/^Settings/}).click();
+  await section(page, "Updates").click();
+  const notes = page.locator(".record", {hasText:"Release notes"});
+  await expect(notes.getByRole("button", {name:"Screenshot"})).toBeVisible();
+  await expect(notes.locator("img")).toHaveCount(0);
+});
+
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
   page,
   workspace,
@@ -7897,7 +7917,10 @@ test("slash commands choose a completed run for peer review and keep attached fi
   await expect(dialog).toHaveCount(0);
   const attached={name:"note.txt",mimeType:"text/plain",buffer:Buffer.from("Example.\n")};
   await page.getByLabel("Choose files to attach").setInputFiles(attached);
+  await expect(page.getByText("note.txt",{exact:true})).toBeVisible();
+  await message.click();
   await message.fill("/status");
+  await expect(message).toBeFocused();
   await expect(page.getByRole("option",{name:/status.*Codex/})).toBeVisible();
   await message.press("Enter");
   await expect(page.getByRole("alert").filter({hasText:"Remove attachments"})).toBeVisible();
@@ -7940,6 +7963,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const permission=page.getByRole("dialog",{name:"Chat permissions"});
     await permission.getByRole("radio",{name:"Ask"}).check();
     await permission.getByRole("button",{name:"Apply"}).click();
+    await expect(permission).toBeHidden();
+    await message.click();
     await expect(list.getByRole("option",{name:/current-mode/})).toBeVisible();
     const older=page.waitForResponse(r=>r.url().includes("/codex/commands"));
     release();await older;
@@ -7948,6 +7973,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const agents=page.getByRole("dialog",{name:"Choose agent and model"});
     await agents.getByRole("button",{name:"Claude",exact:true}).click();
     await agents.getByRole("button",{name:"Use selection"}).click();
+    await expect(agents).toBeHidden();
+    await message.click();
     await expect(page.getByText("Reconnect Claude to check its commands.")).toBeVisible();
     await expect(list.getByRole("option",{name:/current-mode/})).toHaveCount(0);
     await list.getByRole("option",{name:/watch.*Chaathans/}).click();
@@ -8256,6 +8283,30 @@ test("a completed handoff downloads its file from the originating chat", async (
   const chunks: Buffer[] = [];
   for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
   expect(Buffer.concat(chunks).toString()).toBe(body);
+});
+
+test("earlier reviewer images use the reviewing run's project", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Project images"});
+  const writer = run({id:"writer",chat_id:chat.id,final_message_id:"answer"});
+  const peer = run({id:"review",chat_id:chat.id,project_id:"sample",origin:"review",reviewer_name:"Reviewer",
+    review_of:writer.id,review_outcome:"assessed",final_message_id:"report"});
+  const runs = [writer,peer];
+  const messages = [
+    {id:"answer",role:"assistant",run_id:writer.id,content:"See chart.",created_at:stamp},
+    {id:"early",role:"assistant",run_id:peer.id,content:"![Result](figure.png)",created_at:stamp},
+    {id:"report",role:"assistant",run_id:peer.id,content:"Reviewed.",created_at:stamp},
+  ];
+  await overlay(page,s=>{s.runs=runs;});
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await page.route("**/api/projects/sample/screenshot?path=figure.png", route =>
+    route.fulfill({body:Buffer.from(png,"base64"),contentType:"image/png"}));
+  await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,runs,messages}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const review = page.locator(".review-report");
+  await review.getByRole("button",{name:"View",exact:true}).click();
+  await review.getByText("Earlier reviewer messages").click();
+  await expect(review.getByRole("button",{name:"Preview Result"})).toBeVisible();
 });
 
 test("a watch result keeps two reviewer reports folded and opens either review alongside the writer", async ({page, workspace}, info) => {
