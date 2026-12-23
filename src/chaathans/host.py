@@ -2592,7 +2592,12 @@ class Host:
                     and (extensions.get("native_owner_tools") or run["provider"] in {"claude", "codex"})):
                 initial = store.get("run", title_chat["title_seed_run_id"])
                 same_selection = initial.get("provider") == run["provider"] and initial.get("model") == run.get("model")
-                if same_selection and (initial["id"] == run["id"] or run.get("model")):
+                message = store.get("message", run["message_id"])
+                # A greeting already fits the sidebar. Save the first title attempt for the task.
+                greeting = (not message.get("attachments") and not message.get("image_refs")
+                            and message["content"].strip().casefold().rstrip("!.?…") in
+                            {"hi", "hello", "hey", "hi there", "hello there", "hey there"})
+                if not greeting and same_selection and (not title_chat.get("title_attempts") or run.get("model")):
                     request_title = True
                     store.update("chat", run["chat_id"], title_attempts=title_chat.get("title_attempts", 0) + 1, touch=False)
             async def writer_event(event):

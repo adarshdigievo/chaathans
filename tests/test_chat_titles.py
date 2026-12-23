@@ -37,6 +37,31 @@ def finished(http, run, status="completed"):
     eventually(lambda: http.get(f"/api/runs/{run}").json()["status"] == status)
 
 
+@pytest.mark.parametrize("opener", ["hi", "Hello!"])
+def test_automatic_title_note_is_not_a_reply(tmp_path, opener):
+    class Greeting(TitleRuntime):
+        async def run_agent(self, *, prompt, emit, request_chat_title=False, **kwargs):
+            if not prompt.endswith(opener):
+                return await super().run_agent(emit=emit, request_chat_title=request_chat_title, **kwargs)
+            if request_chat_title:
+                await emit({"type": "delta", "message_id": "intro",
+                            "text": "I’ll give this chat a short title in the sidebar."})
+                await emit({"type": "set_chat_title", "arguments": {"title": "Greeting"}})
+            await emit({"type": "delta", "message_id": "answer", "text": "Hi, I’m Codex!"})
+            return {"text": "Hi, I’m Codex!", "stop_reason": "end_turn"}
+
+    with client(tmp_path, Greeting(["Invoice import failures"])) as http:
+        chat = post(http, "/chats")["id"]
+        run = post(http, f"/chats/{chat}/messages", {"provider": "codex", "content": opener})["run"]
+        finished(http, run["id"])
+        result = http.get("/api/chats/" + chat).json()
+        assert [m["content"] for m in result["messages"] if m["role"] == "assistant"] == ["Hi, I’m Codex!"]
+        assert result["title"] == opener
+        assert not result.get("title_attempts")
+        finished(http, send(http, chat, model=None))
+        assert http.get("/api/chats/" + chat).json()["title"] == "Invoice import failures"
+
+
 @pytest.mark.parametrize("has_project", [False, True])
 def test_same_model_supplies_title_on_ordinary_turn_and_preserves_the_session(tmp_path, has_project):
     agent = TitleRuntime(["Invoice import failures", "Unrequested rename"])

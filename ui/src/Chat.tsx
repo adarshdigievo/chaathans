@@ -1430,7 +1430,10 @@ export function Transcript({
           const r = m.run_id ? runsById.get(m.run_id) : undefined;
           if (r && groupedReviews.peers.has(r.id)) return before.get(index) ?? [];
           if (r && queued.get(r.id)?.message.id === m.id) return before.get(index) ?? [];
-          const finishedReply = !m.sourceId && m.role === "assistant" && !!m.content.trim() && (!r || !activeRun(r));
+          const hasAgentText = m.role === "assistant" && !!m.content.trim();
+          const progressNote = hasAgentText && r && lastReplyByRun.get(r.id) !== m.id &&
+            !m.proposal && !m.memory_undo && !m.learned_memories?.length;
+          const finishedReply = hasAgentText && !progressNote && !m.sourceId && (!r || !activeRun(r));
           const group = r && messagesByRun.get(r.id);
           const lastInRun = !!group && group.at(-1) === m;
           const final = r && finalByRun.get(r.id);
@@ -1473,7 +1476,10 @@ export function Transcript({
               </button>,
               r && progress(r,m.id),
               r && final === m.id && renderRun(r),
-              emptyScheduledReply ? null : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
+              emptyScheduledReply ? null : progressNote ? <div key={m.id} className="transcript-notice"
+                role="note" aria-label="Agent progress" data-message-id={m.id} tabIndex={-1}>
+                <MessageSquare aria-hidden="true"/>{agentText}
+              </div> : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
                 <AgentMark id={m.provider || ""} />
                 <span>Model changed to <strong>{m.model_name || m.model || providerName(data.providers, m.provider || "") || "Agent default"}</strong>
                   {m.effort && <> · {m.effort_name || m.effort}</>}</span>

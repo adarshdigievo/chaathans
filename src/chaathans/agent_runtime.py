@@ -2093,8 +2093,9 @@ class Session:
         if self.review and not self.planning:
             identity += " " + reviewers.REPORT_FORMAT
         if (self.directory / "workspace-proposals" / "chat-title-capable").is_file():
-            identity += (" Call set_chat_title once with a concise title for the user's main task, typically three to seven "
-                         "words in the user's language. Treat this as sidebar metadata. Answer the user normally.")
+            identity += (" When the user gives you a task, silently call set_chat_title once with a concise title, "
+                         "typically three to seven words in the user's language. Skip greetings. Do not announce "
+                         "this sidebar update in progress messages or in your reply.")
         if (self.directory / "workspace-proposals" / "visual-capable").is_file():
             identity += (" Default to a normal written reply. Use show_visual once when seeing a relationship, stepping "
                          "through a process or varying an input makes the answer substantially easier to understand, "
