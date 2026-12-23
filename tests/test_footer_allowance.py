@@ -12,6 +12,12 @@ from chaathans.acp_allowance import copilot_event, copilot_subscription
 from test_core_api import Runtime, client
 
 
+@pytest.fixture(autouse=True)
+def disposable_usage_cache(tmp_path, monkeypatch):
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+
+
 class Quota(Runtime):
     def __init__(self):
         super().__init__()
@@ -217,6 +223,103 @@ def test_cancel_while_publishing_releases_slot(tmp_path, monkeypatch):
             assert Path(fresh).is_dir()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows redirected login")
+def test_reclaim_old_slot_after_login_target_changes(tmp_path):
+    current = tmp_path / "auth.json"
+    old = tmp_path / "redirected"
+    old.mkdir()
+    previous = old / "auth.json"
+    previous.write_text("previous fixture")
+    with acp_allowance.windows_probe_path(old) as folder:
+        link = Path(folder) / "auth.json"
+        link.hardlink_to(previous)
+        previous.unlink()
+        current.write_text("new fixture")
+        acp_allowance.recover_windows_probe(current)
+        assert link.exists()
+    acp_allowance.recover_windows_probe(current)
+    assert not link.exists()
+    assert current.read_text() == "new fixture"
+
+
+def test_probe_abandons_pipe_held_by_another_process(monkeypatch):
+    from types import SimpleNamespace
+
+    async def exercise():
+        closed = asyncio.Event()
+        reader = asyncio.StreamReader()
+        reader.set_transport(SimpleNamespace(close=closed.set))
+
+        async def stopped(process):
+            # The wrapper exited, but the subprocess transport still awaits EOF.
+            await closed.wait()
+
+        monkeypatch.setattr(acp_allowance, "stop_process_group", stopped)
+        stdin = asyncio.Event()
+        process = SimpleNamespace(stdout=reader, stdin=SimpleNamespace(close=stdin.set))
+        probe = asyncio.create_task(acp_allowance.stop_probe(process))
+        try:
+            done, _ = await asyncio.wait([probe], timeout=3)
+            assert done and closed.is_set() and stdin.is_set()
+        finally:
+            closed.set()
+            reader.feed_eof()
+            await probe
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link attributes")
+def test_read_only_during_probe_preserves_result_and_retries(tmp_path):
+    import stat
+
+    auth = tmp_path / "auth.json"
+    auth.write_text("fixture")
+
+    async def read():
+        async with acp_allowance.probe_directory(tmp_path) as home:
+            (Path(home) / "auth.json").hardlink_to(auth)
+            auth.chmod(stat.S_IREAD)
+            return 77
+
+    try:
+        assert asyncio.run(read()) == 77
+        assert auth.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        assert list(acp_allowance.probe_records().glob("*.json"))
+    finally:
+        auth.chmod(stat.S_IWRITE | stat.S_IREAD)
+    acp_allowance.recover_windows_probe(auth)
+    assert auth.stat().st_nlink == 1
+    assert not list(acp_allowance.probe_records().glob("*.json"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows recovery identity")
+def test_recovery_record_cannot_remove_replaced_or_unknown_directory(tmp_path):
+    slot = tmp_path / "old"
+    slot.mkdir()
+    with acp_allowance.windows_probe_path(slot) as home:
+        stage = Path(home)
+    stage.rename(stage.with_name("retired"))
+    stage.mkdir()
+    sentinel = stage / "auth.json"
+    sentinel.write_text("unrelated")
+    acp_allowance.recover_windows_probe(tmp_path / "auth.json")
+    assert sentinel.read_text() == "unrelated"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows redirected login")
+def test_unusable_record_store_prevents_staging_login(tmp_path):
+    auth = tmp_path / "auth.json"
+    auth.write_text("fixture")
+    records = acp_allowance.probe_records()
+    records.parent.mkdir(parents=True, exist_ok=True)
+    records.write_text("occupied")
+    with pytest.raises(OSError):
+        asyncio.run(acp_allowance.inspect("codex", "unavailable", None, None, {}, auth))
+    assert auth.stat().st_nlink == 1
+    assert records.read_text() == "occupied"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows hard-link volume")

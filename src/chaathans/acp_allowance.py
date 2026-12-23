@@ -260,8 +260,58 @@ async def copilot_quota(cli, directory):
             await process.wait()
 
 
+def probe_records():
+    local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    return local / "ChaathansData" / "usage-probes"
+
+
+def record_stage(stage):
+    # A redirected login can disappear before the next launch. Persist only
+    # the location and filesystem identity of our new, empty directory.
+    from .windows_data import check_path
+
+    records = probe_records()
+    records.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_path(records)
+    info = check_path(stage)
+    if not info.st_ino or not stage.is_absolute() or len(stage.drive) != 2:
+        raise RuntimeError("The usage directory has no stable file ID.")
+    record = json.dumps([str(stage), info.st_dev, info.st_ino]).encode()
+    if len(record) > 32768:
+        raise RuntimeError("The usage directory path is too long to recover.")
+    with tempfile.NamedTemporaryFile(dir=records, suffix=".pending", delete=False) as file:
+        name = Path(file.name)
+        file.write(record)
+        file.flush()
+        os.fsync(file.fileno())
+    ticket = name.with_suffix(".json")
+    name.rename(ticket)
+    return ticket
+
+
+def reclaim_stage(ticket):
+    from .windows_data import check_path
+
+    info = check_path(ticket)
+    if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or info.st_size > 32768:
+        return
+    name, device, inode = json.loads(ticket.read_bytes())
+    if not isinstance(name, str):
+        return
+    stage = Path(name)
+    if (not stage.is_absolute() or len(stage.drive) != 2 or ".." in stage.parts
+            or stage.name != "probe" or stage.parent.name != ".chaathans-usage"
+            or not inode or not isinstance(inode, int) or not isinstance(device, int)):
+        return
+    # Never recursively delete a path supplied by a recovery record. Reopen
+    # the owner lease and verify the original directory before unlinking.
+    with windows_probe_path(stage.parent.parent, recover_only=True, expected=(device, inode)):
+        pass
+    ticket.unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
-def windows_probe_path(parent, *, recover_only=False):
+def windows_probe_path(parent, *, recover_only=False, expected=None):
     if parent is None:
         yield tempfile.mkdtemp(prefix="chaathans-allowance-")
         return
@@ -274,10 +324,14 @@ def windows_probe_path(parent, *, recover_only=False):
     marker = root / "owner"
     stage = root / "probe"
     signature = b"Chaathans Codex usage v1"
-    if recover_only and not stage.exists():
-        yield None
-        return
-    if not root.exists():
+    if recover_only:
+        try:
+            check_path(root)
+            check_path(stage)
+        except FileNotFoundError:
+            yield None
+            return
+    if not recover_only and not root.exists():
         # Only publish a fully marked slot. Windows rename cannot overwrite
         # another host's directory if it wins the race.
         pending = Path(tempfile.mkdtemp(prefix=".chaathans-usage-init-", dir=parent))
@@ -299,18 +353,42 @@ def windows_probe_path(parent, *, recover_only=False):
         lock_workspace(lease)
         if lease.read(len(signature) + 1) != signature:
             raise RuntimeError("Unknown usage probe marker.")
+        if expected is not None:
+            info = check_path(stage)
+            if (info.st_dev, info.st_ino) == expected:
+                (stage / "auth.json").unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    stage.rmdir()
+            yield None
+            return
         if stage.exists():
             remove_stage(stage)
         if recover_only:
             yield None
             return
         stage.mkdir(mode=0o700)
-        yield str(stage)
+        ticket = record_stage(stage)
+        try:
+            yield str(stage)
+        finally:
+            try:
+                stage.lstat()
+            except FileNotFoundError:
+                ticket.unlink(missing_ok=True)
 
 
 def recover_windows_probe(auth_file):
     # Also run when the login or CLI has gone away. An active lease or
     # an unrecognised owner must leave the directory untouched.
+    from .windows_data import check_path
+
+    with contextlib.suppress(OSError, RuntimeError):
+        records = probe_records()
+        check_path(records)
+        for ticket in records.glob("*.json"):
+            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError, OverflowError):
+                reclaim_stage(ticket)
+    # Support slots from older versions without a record.
     with contextlib.suppress(OSError, RuntimeError):
         with windows_probe_path(auth_file.resolve().parent, recover_only=True):
             pass
@@ -346,7 +424,18 @@ async def probe_directory(parent):
                 if getattr(error, "winerror", None) not in (5, 32, 145):
                     raise
                 await asyncio.sleep(delay)
-        await asyncio.to_thread(remove_stage, Path(tmp))
+        try:
+            await asyncio.to_thread(remove_stage, Path(tmp))
+        except PermissionError:
+            # A login made read-only during the query protects both names.
+            # Keep the recovery record and never chmod the owner's file.
+            def protected_login():
+                from .windows_data import check_path
+                info = check_path(Path(tmp) / "auth.json")
+                return info.st_nlink > 1 and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+
+            if parent is None or not await asyncio.to_thread(protected_login):
+                raise
 
     # Shield entry too. Cancellation must not release the lease while a
     # background operation is still publishing or cleaning the slot.
@@ -375,13 +464,24 @@ async def stop_probe(process, job=None):
     if job is not None:
         from . import windows_probe
         windows_probe.close(job)
+    if stdin := getattr(process, "stdin", None):
+        with contextlib.suppress(OSError):
+            stdin.close()
+
     async def discard_output():
         # An oversized response can pause the pipe. asyncio may then keep
         # wait() pending even after the OS has terminated the entire job.
         if process.stdout is not None:
-            with contextlib.suppress(OSError):
-                while await process.stdout.read(65536):
-                    pass
+            try:
+                async with asyncio.timeout(2):
+                    while await process.stdout.read(65536):
+                        pass
+            except (TimeoutError, OSError):
+                # An unrelated descendant can retain a writer after the
+                # process group exits. StreamReader has no public close().
+                transport = getattr(process.stdout, "_transport", None)
+                if transport is not None:
+                    transport.close()
 
     async def reap():
         stop = process.wait() if job is not None else stop_process_group(process)
