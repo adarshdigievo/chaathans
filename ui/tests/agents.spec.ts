@@ -7897,7 +7897,10 @@ test("slash commands choose a completed run for peer review and keep attached fi
   await expect(dialog).toHaveCount(0);
   const attached={name:"note.txt",mimeType:"text/plain",buffer:Buffer.from("Example.\n")};
   await page.getByLabel("Choose files to attach").setInputFiles(attached);
+  await expect(page.getByText("note.txt",{exact:true})).toBeVisible();
+  await message.click();
   await message.fill("/status");
+  await expect(message).toBeFocused();
   await expect(page.getByRole("option",{name:/status.*Codex/})).toBeVisible();
   await message.press("Enter");
   await expect(page.getByRole("alert").filter({hasText:"Remove attachments"})).toBeVisible();
@@ -7940,6 +7943,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const permission=page.getByRole("dialog",{name:"Chat permissions"});
     await permission.getByRole("radio",{name:"Ask"}).check();
     await permission.getByRole("button",{name:"Apply"}).click();
+    await expect(permission).toBeHidden();
+    await message.click();
     await expect(list.getByRole("option",{name:/current-mode/})).toBeVisible();
     const older=page.waitForResponse(r=>r.url().includes("/codex/commands"));
     release();await older;
@@ -7948,6 +7953,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const agents=page.getByRole("dialog",{name:"Choose agent and model"});
     await agents.getByRole("button",{name:"Claude",exact:true}).click();
     await agents.getByRole("button",{name:"Use selection"}).click();
+    await expect(agents).toBeHidden();
+    await message.click();
     await expect(page.getByText("Reconnect Claude to check its commands.")).toBeVisible();
     await expect(list.getByRole("option",{name:/current-mode/})).toHaveCount(0);
     await list.getByRole("option",{name:/watch.*Chaathans/}).click();
