@@ -37,6 +37,11 @@ jobs:
         with:
           version: '0.13.9'
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.1'
+      - name: Test workspace display changes with simulated window events
+        run: node --test desktop/test/window-bounds.test.cjs
       - name: Check managed project folders on the native filesystem
         run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
       - name: Test native command images with AppKit

@@ -13,7 +13,14 @@ function fixture(t, bounds, workArea = laptop) {
     isDestroyed: () => false,
     isNormal() { return this.normal; },
     getBounds() { return this.bounds; },
-    setBounds(next) { this.bounds = next; this.changes.push(next); },
+    minimum: [400, 420],
+    getMinimumSize() { return this.minimum; },
+    setMinimumSize(w, h) { this.minimum = [w, h]; },
+    setBounds(next) {
+      const [w, h] = this.minimum;
+      this.bounds = { ...next, width: Math.max(next.width, w), height: Math.max(next.height, h) };
+      this.changes.push(this.bounds);
+    },
   });
   const screen = Object.assign(new EventEmitter(), {
     displays: [{ id: 1, workArea, bounds: workArea }],
@@ -95,3 +102,32 @@ test('closing the workspace cancels pending updates and removes display listener
   assert.equal(screen.listenerCount('display-removed'), 0);
   assert.equal(screen.listenerCount('display-metrics-changed'), 0);
 });
+
+test('the normal minimum follows the available work area and is restored', t => {
+  const small = { x: 10, y: 40, width: 380, height: 390 };
+  const { window, screen, settle } = fixture(t, laptop, small);
+  assert.deepEqual(window.bounds, small);
+  assert.deepEqual(window.minimum, [380, 390]);
+  screen.emit('display-metrics-changed');
+  settle();
+  assert.equal(window.changes.length, 1);
+  screen.displays[0].workArea = laptop;
+  screen.emit('display-metrics-changed');
+  settle();
+  assert.deepEqual(window.minimum, [400, 420]);
+  assert.deepEqual(window.bounds, { ...small, width: 400, height: 420 });
+});
+
+for (const event of ['will-move', 'will-resize']) {
+  test(event + ' cancels a pending fit without disabling later display changes', t => {
+    const { window, screen, settle } = fixture(t, laptop);
+    window.emit('show');
+    window.emit(event);
+    window.bounds = { ...laptop, x: 80 };
+    settle();
+    assert.deepEqual(window.changes, []);
+    screen.emit('display-removed');
+    settle();
+    assert.deepEqual(window.changes, [laptop]);
+  });
+}
