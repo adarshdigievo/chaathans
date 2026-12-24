@@ -365,9 +365,14 @@ test("reloading after scrolling away from Download respects the restored positio
   await expect(page.locator("#get h2")).toBeInViewport();
   await page.locator("#glass").evaluate(section => section.scrollIntoView({ behavior: "instant" }));
   await expect(page.locator("#glass h2")).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => history.state?.officeStop)).toBe("glass");
   await page.reload();
   await page.evaluate(() => document.fonts.ready);
-  await expect(page.locator("#glass h2")).toBeInViewport({ timeout: 1500 });
+  await expect(page.locator("#glass h2")).toBeInViewport();
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await expect(page.locator("#glass h2")).toBeInViewport();
+  await page.locator("#c").dispatchEvent("webglcontextlost", { cancelable: true });
+  expect(await page.evaluate(() => history.state?.officeStop)).toBeUndefined();
 });
 
 test("context loss at the end of a tall phone panel keeps the text being read", async ({ page }) => {

@@ -148,7 +148,12 @@
   }
   addEventListener("scroll", () => {
     // A shorter page can clamp scrollY before the resize event arrives.
-    if (office && !resized()) reading = readingStop();
+    if (!office || resized()) return;
+    reading = readingStop();
+    // WebKit can snapshot history before pagehide. Save only section changes.
+    if (location.hash && history.state?.officeStop !== sections[reading].id) {
+      history.replaceState({ ...history.state, officeStop: sections[reading].id }, "");
+    }
   }, { passive: true });
 
   // Find where each panel sits best. Links to a section, scroll snapping and the camera all use that position.
@@ -196,16 +201,15 @@
   // Some browsers reapply an old fragment on reload even after the reader moved on.
   const navigation = performance.getEntriesByType("navigation")[0]?.type;
   const reloaded = navigation === "reload" && history.state?.officeStop;
-  addEventListener("pagehide", () => {
-    if (office && location.hash) history.replaceState({ ...history.state, officeStop: sections[readingStop()].id }, "");
-  });
   let moved = false;
   for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(type, () => { moved = true; }, { passive: true, once: true });
   function settle() {
     measure();
-    if (navigation === "back_forward" || (navigation === "reload" && !reloaded)) return;
-    const target = document.getElementById(reloaded || location.hash.slice(1));
-    if (target && !moved) target.scrollIntoView({ behavior: "instant", block: "start" });
+    if (!moved && navigation !== "back_forward" && (navigation !== "reload" || reloaded)) {
+      const target = document.getElementById(reloaded || location.hash.slice(1));
+      target?.scrollIntoView({ behavior: "instant", block: "start" });
+    }
+    if (office) reading = readingStop();
   }
 
   // Some browsers spring back after slow drags or stop between panels
@@ -296,6 +300,10 @@
     document.body.style.removeProperty("background-color");
     measure();
     current?.scrollIntoView({ behavior: "instant", block: "start" });
+    if (history.state?.officeStop) {
+      const { officeStop, ...rest } = history.state;
+      history.replaceState(rest, "");
+    }
   }
   $("#c").addEventListener("webglcontextlost", showPicture, { once: true });
   measure();
