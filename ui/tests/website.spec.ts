@@ -144,6 +144,9 @@ test.describe("ambient motion", () => {
   test.use({ hasTouch: true, viewport: { width: 280, height: 600 } });
 
   test("narrow phones keep all three header tap targets separate", async ({ page }) => {
+    // Check the real header without competing with software rendering on CI.
+    // The 3D tests separately exercise pausing and resuming both scenes.
+    await without3D(page);
     await page.emulateMedia({ reducedMotion: "no-preference" });
     for (const path of ["", "name/index.html"]) {
       await page.goto(base + path);
@@ -283,6 +286,12 @@ for (const file of ["menu.js", "site.js", "office.js", "three.js"]) {
       if (!path) {
         await expect(page.locator("#c")).toBeHidden();
         await expect(page.locator(".hero")).toHaveCSS("background-image", /office-phone[.]jpg/);
+        if (file === "site.js") {
+          const summary = page.locator("#role .role-summary");
+          await expect(summary).toBeVisible();
+          await expect(summary).toContainText("Contributors");
+          await expect(summary).toContainText("Maintainers");
+        }
       }
       for (const width of [320, 280]) {
         await page.setViewportSize({ width, height: 600 });
@@ -473,6 +482,11 @@ test.describe("the 3D office", () => {
       const canvas = page.locator("#c");
       await canvas.scrollIntoViewIfNeeded();
       await expect.poll(() => draws(page)).toBeGreaterThan(0);
+      const heading = page.locator("#level h2");
+      if (!path) {
+        await page.locator("#level").evaluate(section => section.scrollIntoView({behavior:"instant"}));
+        await expect(heading).toBeInViewport();
+      }
       await canvas.evaluate((element: HTMLCanvasElement) => {
         const loss = element.getContext("webgl2")?.getExtension("WEBGL_lose_context");
         if (loss) loss.loseContext();
@@ -485,6 +499,7 @@ test.describe("the 3D office", () => {
       } else {
         await expect(page.locator(".hero")).toHaveCSS("background-image", /office-phone\.jpg/);
         await expect(page.locator(".panel:visible")).toHaveCount(stops.length - 1);
+        await expect(heading).toBeInViewport();
       }
       await noSidewaysScroll(page);
     });

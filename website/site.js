@@ -257,7 +257,8 @@
 
   /* ---- start ---- */
   function showPicture() {
-    // A phone can reclaim the graphics context after the first frame.
+    // Preserve the current stop when the shorter static page replaces the tour.
+    const current = office && sections[Math.round(at())];
     office = null;
     drag = null;
     touches++;
@@ -266,6 +267,7 @@
     document.body.classList.remove("night", "ready");
     document.body.style.removeProperty("background-color");
     measure();
+    current?.scrollIntoView({ behavior: "instant", block: "start" });
   }
   $("#c").addEventListener("webglcontextlost", showPicture, { once: true });
   measure();

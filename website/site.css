@@ -165,7 +165,7 @@ h2 { font-weight: 800; font-size: clamp(35px, 3.5vw, 54px); line-height: 0.92; l
 @media (max-height: 520px) { .room .hush { display: none; } }
 
 /* no 3D */
-html:not(.room) .only3d, html:not(.js) :is(.act, .jobs, .hush, #role-say :not(.on)) { display: none; }
+html:not(.room) .only3d, html:not(.js) :is(.act, .jobs, .hush, #role-say), .js .role-summary { display: none; }
 html:not(.room) main { max-width: 1240px; margin: 0 auto; padding: 0 clamp(10px, 3vw, 40px) 40px; columns: 2 420px; column-gap: 20px; }
 html:not(.room) .hero { column-span: all; min-height: min(100vh, 780px); padding: 110px 8px 40px; display: flex; align-items: flex-start; background: url(assets/office.jpg) right center / auto 100% no-repeat; }
 html:not(.room) section:not(.hero) { break-inside: avoid; padding-bottom: 20px; }
