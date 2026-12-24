@@ -215,7 +215,7 @@ export function WorkspaceSurfaces({ project, chatId, runs, chats, refresh, onDra
     </div>)}
     {source.panel(<InspectorPosition.Provider value={position}>
       {chosen === "Side chat" && lastChoice.current?.scope === scopeKey && sideChat}
-      <SurfaceContent close={source.close} terminalMode={terminalMode} setMode={setMode} dockTerminal={activeTerminal ? dockTerminal : undefined} showTerminal={button => show("Terminal",button)} browserRequest={browserRequest?.chat_id === chatId ? browserRequest : null} browserProfile={browserProfile} surface={chosen} project={project} chatId={chatId} runs={scoped} destination={{chatId,chats,refresh,newDraft,projectId:project?.id,
+      <SurfaceContent close={source.close} terminalMode={terminalMode} setMode={setMode} dockTerminal={activeTerminal ? dockTerminal : undefined} showTerminal={button => show("Terminal",button)} browserRequest={browserRequest?.chat_id === chatId ? browserRequest : null} browserProfile={browserProfile} surface={chosen} project={project} chatId={chatId} runs={scoped} destination={{chatId,chats,refresh,newDraft,projectId:project?.id,worktreeChatId:project?.worktree_chat_id,
       afterAttach:()=>{if (matchMedia("(max-width: 879px)").matches) source.close();}}}
       onDraft={onDraft && (text => {
         // The composer receives focus when it applies the draft.

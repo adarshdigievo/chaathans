@@ -7,7 +7,7 @@ import { readSharedTab, SharedTabImport } from "./SharedTabImport";
 import { api, asText, type CaptureImage, type Chat } from "./types";
 import "./capture.css";
 
-export type CaptureDestination = {chatId?:string; chats:Chat[]; projectId?:string; newDraft?:boolean; readWindowText?:boolean; stageNewDraft?:(file:File|undefined,text:string)=>Promise<void>; afterAttach?:()=>void; refresh:()=>Promise<void>};
+export type CaptureDestination = {chatId?:string; worktreeChatId?:string; chats:Chat[]; projectId?:string; newDraft?:boolean; readWindowText?:boolean; stageNewDraft?:(file:File|undefined,text:string)=>Promise<void>; afterAttach?:()=>void; refresh:()=>Promise<void>};
 
 export function CaptureReview({image, destination, close, onSaving, quickAttach = false}: {image:CaptureImage; destination:CaptureDestination; close:()=>void; onSaving?:(value:boolean)=>void; quickAttach?:boolean}) {
   const [picked, setPicked] = useState(destination.chatId || "");

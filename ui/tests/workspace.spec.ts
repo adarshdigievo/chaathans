@@ -2359,7 +2359,7 @@ test("global capture keeps the project draft and ignores repeated shortcuts duri
 });
 
 test.describe("local project preview recovery", () => {
-  async function setup(page:import("@playwright/test").Page, workspace:{url:string;dir:string}, failure:"refused"|"certificate"|"changed") {
+  async function setup(page:import("@playwright/test").Page, workspace:{url:string;dir:string}, failure:"refused"|"certificate"|"changed"|"worktree") {
     await page.addInitScript(failure => {
       const record = {starts:[] as string[],closed:[] as string[], revisions:0, lookups:0, ready:false};
       (window as any).previewFixture = record;
@@ -2371,11 +2371,13 @@ test.describe("local project preview recovery", () => {
           if (record.ready) return {ok:true};
           return {ok:false,unreachable:true,message:"Could not load this local site."};
         },
-        async projectDevScript() {
+        async projectDevScript(_id:string, chatId?:string) {
+          if (failure==="worktree" && chatId!==location.hash.split("id=")[1]) throw Error("Wrong script checkout");
           record.lookups++;
           return {command:"npm run dev",detail:record.revisions ? "node revised.mjs" : "node site.mjs",revision:"manifest-"+record.revisions};
         },
-        async startProjectDevShell(id:string, revision:string) {
+        async startProjectDevShell(id:string, revision:string, _cols:number, _rows:number, chatId?:string) {
+          if (failure==="worktree" && chatId!==location.hash.split("id=")[1]) throw Error("Wrong launch checkout");
           record.starts.push(id+"/"+revision);
           if (failure==="changed" && !record.revisions) {
             record.revisions++;
@@ -2391,14 +2393,28 @@ test.describe("local project preview recovery", () => {
     }, failure);
     await page.goto(workspace.url);
     const path=join(workspace.dir,"Local site"); await mkdir(path);
+    if (failure==="worktree") {
+      execFileSync("git",["-C",path,"init","-q"]);
+      execFileSync("git",["-C",path,"-c","user.name=Fixture","-c","user.email=fixture@example.test",
+        "-c","commit.gpgsign=false","commit","--allow-empty","-m","Initial"]);
+    }
     const project=await (await page.request.post(new URL("/api/projects",page.url()).href,{data:{path}})).json();
-    await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
+    if (failure==="worktree") {
+      const chat=await (await page.request.post(new URL("/api/chats",page.url()).href,{data:{project_id:project.id}})).json();
+      await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+      await page.reload();
+    } else await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
     await page.getByRole("button",{name:"Open a surface",exact:true}).click();
     await page.getByRole("menuitem",{name:"Browser",exact:true}).click();
     const address=page.getByRole("textbox",{name:"Preview URL"});
     await address.fill("http://127.0.0.1:43129/"); await address.press("Enter");
     return project.id;
   }
+  test("chat preview checks the worktree at script lookup and launch", async({page,workspace})=>{
+    const id=await setup(page,workspace,"worktree");
+    await page.getByRole("button",{name:"Run npm run dev in project terminal"}).click({timeout:8000});
+    await expect.poll(()=>page.evaluate(()=>(window as any).previewFixture.starts)).toEqual([id+"/manifest-0"]);
+  });
   test("starts only the reviewed project command, retains its terminal and retries the browser", async({page,workspace})=>{
     const id=await setup(page,workspace,"refused");
     const start=page.getByRole("button",{name:"Run npm run dev in project terminal"});

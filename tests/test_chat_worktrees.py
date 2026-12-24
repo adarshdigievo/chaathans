@@ -206,3 +206,52 @@ def test_chat_requested_project_move_releases_old_binding_without_removing_files
         assert (original / "a.py").read_text() == "original\n"
         turn(http, chat)
         assert Path(runtime.calls[-1]["cwd"]) == other
+
+
+def test_project_subfolder_never_expands_to_the_parent_repository(repo, tmp_path):
+    sub = repo / "only-this"
+    sub.mkdir()
+    with client(tmp_path / "store", Runtime()) as http:
+        project = post(http, "/projects", {"path": str(sub)})
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        assert not chat.get("worktree")
+        assert http.get("/api/projects/" + project["id"] + "/file?path=a.py").status_code != 200
+
+
+def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_path, monkeypatch):
+    import asyncio
+    from chaathans import chat_worktrees
+    from chaathans.preview_services import PreviewServices
+    from chaathans.store import Store
+
+    async def check():
+        store = Store(tmp_path / "store")
+        project = store.add("project", path=str(repo), is_git=True)
+        binding = await chat_worktrees.create(store.directory, project)
+        chat = store.add("chat", project_id=project["id"], worktree=binding)
+        run = {"chat_id": chat["id"], "project_id": project["id"], "worktree": binding}
+        preview = PreviewServices(store)
+        attempted = []
+
+        async def launch(*args, **kwargs):
+            attempted.append(args)
+            raise OSError("Unexpected launch")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+        try:
+            work = Path(binding["path"])
+            git(work, "switch", "-c", "reassigned")
+            receipt = preview.ensure(run, work, ["node", "dev.js"], {"name": "Local"})
+            await preview.workers[receipt["id"]].task
+            assert not attempted
+            assert store.get("preview", receipt["id"])["status"] == "failed"
+            store.update("preview", receipt["id"], status="starting")
+            preview.restore()
+            await preview.workers[receipt["id"]].task
+            assert not attempted
+            assert store.get("preview", receipt["id"])["status"] == "failed"
+        finally:
+            await preview.close()
+            store.close()
+
+    asyncio.run(check())

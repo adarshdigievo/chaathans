@@ -387,10 +387,10 @@ async function setup() {
     return project.path;
   }
   trustedHandler('shell:start', async (id, cols, rows, chatId) => shells.open(await projectFolder(id, chatId), cols, rows));
-  trustedHandler('shell:dev-script', async id => projectDevScript(id, await projectFolder(id)));
-  trustedHandler('shell:start-dev', async (id, revision, cols, rows) => {
+  trustedHandler('shell:dev-script', async (id, chatId) => projectDevScript(id, await projectFolder(id, chatId)));
+  trustedHandler('shell:start-dev', async (id, revision, cols, rows, chatId) => {
     const generation = shellGeneration;
-    const directory = await projectFolder(id);
+    const directory = await projectFolder(id, chatId);
     return startProjectDevShell(shells, id, directory, revision, cols, rows, () => {
       if (generation !== shellGeneration) throw new Error('The workspace window has closed.');
     });

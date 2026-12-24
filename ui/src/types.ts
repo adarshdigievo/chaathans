@@ -718,7 +718,7 @@ export interface AppshotSettings {
 export interface DesktopDraftFile {
   key:string; name:string; type:string; lastModified:number; bytes:Uint8Array<ArrayBuffer>;
 }
-export type ProjectDevScript = {command:string; detail:string; revision:string};
+export type ProjectDevScript = {worktreeChatId?:string; command:string; detail:string; revision:string};
 export type PreviewResult = {ok:boolean; message?:string; unreachable?:boolean};
 export type BrowserRequest = {id:string; chat_id:string; action:"open"|"inspect"|"sign_in"|"click"|"fill"; url:string; preserve?:boolean};
 export type AgentTerminalRequest = {id:string; chat_id:string; action:string; label:string; private_input:boolean};
@@ -760,8 +760,8 @@ export interface DesktopBridge {
   onPreviewReturn?(callback:()=>void):()=>void;
   capturePreview?(url: string): Promise<{ src:string; url:string; width:number; height:number }>;
   setPreview?(request: { url: string; revision?: number; bounds: { x: number; y: number; width: number; height: number } | null } | null): Promise<PreviewResult>;
-  projectDevScript?(projectId:string):Promise<ProjectDevScript|null>;
-  startProjectDevShell?(projectId:string, revision:string, cols:number, rows:number):Promise<{id:string}>;
+  projectDevScript?(projectId:string, chatId?:string):Promise<ProjectDevScript|null>;
+  startProjectDevShell?(projectId:string, revision:string, cols:number, rows:number, chatId?:string):Promise<{id:string}>;
   startShell?(projectId: string, cols: number, rows: number, chatId?: string): Promise<{ id: string }>;
   setTerminalChat?(chatId: string | null): Promise<void>;
   onTerminalRequest?(listener: (request: AgentTerminalRequest) => void): () => void;

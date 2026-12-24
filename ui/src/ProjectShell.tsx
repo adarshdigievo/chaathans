@@ -100,7 +100,7 @@ export function InteractiveTerminal({ project, action, devScript, request, onFin
       const opened = request
         ? await bridge!.startAgentTerminal!(request.id, request.chat_id, term.cols, term.rows)
         : devScript
-        ? await bridge!.startProjectDevShell!(devScript.projectId, devScript.revision, term.cols, term.rows)
+        ? await bridge!.startProjectDevShell!(devScript.projectId, devScript.revision, term.cols, term.rows, devScript.worktreeChatId)
         : action
         ? await bridge!.startActionTerminal!(action.id, term.cols, term.rows, action.command!)
         : await bridge!.startShell!(project!.id, term.cols, term.rows, project!.worktree_chat_id);
