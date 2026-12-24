@@ -108,7 +108,13 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
       if (menu) return;
       const buttons = Array.from(nav.current!.querySelectorAll<HTMLButtonElement>(".history-dot"));
       const i = buttons.indexOf(event.target as HTMLButtonElement);
-      if (event.key === "Escape") { viewport.current?.focus({preventScroll:true}); return; }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (tip) setPreview(null);
+        else viewport.current?.focus({preventScroll:true});
+        return;
+      }
       const next = {ArrowDown:i+1, ArrowUp:i-1, Home:0, End:buttons.length-1}[event.key];
       if (next === undefined) return;
       event.preventDefault();

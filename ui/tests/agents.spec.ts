@@ -8423,7 +8423,12 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await expect(dots.first()).toHaveAttribute("aria-current","location");
   await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
   await dots.first().focus();
+  await expect(nav.getByRole("tooltip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nav.getByRole("tooltip")).toHaveCount(0);
+  await expect(dots.first()).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(dots.nth(1)).toBeFocused();
   await page.keyboard.press("Enter");
   const choices = page.getByRole("menu",{name:"Choose a turn"});
   await expect(choices).toBeVisible();
@@ -8445,6 +8450,10 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await page.setViewportSize({width:890,height:580});
   await expect(message(246)).toBeInViewport();
   await page.screenshot({path:info.outputPath("long-history.png")});
+  await dots.first().focus();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(transcript).toBeFocused();
   await dots.first().focus();
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
