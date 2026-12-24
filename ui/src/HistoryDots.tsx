@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ContextMenu, type MenuAnchor } from "./SidebarPins";
 import type { Message } from "./types";
 import "./history-dots.css";
@@ -45,7 +45,8 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   },[touch]);
   const ranges = useMemo(() => groups(prompts.length, Math.max(3,Math.floor((height-16)/row))), [height,prompts.length,row]);
 
-  useLayoutEffect(() => {
+  // The scroll pane is our parent. Wait for React to attach its ref on mount.
+  useEffect(() => {
     const pane = viewport.current;
     if (!pane || prompts.length < 2) return;
     const byId = new Map(prompts.map((m,i) => [m.id,i]));
@@ -82,7 +83,8 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
     }
     const observer = new ResizeObserver(resize);
     observer.observe(pane);
-    if (pane.firstElementChild) observer.observe(pane.firstElementChild);
+    const transcript = pane.querySelector(".transcript");
+    if (transcript) observer.observe(transcript);
     pane.addEventListener("scroll", track, {passive:true});
     resize();
     return () => { observer.disconnect(); pane.removeEventListener("scroll",track); };
@@ -103,7 +105,6 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   }
   return <nav ref={nav} className="history-dots" aria-label="Chat history" style={{height}}
     onPointerLeave={() => setPreview(null)}
-    onWheel={event => { if (viewport.current && !menu) viewport.current.scrollTop += event.deltaY; }}
     onKeyDown={event => {
       if (menu) return;
       const buttons = Array.from(nav.current!.querySelectorAll<HTMLButtonElement>(".history-dot"));

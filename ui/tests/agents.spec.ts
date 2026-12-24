@@ -8410,6 +8410,24 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   const message = (n:number) => transcript.locator('[data-message-id="archived-'+n+'"]');
   await expect(message(499)).toBeInViewport();
   expect(await dots.count()).toBeLessThan(32);
+  // A swipe beginning on a dot must pan the transcript, including on touch screens.
+  if (page.context().browser()?.browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", {enabled:true});
+    try {
+      const box = (await nav.boundingBox())!;
+      const before = await transcript.evaluate(el => el.scrollTop);
+      const touch = (type:"touchStart"|"touchMove"|"touchEnd", offset:number) =>
+        cdp.send("Input.dispatchTouchEvent", {type, touchPoints:type === "touchEnd" ? [] :
+          [{x:box.x+box.width/2, y:box.y+box.height/3+offset}]});
+      await touch("touchStart",0);
+      for (const dy of [25,50,80,110]) await touch("touchMove",dy);
+      await touch("touchEnd",110);
+      await expect.poll(()=>transcript.evaluate(el=>el.scrollTop)).toBeLessThan(before-20);
+    } finally {
+      await cdp.detach();
+    }
+  }
   await expect(message(0)).toHaveCount(0);
   await dots.first().hover();
   await expect(nav.getByRole("tooltip")).toContainText("Check release 1");

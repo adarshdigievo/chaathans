@@ -21,11 +21,12 @@
   }
 }
 .chat-view:has(> .transcript-frame .history-dots) :is(.transcript,.compose-wrap,.proactive-task-brief) { --chat-gutter: 37px; }
+/* Keep wheel and touch gestures on the transcript's native scroll path. */
+.history-anchor { position:sticky; top:0; height:0; flex:none; z-index:2; }
 .history-dots {
   position: absolute;
-  z-index: 2;
   top: 0;
-  right: 10px;
+  right: 0;
   width: 24px;
   display: flex;
   flex-direction: column;

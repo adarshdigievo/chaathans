@@ -1439,6 +1439,10 @@ export function Transcript({
       }}
       onScroll={e => trackPosition(e.currentTarget, false)}
     >
+      <div className="history-anchor">
+        <HistoryDots viewport={viewport} prompts={prompts} transcriptId={transcriptId}
+          start={history.start} end={history.end} reveal={history.reveal}/>
+      </div>
       <div className={"transcript" + (empty ? " empty-chat-transcript" : "")} ref={content}>
         {empty && <div className="empty-chat-intro">
           <span className="empty-chat-scope">{project ? <Folder aria-hidden="true" /> : <MessageSquare aria-hidden="true" />}
@@ -1564,8 +1568,6 @@ export function Transcript({
           !r.review_of && !r.helper_of && r.status !== "queued" && activeRun(r)) : undefined}/>
       </div>
     </div>
-    <HistoryDots viewport={viewport} prompts={prompts} transcriptId={transcriptId}
-      start={history.start} end={history.end} reveal={history.reveal}/>
     {hiddenDecision ? <button className="jump-latest secondary" aria-controls={transcriptId} title={hiddenDecision.title} onClick={() => reveal(hiddenDecision.key)}><ClipboardList aria-hidden="true" /><span>Needs you · {hiddenDecision.title}</span></button> : (away || history.end < history.count) && <button className="jump-latest secondary" aria-controls={transcriptId} onClick={() => {
       jumpToLatest();
       viewport.current?.focus({preventScroll: true});
