@@ -83,6 +83,14 @@ PERMISSION_MODES = ("default", "auto", "acceptEdits", "bypassPermissions", "plan
                     "agent-full-access", "read-only", "agent-read-only", "permission-profile:chaathans-workspace")
 
 
+class PermissionGrant(dict):
+    """Keep a local validity check alongside a JSON-serializable ACP reply."""
+
+    def __init__(self, option, still_allowed):
+        super().__init__(outcome={"outcome": "selected", "optionId": option})
+        self.still_allowed = still_allowed
+
+
 class RedactedTool(dict):
     """The adapter has different permission inputs. Never authorize this call."""
 
@@ -223,7 +231,11 @@ class Connection:
         async with self.lock:
             # A prompt can end while a decision awaits the owner, a URL check
             # or the write lock. A later prompt may reuse the very same session.
-            if permission_prompt is not None and (permission_prompt is not self._prompt_response or permission_prompt.done()):
+            grant = message.get("result")
+            if permission_prompt is not None and (
+                permission_prompt is not self._prompt_response or permission_prompt.done()
+                or (isinstance(grant, PermissionGrant) and not grant.still_allowed())
+            ):
                 message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
             wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
             self.process.stdin.write(wire.encode() + b"\n")

@@ -27,7 +27,7 @@ from .native_sessions import claude_history, list_native_sessions as list_native
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
-    Connection, RedactedTool, process_group, redact_credential, safe_message,
+    Connection, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1646,12 +1646,12 @@ class Session:
                 )
                 if native_name := (update.get("_meta") or {}).get("claudeCode", {}).get("toolName"):
                     details["name"] = native_name
-                if self.provider == "codex" and update.get("content"):
-                    # Keep the complete set for a private patch decision; an additional
-                    # terminal or unrecognized item must prevent an unattended grant.
-                    details["content"] = update["content"]
-                    if diffs := [c for c in update["content"] if isinstance(c, dict) and c.get("type") == "diff"]:
-                        details["diffs"] = diffs
+                if self.provider == "codex" and "content" in update:
+                    # A replacement without a diff withdraws the prior preview.
+                    # A status-only update omits content and keeps it intact.
+                    content = update["content"] if isinstance(update["content"], list) else []
+                    details["content"] = content
+                    details["diffs"] = [c for c in content if isinstance(c, dict) and c.get("type") == "diff"]
             from .browser_evidence import tool_images
 
             event, evidence = observe_tool(update, self.id, self.terminals)
@@ -1742,24 +1742,33 @@ class Session:
         if len({o["optionId"] for o in options}) != len(options):
             return denied
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
-        grant_once = {"outcome": {"outcome": "selected", "optionId": once}} if once else denied
         call = params.get("toolCall", {})
         tool_id = call.get("toolCallId")
         prior = self.tool_calls.get(tool_id, {})
 
         # notify() replaces these fields as complete JSON values. Ignore
         # progress-only updates, but never approve changed permission evidence.
-        evidence = {key: prior.get(key) for key in ("title", "kind", "name", "rawInput", "content")}
+        fields = ("title", "kind", "name", "rawInput", "content")
+
+        def snapshot(value):
+            # JSON distinguishes booleans from numbers even when Python's == does not.
+            return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+        evidence = {key: {snapshot(prior.get(key))} for key in fields}
+        for key in fields:
+            if key in call:
+                evidence[key].add(snapshot(call[key]))
         owner = self.ask
 
         def still_allowed():
             current = self.tool_calls.get(tool_id, {})
             return (self.emit is not None and self.id == params.get("sessionId") and self.ask is owner
                     and not self.permissions_widened and not current.get("redacted")
-                    and all(current.get(key) == value for key, value in evidence.items()))
+                    and all(snapshot(current.get(key)) in evidence[key] for key in fields))
 
         if isinstance(params, RedactedTool) or prior.get("redacted"):
             return denied
+        grant_once = PermissionGrant(once, still_allowed) if once else denied
         if self.worker:
             return grant_once
         if self.review or self.background:
@@ -2025,7 +2034,7 @@ class Session:
             answer = await self.ask_owner(form)
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
-            {"outcome": {"outcome": "selected", "optionId": choice}}
+            PermissionGrant(choice, still_allowed)
             if choice in ids and still_allowed()
             else denied
         )
