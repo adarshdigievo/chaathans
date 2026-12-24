@@ -77,6 +77,42 @@ def test_exact_session_routing_does_not_redact_permission_identity_or_expose_pro
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("change", ["redacted", "permission", "unrelated"])
+def test_scheduled_fetch_rechecks_approval_after_public_url_check(tmp_path, monkeypatch, change):
+    from chaathans import copilot_adapter
+
+    async def run():
+        session = Session("copilot", tmp_path / "project", tmp_path, True, False, {"scheduled_research": True})
+        session.project.mkdir()
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.expected_permission = session.reported_permission = "off"
+        loop = asyncio.get_running_loop()
+
+        async def update():
+            if change == "permission":
+                session.reported_permission = "allow_all"
+            else:
+                tool_id = "t" if change == "redacted" else "other"
+                await session.notify("session/update", {"sessionId": "s", "update": RedactedTool(
+                    sessionUpdate="tool_call_update", toolCallId=tool_id, title="Fetch [redacted]")})
+
+        def check(_raw):
+            asyncio.run_coroutine_threadsafe(update(), loop).result(timeout=5)
+            return True
+
+        monkeypatch.setattr(copilot_adapter, "public_fetch", check)
+        request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "kind": "fetch",
+                                                   "rawInput": {"url": "https://example.invalid/"}},
+                   "options": [{"optionId": "ok", "kind": "allow_once"}]}
+        result = await session.handle_request("session/request_permission", request)
+        assert result["outcome"]["outcome"] == ("selected" if change == "unrelated" else "cancelled")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("changed_id", ["t", "other"])
 def test_redaction_during_owner_approval_rechecks_the_same_call(tmp_path, changed_id):
     async def run():

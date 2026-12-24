@@ -1746,6 +1746,12 @@ class Session:
         call = params.get("toolCall", {})
         tool_id = call.get("toolCallId")
         prior = self.tool_calls.get(tool_id, {})
+
+        def still_allowed():
+            # Incoming updates continue while a URL check or owner prompt awaits.
+            return (self.emit is not None and self.id == params.get("sessionId")
+                    and not self.permissions_widened and not self.tool_calls.get(tool_id, {}).get("redacted"))
+
         if isinstance(params, RedactedTool) or prior.get("redacted"):
             return denied
         if self.worker:
@@ -1871,7 +1877,7 @@ class Session:
             if (self.provider == "copilot" and self.extensions.get("scheduled_research") is True and private
                     and not self.maintainer_experiment and kind == "fetch" and tool_id
                     and await asyncio.to_thread(copilot_adapter.public_fetch, raw)):
-                return grant_once
+                return grant_once if still_allowed() else denied
             scheduled_search = (self.extensions.get("scheduled_research") is True
                                 and bool(self.extensions.get("scheduled_serpapi"))
                                 and not self.planning and not self.maintainer_experiment
@@ -2008,11 +2014,13 @@ class Session:
             },
         }
         async with self.question_lock:
+            if not still_allowed():
+                return denied
             answer = await self.ask_owner(form)
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
             {"outcome": {"outcome": "selected", "optionId": choice}}
-            if choice in ids and not self.tool_calls.get(tool_id, {}).get("redacted") and not self.permissions_widened
+            if choice in ids and still_allowed()
             else denied
         )
 
