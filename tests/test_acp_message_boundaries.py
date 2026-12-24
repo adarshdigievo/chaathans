@@ -174,7 +174,8 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
 @pytest.mark.parametrize("case", [
     "cancelled", "tool", "thought", "late_before", "late_after", "blank_before", "blank_after",
     "current_before", "current_after", "current_after_tool", "current_after_thought", "recovery",
-    "prior_thought", "late_then_answer", "new_id", "indent_id", "late_mid_header", "plan_mid_header",
+    "prior_thought", "late_then_answer", "new_id", "indent_id", "indent_id_untagged", "indent_id_error",
+    "late_mid_header", "plan_mid_header", "partial_tagged", "partial_untagged",
 ])
 def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -194,6 +195,8 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
         await chunk("First", "a")
         await chunk("Second", "b")
         await chunk("Info: Request failed due to a transient API error. Retrying...")
+        if case.startswith("partial_"):
+            await chunk("Partial", "c" if case == "partial_tagged" else None)
         if case == "current_before":
             await chunk("!", "b")
         if case == "blank_before":
@@ -211,9 +214,12 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
                 await update("plan", entries=[])
             header = ""
         await chunk(header + "Last error: 502 private")
-        if case == "indent_id":
+        if case.startswith("indent_id"):
             await chunk("    ", "c")
-            await chunk("Clean answer", "c")
+            if case == "indent_id_error":
+                await chunk(header + "Last error: 502 private")
+            else:
+                await chunk("Clean answer", "c" if case == "indent_id" else None)
         if case == "prior_thought":
             await chunk(" more private detail")
         if case == "new_id":
@@ -239,6 +245,7 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     if case.startswith(("blank", "current")) or case in {
         "late_before", "late_after", "recovery", "prior_thought", "late_mid_header", "plan_mid_header",
+        "partial_tagged", "partial_untagged", "indent_id_error",
     }:
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
@@ -249,7 +256,10 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
         assert asyncio.run(session.request_prompt([]))["stopReason"] == "cancelled"
     else:
         asyncio.run(session.request_prompt([]))
-        assert "".join(session.text) == ("    Clean answer" if case == "indent_id" else "Clean answer")
+        if case.startswith("indent_id"):
+            assert "".join(session.message_texts["c"]) == "    Clean answer"
+        else:
+            assert "".join(session.text) == "Clean answer"
     assert not any("private" in event.get("text", "") for event in events)
 
 

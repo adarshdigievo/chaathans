@@ -1068,6 +1068,7 @@ class Session:
         self.pending_retry_error = None
         self.retry_prefix = ""
         self.retry_indents = {}
+        self.retry_answer_id = None
         self.retry_deltas = []
         self.after_progress = False
         self.last_used = time.monotonic()
@@ -1509,6 +1510,7 @@ class Session:
             self.copilot_retrying = False
             self.retry_prefix = ""
             self.retry_indents.clear()
+            self.retry_answer_id = None
             self.retry_deltas.clear()
 
     def continues_message(self, message_id):
@@ -1539,6 +1541,7 @@ class Session:
 
     def mark_response_failure(self, error):
         self.pending_retry_error = error
+        self.retry_answer_id = None
         self.retry_indents.pop(None, None)
         self.after_progress = False
 
@@ -1553,6 +1556,11 @@ class Session:
                 await self.replay_retry_chunks(text)
 
     async def append_message_chunk(self, text, message_id, continuing_message):
+        # An answer may tag only its indentation. Classify subsequent untagged
+        # diagnostics before attaching any actual prose to the new ID.
+        if not message_id and self.retry_answer_id is not None:
+            message_id = self.retry_answer_id
+            text = self.retry_indents.pop(message_id, "") + text
         named = isinstance(message_id, str) and bool(message_id)
         event = {"type": "delta"}
         if named:
@@ -1577,10 +1585,9 @@ class Session:
         if parts is self.text:
             # Late deltas for a known ID belong to its existing answer.
             if not continuing_message:
-                # A trailing untagged fragment can still belong to the answer
-                # that began before the retry notice.
-                if named or not parts or self.after_progress or self.pending_retry_error:
-                    self.copilot_retrying = False
+                # A retry can stream a partial answer before failing. Keep
+                # recognizing its terminal diagnostics until the prompt ends.
+                self.retry_answer_id = None
                 self.pending_retry_error = None
             if self.pending_retry_error is None:
                 self.after_progress = False
@@ -1662,7 +1669,8 @@ class Session:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
-                if not named and self.pending_retry_error and not self.after_progress:
+                if (not named and self.pending_retry_error and not self.after_progress
+                        and self.retry_answer_id is None):
                     # Untagged text may still be the provider's private error detail.
                     # Only a new message ID, tool or thought can start another answer.
                     self.pending_retry_error.consume(text)
@@ -1705,7 +1713,13 @@ class Session:
                     else:
                         # Indentation belongs to this answer alone and must not
                         # be prepended to provider notices during classification.
-                        key = message_id if named else None
+                        if named and self.pending_retry_error and message_id not in self.message_texts:
+                            if message_id in self.prior_message_ids and self.has_new_message_id:
+                                return
+                            self.retry_answer_id = message_id
+                            if message_id not in self.prior_message_ids:
+                                self.has_new_message_id = True
+                        key = message_id if named else self.retry_answer_id
                         self.retry_indents[key] = self.retry_indents.get(key, "") + text
                     return
                 if named and message_id not in self.message_texts:
@@ -1763,11 +1777,13 @@ class Session:
                 text = block.get("text")
                 if isinstance(text, str) and text:
                     self.after_progress = True
+                    self.retry_answer_id = None
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
+                self.retry_answer_id = None
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):
