@@ -277,3 +277,29 @@ def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_p
             store.close()
 
     asyncio.run(check())
+
+
+def test_codex_permissions_follow_the_existing_chat_checkout(repo, tmp_path):
+    from test_chat_permission_modes import Agents, finished
+
+    runtime = Agents()
+    with client(tmp_path / "store", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        http.patch("/api/projects/" + project["id"], json={"file_edits": "native"}).raise_for_status()
+        chat = post(http, "/chats", {"project_id": project["id"], "provider": "codex"})
+        path = "/api/chats/" + chat["id"]
+        checkout = Path(chat["worktree"]["path"])
+        (repo / ".codex").mkdir()
+        (repo / ".codex" / "config.toml").write_text("")
+        grant = {"permission_mode": "full", "permission_provider": "codex"}
+        http.patch(path, json=grant).raise_for_status()
+        response = http.post(path + "/messages", json={"content": "Read fixture", "permission_mode": "full"})
+        response.raise_for_status()
+        finished(http, response.json()["run"])
+        assert Path(runtime.calls[-1]["cwd"]) == checkout
+        (repo / ".codex" / "config.toml").unlink()
+        (checkout / ".codex").mkdir()
+        (checkout / ".codex" / "config.toml").write_text("")
+        assert http.patch(path, json=grant).status_code == 409
+        assert http.post(path + "/messages", json={"content": "Read fixture", "permission_mode": "full"}).status_code == 409
+        assert len(runtime.calls) == 1

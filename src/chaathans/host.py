@@ -385,6 +385,10 @@ class Host:
             provider = orchestration.bind_model_defaults(defaults, await self.providers()).get("provider")
         if changes.get("permission_provider") and changes["permission_provider"] != provider:
             raise Problem(409, "The selected agent changed. Open chat permissions again.")
+        if mode == "full" and provider == "codex" and chat.get("worktree"):
+            from . import chat_worktrees
+
+            project = await chat_worktrees.for_chat(self.store, project, chat["id"])
         permission_modes.validate(mode, provider, project, self.preferences())
         if native_mode:
             if not provider or not provider.startswith("registry-") or changes.get("permission_provider") != provider:
@@ -1634,11 +1638,19 @@ class Host:
             store.get("registry_agent", provider)
             if provider in self.registry_changes:
                 raise Problem(409, "The agent connection is changing. Retry in a moment.")
+        permission_project = project
+        if (provider == "codex" and chat.get("worktree")
+                and (request.permission_mode or chat.get("permission_mode")) == "full"):
+            from . import chat_worktrees
+
+            permission_project = await chat_worktrees.for_chat(store, project, identifier)
         with store.transaction():
             current = store.get("chat", identifier)
             if current.get("archived") or current.get("project_id") != chat.get("project_id"):
                 raise Problem(409, "The chat moved or was archived while the agent was starting. Reopen it to continue.")
-            permission = permission_modes.for_message(current, request.permission_mode, provider, project, self.preferences())
+            if current.get("worktree") != chat.get("worktree"):
+                raise Problem(409, "The chat checkout changed. Reopen the chat before sending.")
+            permission = permission_modes.for_message(current, request.permission_mode, provider, permission_project, self.preferences())
             native_mode = registry_runtime.mode_for_message(current, request, provider)
             if retry_of:
                 previous_id = store.get("run", retry_of).get("retry_run_id")
