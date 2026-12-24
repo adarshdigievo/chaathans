@@ -148,14 +148,25 @@
   }
   addEventListener("scroll", () => {
     // A shorter page can clamp scrollY before the resize event arrives.
-    if (!office || resized()) return;
-    reading = readingStop();
-    // WebKit may reapply the URL fragment after restoring scroll on reload.
-    // Keep an existing section link current without adding history entries.
-    const id = sections[reading].id;
-    if (location.hash && location.hash !== "#" + id && index(location.hash.slice(1)) >= 0) {
-      history.replaceState(history.state, "", "#" + id);
+    if (office) {
+      if (resized()) return;
+      reading = readingStop();
     }
+    // WebKit may reapply a fragment on reload. Keep an existing section
+    // link current, without adding entries or changing unanchored URLs.
+    const linked = sections[index(location.hash.slice(1))];
+    if (!linked) return;
+    let current = sections[reading];
+    if (!office) {
+      // The static page can have two columns. Keep the linked panel while
+      // it is visible, then choose the panel nearest the top of the page.
+      const top = barFolds.matches && root.classList.contains("folds") ? 78 : 20;
+      const box = linked.getBoundingClientRect();
+      if (box.bottom > top && box.top < innerHeight) return;
+      current = sections.filter(section => section.getBoundingClientRect().bottom > top)
+        .sort((a, b) => Math.abs(a.getBoundingClientRect().top - top) - Math.abs(b.getBoundingClientRect().top - top))[0];
+    }
+    if (current && current !== linked) history.replaceState(history.state, "", "#" + current.id);
   }, { passive: true });
 
   // Find where each panel sits best. Links to a section, scroll snapping and the camera all use that position.

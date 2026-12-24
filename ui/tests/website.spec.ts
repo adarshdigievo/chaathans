@@ -375,6 +375,19 @@ test("reloading after scrolling away from Download respects the restored positio
   await expect(page.locator("#glass h2")).toBeInViewport();
 });
 
+test("reloading the static layout keeps the visible section after leaving Download", async ({ page }) => {
+  await without3D(page);
+  await page.setViewportSize(phone);
+  await page.goto(base + "#get");
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator("#get h2")).toBeInViewport();
+  await page.locator("#glass").evaluate(section => section.scrollIntoView({ behavior: "instant" }));
+  await expect(page.locator("#glass h2")).toBeInViewport();
+  await expect(page).toHaveURL(base + "#glass");
+  await page.reload();
+  await expect(page.locator("#glass h2")).toBeInViewport();
+});
+
 test("context loss at the end of a tall phone panel keeps the text being read", async ({ page }) => {
   await officeLayout(page);
   await page.setViewportSize({ width: 280, height: 320 });
@@ -791,7 +804,8 @@ test("the story has native playback and a transcript when scripts fail", async (
   await page.goto(base);
   await bar(page).getByRole("link", { name: "About the name" }).click();
   // Wait for the deferred menu script's error handler before inspecting navigation.
-  await expect(page).toHaveURL(base + "name/index.html");
+  await page.waitForURL(base + "name/index.html", { waitUntil: "load" });
+  await expect(page.locator("html")).not.toHaveClass(/\bfolds\b/);
   await expect(menuButton(page)).toBeHidden();
   await checkLinks(page);
   const film = page.locator("video");
