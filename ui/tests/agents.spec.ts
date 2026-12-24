@@ -8415,6 +8415,12 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   const targetHeight = await page.evaluate(() => matchMedia("(pointer:coarse), (hover:none)").matches ? 44 : 32);
   expect(await dots.first().evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(targetHeight);
   await dots.nth(2).focus();
+  await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:156px!important; }"; });
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(156);
+  await expect(dots.nth(1)).toBeFocused();
+  await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:536px!important; }"; });
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(536);
+  await dots.nth(2).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu",{name:"Choose a turn"})).toBeVisible();
   // The former trigger disappears when a shorter viewport regroups these turns.

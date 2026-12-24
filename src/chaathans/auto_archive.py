@@ -1,6 +1,9 @@
 """Opt-in retention rules. Never infer a chat's PR from the current branch."""
 
 import asyncio
+import os
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 
 from . import chat_lifecycle, github_inbox, native_history, native_pull_requests, pull_requests, watch_chats
@@ -81,22 +84,23 @@ def active_chats(store, chats):
         SELECT json_extract(s.data,'$.chat_id') FROM github_task_sources s
         WHERE json_extract(s.data,'$.remote_kind') IN ('issue','pr')
           AND json_extract(s.data,'$.github_resolved') IS NULL
-          -- A paused inbox no longer reconciles completed PR reports. Let
+          -- A paused or removed inbox no longer reconciles completed PR reports. Let
           -- reference() require a single PR and scan() verify its merge.
           AND NOT EXISTS (
-              SELECT 1 FROM objects w JOIN objects c ON c.id=json_extract(s.data,'$.chat_id')
-              WHERE w.kind='watch' AND w.id=json_extract(s.data,'$.watch_id')
-                AND json_extract(w.data,'$.kind')='github_notifications'
-                AND json_extract(w.data,'$.enabled')=0
-                AND c.kind='chat' AND json_extract(c.data,'$.origin')='watch'
+              SELECT 1 FROM objects c
+              WHERE c.id=json_extract(s.data,'$.chat_id') AND c.kind='chat'
+                AND json_extract(c.data,'$.origin')='watch'
+                AND length(json_extract(s.data,'$.watch_id'))>0
+                AND NOT EXISTS (
+                    SELECT 1 FROM objects w WHERE w.kind='watch' AND w.id=json_extract(s.data,'$.watch_id')
+                      AND (json_extract(w.data,'$.kind') IS NOT 'github_notifications'
+                           OR json_extract(w.data,'$.enabled') IS NOT 0)
+                )
                 AND json_extract(c.data,'$.github_work_item') IS NULL
                 AND json_extract(s.data,'$.provider')='github-inbox'
                 AND json_extract(s.data,'$.remote_kind')='pr'
                 AND json_extract(s.data,'$.status')='completed'
           )
-        UNION ALL
-        SELECT json_extract(data,'$.chat_id') FROM objects
-        WHERE kind='approval' AND json_extract(data,'$.status')='preparing'
     """))
     for watch in store.items("watch"):
         if not watch.get("enabled"):
@@ -179,6 +183,29 @@ def live_links(chats, projects):
     return links
 
 
+def final_links(chats, projects):
+    # Each Copilot link is read through its own read-only connection. Detect
+    # commits between those reads without locking Copilot out of its database.
+    imports = {c["id"] for c in chats if (c.get("native_import") or {}).get("provider") == "copilot"}
+    if not imports:
+        return live_links(chats, projects)
+    try:
+        path = native_pull_requests.copilot_database()
+        if not path.is_symlink() and path.is_file():
+            identity = path.stat()
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+                db.execute("PRAGMA trusted_schema = OFF")
+                before = db.execute("PRAGMA data_version").fetchone()
+                links = live_links(chats, projects)
+                if (before == db.execute("PRAGMA data_version").fetchone()
+                        and not path.is_symlink() and os.path.samestat(identity, path.stat())):
+                    return links
+    except (OSError, sqlite3.Error, RuntimeError):
+        pass
+    # A changing or inaccessible cache must not block unrelated local chats.
+    return live_links([c for c in chats if c["id"] not in imports], projects)
+
+
 async def scan(store, stamp, ids=None, *, due=None):
     """Return candidates and retry seconds. None means the entire snapshot changed."""
     saved = rules(store)
@@ -222,7 +249,7 @@ async def scan(store, stamp, ids=None, *, due=None):
     # A workspace can be relinked while GitHub replies. Re-read both the
     # external link and local protections immediately before archiving.
     original_sources = {c["id"]: c.get("native_import") for c in chats}
-    current = await asyncio.to_thread(live_links, [c for c in chats if c["id"] in candidates], projects)
+    current = await asyncio.to_thread(final_links, [c for c in chats if c["id"] in candidates], projects)
     if rules(store) != saved:
         return [], None
     if projects != {p["id"]: p.get("path") for p in store.items("project")}:
@@ -273,8 +300,12 @@ async def daily(store, stamp):
         due.discard("merged")
     if not due:
         return
+    # A disable/re-enable can restore identical settings but starts a fresh
+    # preview day. Never overwrite that newer check with a stale sweep.
+    checked = {rule: store.setting("archive-checked-" + rule, None) for rule in due}
     targets, retry = await scan(store, stamp, due=due)
-    if retry is None or rules(store) != settings:
+    if (retry is None or rules(store) != settings
+            or any(store.setting("archive-checked-" + k, None) != value for k, value in checked.items())):
         return
     archive(store, stamp, targets)
     if "merged" in due:

@@ -24,6 +24,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   const [preview,setPreview] = useState<number | null>(null);
   const [menu,setMenu] = useState<{anchor:MenuAnchor; items:Message[]; offset:number} | null>(null);
   const nav = useRef<HTMLElement>(null);
+  const focused = useRef<{button:HTMLButtonElement; offset:number} | null>(null);
   const chosen = useRef<{id:string; top?:number} | null>(null);
   useLayoutEffect(() => {
     if (preview === null || menu) return;
@@ -43,13 +44,18 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   const ranges = useMemo(() => groups(prompts.length, Math.max(3,Math.floor((height-16)/row))), [height,prompts.length,row]);
 
   useLayoutEffect(() => {
-    if (!menu) return;
-    const index = ranges.findIndex(r => menu.offset >= r.start && menu.offset < r.end);
+    // On regrouping, a focused dot or the trigger of an open menu can vanish.
+    const offset = menu?.offset ?? focused.current?.offset;
+    if (offset === undefined) return;
+    const index = ranges.findIndex(r => offset >= r.start && offset < r.end);
     const range = ranges[index];
-    if (menu.anchor.trigger.isConnected && range?.start === menu.offset &&
-        range.end === menu.offset+menu.items.length && menu.items.every((m,i)=>prompts[menu.offset+i]?.id === m.id)) return;
-    // A resize or import can regroup turns while the menu has focus.
-    setMenu(null);
+    if (menu) {
+      if (menu.anchor.trigger.isConnected && range?.start === offset &&
+          range.end === offset+menu.items.length && menu.items.every((m,i)=>prompts[offset+i]?.id === m.id)) return;
+      setMenu(null);
+    } else if (focused.current?.button.isConnected || document.activeElement !== document.body) return;
+    focused.current = null;
+    setPreview(null);
     const replacement = nav.current?.querySelectorAll<HTMLButtonElement>(".history-dot")[index];
     (replacement ?? viewport.current)?.focus({preventScroll:true});
   },[menu,prompts,ranges,viewport,height]);
@@ -139,7 +145,8 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
         aria-haspopup={single ? undefined : "menu"} aria-expanded={single ? undefined : menu?.offset === first}
         tabIndex={i === Math.max(0,selected) ? 0 : -1}
         onPointerEnter={e => { if (e.pointerType !== "touch") setPreview(i); }}
-        onFocus={() => setPreview(i)} onBlur={() => setPreview(null)}
+        onFocus={e => { focused.current = {button:e.currentTarget,offset:first}; setPreview(i); }}
+        onBlur={e => { if (e.currentTarget.isConnected) focused.current = null; setPreview(null); }}
         onClick={e => {
           if (single) { jump(prompts[first].id); return; }
           const trigger = e.currentTarget, box = trigger.getBoundingClientRect();

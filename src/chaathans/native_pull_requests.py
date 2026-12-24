@@ -54,6 +54,11 @@ def _copilot_workspace_pr(db, session, saved):
     return reference or (False if saved is False else None)
 
 
+def copilot_database():
+    root = Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot").expanduser()
+    return root / "data.db"
+
+
 def imported_pull_request(source, *, require_current=False):
     """Badge reads may use a saved link. Retention must distinguish unknown (False) from unlinked (None)."""
     if not isinstance(source, dict) or source.get("provider") != "copilot":
@@ -66,8 +71,7 @@ def imported_pull_request(source, *, require_current=False):
     try:
         if not isinstance(session, str) or str(UUID(session)) != session:
             return saved
-        root = Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot").expanduser()
-        path = root / "data.db"
+        path = copilot_database()
         if path.is_symlink() or not path.is_file():
             return saved
         with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:

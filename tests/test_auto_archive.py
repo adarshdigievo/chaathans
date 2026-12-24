@@ -95,8 +95,11 @@ def test_archive_and_delete_requires_confirmation_and_rolls_back_a_block(tmp_pat
         url = "/api/chats/"+identifier
         assert http.delete(url+"?archive_first=true").status_code == 422
         store = http.app.state.host.store
-        receipt = store.add("approval", chat_id=identifier, status="approved")
+        receipt = store.add("approval", chat_id=identifier, status="preparing")
         confirmed = url+"?archive_first=true&confirm="+identifier
+        assert http.delete(confirmed).status_code == 409
+        assert not store.get("chat", identifier)["archived"]
+        store.update("approval", receipt["id"], status="approved")
         assert http.delete(confirmed).status_code == 409
         assert not store.get("chat", identifier)["archived"]
         store.remove("approval", receipt["id"])
@@ -162,6 +165,8 @@ def test_enabled_schedule_bindings_and_last_delivery_are_protected(tmp_path):
 
 def test_inbox_url_and_live_copilot_link_override_old_history(tmp_path, monkeypatch):
     from chaathans import native_pull_requests
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    (tmp_path / "data.db").touch()
     current = ("acme/api", 2)
 
     def read(path):
@@ -186,6 +191,46 @@ def test_inbox_url_and_live_copilot_link_override_old_history(tmp_path, monkeypa
         assert len(http.get("/api/auto-archive").json()) == 3
         current = False
         assert [c["title"] for c in http.get("/api/auto-archive").json()] == ["acme/api"]
+
+
+def test_relinked_copilot_workspace_during_final_batch_stays_open(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from chaathans import native_pull_requests
+
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    dbfile = tmp_path / "data.db"
+    with closing(sqlite3.connect(dbfile)) as db:
+        db.execute("CREATE TABLE links (pr INTEGER)")
+        db.execute("INSERT INTO links VALUES (8)")
+        db.commit()
+    calls = []
+
+    def link(source, **kwargs):
+        calls.append(source["id"])
+        with closing(sqlite3.connect(dbfile)) as db:
+            if len(calls) == 4:
+                # First candidate was sampled before Copilot changed the link.
+                db.execute("UPDATE links SET pr=9")
+                db.commit()
+            return ("acme/api", db.execute("SELECT pr FROM links").fetchone()[0])
+
+    def read(path):
+        assert path.endswith("/pulls/8")
+        return {"number": 8, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": "https://github.com/acme/api/pull/8"}, {}
+
+    monkeypatch.setattr(native_pull_requests, "imported_pull_request", link)
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"merged": True}}).raise_for_status()
+        ids = [store.add("chat", title="Import", archived=False, created_at=earlier(50),
+                         native_import={"provider": "copilot", "id": n, "last_activity_at": earlier(50)})["id"]
+               for n in (1, 2)]
+        assert post(http, "/auto-archive", ids)["archived"] == 0
+        assert len(calls) == 4
+        assert not any(store.get("chat", i)["archived"] for i in ids)
 
 
 def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path):
@@ -351,3 +396,31 @@ def test_paused_watch_requires_verified_merge_for_a_single_finished_pr(tmp_path,
         assert post(http, "/auto-archive", [single])["archived"] == 0
         store.update("watch", watch["id"], enabled=False)
         assert post(http, "/auto-archive", [single])["archived"] == 1
+        orphan = report()
+        store.remove("watch", watch["id"])
+        assert [m["id"] for m in http.get("/api/auto-archive").json()] == [orphan]
+
+
+def test_reenabled_rule_keeps_its_preview_day_during_a_sweep(tmp_path, monkeypatch):
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        def toggle(enabled):
+            http.patch("/api/preferences", json={"auto_archive": {"inactive": enabled}}).raise_for_status()
+
+        toggle(True)
+        chat = store.add("chat", title="Hold", archived=False, created_at=earlier(50))
+        store.set_setting("archive-checked-inactive", earlier(2))
+        scan = auto_archive.scan
+        stamps = []
+
+        async def reenable(*args, **kwargs):
+            result = await scan(*args, **kwargs)
+            toggle(False)
+            toggle(True)
+            stamps.append(store.setting("archive-checked-inactive", None))
+            return result
+
+        monkeypatch.setattr(auto_archive, "scan", reenable)
+        asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert stamps and store.setting("archive-checked-inactive", None) == stamps[0]
+        assert not store.get("chat", chat["id"])["archived"]

@@ -11,7 +11,7 @@ from .preview_services import ACTIVE_STATES as PREVIEW_ACTIVE
 from .store import Problem
 
 ACTIVE = {"queued", "starting", "running", "waiting", "cancelling"}
-OUTSTANDING = {"pending", "checking", "applying", "sending", "unconfirmed"}
+OUTSTANDING = {"preparing", "pending", "checking", "applying", "sending", "unconfirmed"}
 CHILDREN = ("run", "message", "chat_visual", "chat_event", "approval", "memory", "visual_reminder", "goal", "watch", "tonight", "preview", "github_feedback_source", "review_check", "github_ci_poll")
 
 
