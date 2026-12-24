@@ -8413,6 +8413,10 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await expect(message(0)).toHaveCount(0);
   await dots.first().hover();
   await expect(nav.getByRole("tooltip")).toContainText("Check release 1");
+  await nav.getByRole("tooltip").hover();
+  await expect(nav.getByRole("tooltip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nav.getByRole("tooltip")).toHaveCount(0);
   await dots.first().click();
   await expect(message(0)).toBeFocused();
   await expect(message(0)).toBeInViewport();
@@ -8423,6 +8427,7 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await page.keyboard.press("Enter");
   const choices = page.getByRole("menu",{name:"Choose a turn"});
   await expect(choices).toBeVisible();
+  await expect(choices.locator('[role="menuitem"]:not([tabindex="-1"])')).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dots.nth(1)).toBeFocused();
   const labels = await dots.evaluateAll(buttons=>buttons.map(b=>b.getAttribute("aria-label")!));
@@ -8445,6 +8450,12 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await page.keyboard.press("Enter");
   await expect(message(498)).toBeInViewport();
   await expect(message(498)).toBeFocused();
+  const beforeLast = dots.nth(-2);
+  const grouped = await beforeLast.getAttribute("aria-haspopup") === "menu";
+  await beforeLast.click();
+  if (grouped) await choices.getByRole("menuitem").filter({hasText:"Check release 249"}).click();
+  await expect(message(496)).toBeFocused();
+  await expect(dots.nth(-2)).toHaveAttribute("aria-current","location");
   await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
   await expect(transcript.getByRole("button",{name:"Show newer messages"})).toHaveCount(0);
 });
@@ -8478,7 +8489,7 @@ test("compact mode right-aligns PR badges and reveals project actions on hover a
   expect(await gap()).toBeLessThanOrEqual(12);
   await page.screenshot({path:info.outputPath("compact.png")});
   await row.hover();
-  const actions = sidebar.getByRole("button",{name:"Chat actions",exact:true});
+  const actions = sidebar.getByRole("button",{name:"Chat actions for Retry policy",exact:true});
   await expect(actions).toHaveCSS("opacity","1");
   await expect.poll(async () => (await actions.boundingBox())!.x -
     (await pr.evaluate(el=>el.getBoundingClientRect().right))).toBeGreaterThanOrEqual(0);

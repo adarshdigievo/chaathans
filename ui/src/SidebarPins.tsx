@@ -11,7 +11,7 @@ export type MenuAnchor = {trigger:HTMLElement;x:number;y:number};
 export type PinMenuTarget<Item = PinItem> = MenuAnchor & {item:Item};
 type OpenMenu = (target:PinMenuTarget)=>void;
 
-export function ItemContextRow<Item extends {kind:string;id:string}>({item,open,...props}: ComponentPropsWithoutRef<"div"> & {item:Item;open:(target:PinMenuTarget<Item>)=>void}) {
+export function ItemContextRow<Item extends {kind:string;id:string;name?:string}>({item,open,...props}: ComponentPropsWithoutRef<"div"> & {item:Item;open:(target:PinMenuTarget<Item>)=>void}) {
   const press = useRef<{timer:number;pointerId:number;x:number;y:number} | null>(null);
   const held = useRef(false);
   function cancelPress() {
@@ -67,7 +67,7 @@ export function ItemContextRow<Item extends {kind:string;id:string}>({item,open,
   >
     {props.children}
     {item.kind === "chat" && props.className === "sidebar-pin-row" &&
-      <button className="chat-more" type="button" aria-haspopup="menu" aria-label="Chat actions"
+      <button className="chat-more" type="button" aria-haspopup="menu" aria-label={"Chat actions for "+item.name}
         onClick={e => show(e.currentTarget.parentElement!,e.currentTarget)}><Ellipsis aria-hidden="true"/></button>}
   </div>;
 }

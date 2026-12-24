@@ -663,8 +663,9 @@ class Host:
             for identifier in selected:
                 self.store.get("project", identifier)
             changes = {**changes, "suggestion_project_ids": selected}
+        previous_archive = prefs["auto_archive"]
         if "auto_archive" in changes:
-            changes = {**changes, "auto_archive": {**prefs["auto_archive"], **changes["auto_archive"]}}
+            changes = {**changes, "auto_archive": {**previous_archive, **changes["auto_archive"]}}
         available = prefs["availability"]
         prefs.update(appearance_patch(prefs, changes))
         if not prefs["suggest_rules"]:
@@ -675,8 +676,12 @@ class Host:
         with contextlib.nullcontext() if self.store.db.in_transaction else self.store.transaction():
             self.store.set_setting("preferences", prefs)
             if "auto_archive" in changes:
-                # Give the owner a day to inspect matches before the first scheduled pass.
-                self.store.set_setting("archive-checked", now())
+                # Only a newly enabled or changed rule needs a day for preview.
+                current = prefs["auto_archive"]
+                for rule in ("inactive", "merged"):
+                    if current[rule] and (not previous_archive[rule] or
+                                          current[rule + "_days"] != previous_archive[rule + "_days"]):
+                        self.store.set_setting("archive-checked-" + rule, now())
             if reviewers.SETTINGS.intersection(changes):
                 self.refresh_github_reviews()
             if changes.get("desktop_notifications") is False:

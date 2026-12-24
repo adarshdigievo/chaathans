@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from . import chat_lifecycle, github_inbox, native_history, native_pull_requests, pull_requests, watch_chats
 from .github_source import SourceError
 from .models import AutoArchive
+from .role_watches import SEARCH_STREAMS
 
 
 def rules(store):
@@ -66,18 +67,24 @@ def merge_time(repo, number):
         if pr and row["state"] == "closed" and (merged := timestamp(row.get("merged_at"))):
             return merged, 0, False
     except SourceError as error:
-        return None, error.retry_after, getattr(error, "status", "rate_limited") == "rate_limited"
+        return None, error.retry_after, getattr(error, "status", None) == "rate_limited"
     except (OSError, ValueError, TypeError):
         pass
     return None, 300, False
 
 
-def active_chats(store):
-    result = set()
+def active_chats(store, chats):
+    result = {c["parent_chat_id"] for c in chats if c.get("parent_chat_id") and not c.get("archived")}
     for watch in store.items("watch"):
         if not watch.get("enabled"):
             continue
-        bound = watch.get("chat_id") or watch.get("watch_chat_id") or watch.get("schedule_chat_id")
+        if watch.get("chat_id"):
+            result.add(watch["chat_id"])
+            continue
+        if watch.get("kind") == "github_notifications" and watch.get("inbox_mode") in SEARCH_STREAMS:
+            # new_report records the latest delivery, not a reusable result chat.
+            continue
+        bound = watch.get("watch_chat_id") or watch.get("schedule_chat_id")
         result.add(bound or (watch_chats.latest_run(store, watch) or {}).get("chat_id"))
     return result
 
@@ -87,11 +94,6 @@ def protected(store, chat, active):
         return True
     identifier = chat["id"]
     if chat_lifecycle.archive_block(store, identifier):
-        return True
-    if store.db.execute(
-        "SELECT 1 FROM objects WHERE kind='chat' AND json_extract(data,'$.parent_chat_id')=? "
-        "AND NOT coalesce(json_extract(data,'$.archived'),0) LIMIT 1", (identifier,),
-    ).fetchone():
         return True
     if identifier in active:
         return True
@@ -145,15 +147,17 @@ def live_links(chats, projects):
     return links
 
 
-async def scan(store, stamp, ids=None):
-    settings = rules(store)
+async def scan(store, stamp, ids=None, *, due=None):
+    saved = rules(store)
+    settings = saved if due is None else saved.model_copy(update={k: k in due for k in ("inactive", "merged")})
     if not (settings.inactive or settings.merged):
         return [], 0
     instant = datetime.fromisoformat(stamp)
-    chats = [c for c in store.items("chat") if ids is None or c["id"] in ids]
+    all_chats = store.items("chat")
+    chats = [c for c in all_chats if ids is None or c["id"] in ids]
     projects = {p["id"]: p.get("path") for p in store.items("project")}
     links = await asyncio.to_thread(live_links, chats, projects)
-    active = active_chats(store)
+    active = active_chats(store, all_chats)
     candidates = {}
     for chat in chats:
         identifier = chat["id"]
@@ -177,7 +181,7 @@ async def scan(store, stamp, ids=None):
             pause |= limited
             merged[ref] = when
             retry = max(retry, delay)
-        if pause or rules(store) != settings:
+        if pause or rules(store) != saved:
             break
     if pause:
         retry_at = (instant + timedelta(seconds=retry)).isoformat()
@@ -186,13 +190,14 @@ async def scan(store, stamp, ids=None):
     # external link and local protections immediately before archiving.
     original_sources = {c["id"]: c.get("native_import") for c in chats}
     current = await asyncio.to_thread(live_links, [c for c in chats if c["id"] in candidates], projects)
-    if rules(store) != settings:
+    if rules(store) != saved:
         return [], 300
     if projects != {p["id"]: p.get("path") for p in store.items("project")}:
         return [], 300
-    active = active_chats(store)
+    all_chats = store.items("chat")
+    active = active_chats(store, all_chats)
     result = []
-    for chat in store.items("chat"):
+    for chat in all_chats:
         identifier = chat["id"]
         if identifier not in candidates or chat.get("native_import") != original_sources[identifier]:
             continue
@@ -223,15 +228,24 @@ async def daily(store, stamp):
     settings = rules(store)
     if not (settings.inactive or settings.merged):
         return
-    previous = timestamp(store.setting("archive-checked", None))
-    if previous and datetime.fromisoformat(stamp) - previous < timedelta(days=1):
-        return
+    instant = datetime.fromisoformat(stamp)
+    due = set()
+    for rule in ("inactive", "merged"):
+        if getattr(settings, rule):
+            previous = timestamp(store.setting("archive-checked-" + rule, None))
+            if not previous or instant - previous >= timedelta(days=1):
+                due.add(rule)
     retry_at = timestamp(store.setting("archive-sweep-retry", None))
-    if retry_at and datetime.fromisoformat(stamp) < retry_at:
+    if retry_at and instant < retry_at:
+        due.discard("merged")
+    if not due:
         return
-    targets, retry = await scan(store, stamp)
+    targets, retry = await scan(store, stamp, due=due)
+    if rules(store) != settings:
+        return
     archive(store, stamp, targets)
-    if retry:
-        store.set_setting("archive-sweep-retry", (datetime.fromisoformat(stamp) + timedelta(seconds=retry)).isoformat())
-    else:
-        store.set_setting("archive-checked", stamp)
+    if retry and "merged" in due:
+        store.set_setting("archive-sweep-retry", (instant + timedelta(seconds=retry)).isoformat())
+        due.remove("merged")
+    for rule in due:
+        store.set_setting("archive-checked-" + rule, stamp)

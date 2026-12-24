@@ -24,6 +24,15 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   const [preview,setPreview] = useState<number | null>(null);
   const [menu,setMenu] = useState<{anchor:MenuAnchor; items:Message[]; offset:number} | null>(null);
   const nav = useRef<HTMLElement>(null);
+  const chosen = useRef<{id:string; top?:number} | null>(null);
+  useLayoutEffect(() => {
+    if (preview === null || menu) return;
+    function dismiss(event:KeyboardEvent) {
+      if (event.key === "Escape") setPreview(null);
+    }
+    document.addEventListener("keydown",dismiss);
+    return () => document.removeEventListener("keydown",dismiss);
+  },[preview,menu]);
   const touch = useMemo(() => matchMedia("(pointer:coarse), (hover:none)"), []);
   const [row,setRow] = useState(touch.matches ? 44 : 26);
   useLayoutEffect(() => {
@@ -43,6 +52,15 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
       .filter(row => byId.has(row.dataset.messageId!));
     function track() {
       if (!pane || !rows.length) return;
+      // A jump near the end can clamp several turns to the same scroll position.
+      const jump = chosen.current;
+      if (jump && byId.has(jump.id)) {
+        if (jump.top === undefined || jump.top === pane.scrollTop) {
+          setActive(byId.get(jump.id)!);
+          return;
+        }
+        chosen.current = null;
+      }
       const boundary = pane.getBoundingClientRect().top + Math.min(94,pane.clientHeight*0.19);
       let low = 0, high = rows.length;
       while (low < high) {
@@ -73,9 +91,15 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   function jump(id:string) {
     setMenu(null);
     setPreview(null);
+    const target:{id:string; top?:number} = {id};
+    chosen.current = target;
+    setActive(prompts.findIndex(p=>p.id===id));
     reveal(id);
+    // A paged import mounts and focuses the destination in a layout effect.
+    requestAnimationFrame(() => { target.top = viewport.current?.scrollTop; });
   }
   return <nav ref={nav} className="history-dots" aria-label="Chat history" style={{height}}
+    onPointerLeave={() => setPreview(null)}
     onWheel={event => { if (viewport.current && !menu) viewport.current.scrollTop += event.deltaY; }}
     onKeyDown={event => {
       if (menu) return;
@@ -96,7 +120,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
         aria-haspopup={single ? undefined : "menu"} aria-expanded={single ? undefined : menu?.offset === first}
         tabIndex={i === Math.max(0,selected) ? 0 : -1}
         onPointerEnter={e => { if (e.pointerType !== "touch") setPreview(i); }}
-        onPointerLeave={() => setPreview(null)} onFocus={() => setPreview(i)} onBlur={() => setPreview(null)}
+        onFocus={() => setPreview(i)} onBlur={() => setPreview(null)}
         onClick={e => {
           if (single) { jump(prompts[first].id); return; }
           const trigger = e.currentTarget, box = trigger.getBoundingClientRect();
@@ -111,7 +135,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
     </div>}
     {menu && <ContextMenu target={menu.anchor} close={() => setMenu(null)} label="Choose a turn">
       <div className="history-choices">
-        {menu.items.map((m,i) => <button type="button" key={m.id} role="menuitem" onClick={() => jump(m.id)}>
+        {menu.items.map((m,i) => <button type="button" key={m.id} role="menuitem" tabIndex={-1} onClick={() => jump(m.id)}>
           <small>{menu.offset+i+1}</small><span>{excerpt(m)}</span>
         </button>)}
       </div>

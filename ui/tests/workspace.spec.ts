@@ -6859,7 +6859,7 @@ test("sidebar chat actions target the chosen conversation and ask before deletio
   const sidebar = page.locator(".sidebar");
   const row = sidebar.getByRole("button",{name:"Release reminders",exact:true});
   await row.hover();
-  await sidebar.locator(".sidebar-pin-row").filter({hasText:"Release reminders"}).getByRole("button",{name:"Chat actions"}).click();
+  await sidebar.locator(".sidebar-pin-row").filter({hasText:"Release reminders"}).getByRole("button",{name:"Chat actions for Release reminders"}).click();
   await page.getByRole("menuitem",{name:/Rename chat/}).click();
   const title = page.getByRole("textbox",{name:"Chat title"});
   await title.fill("SDK milestones");

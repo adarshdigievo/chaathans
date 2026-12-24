@@ -40,7 +40,7 @@ def test_daily_rules_keep_pins_work_drafts_and_recently_restored_chats(tmp_path)
         stamp = datetime.now(UTC).isoformat()
         asyncio.run(auto_archive.daily(store,stamp))
         assert not store.get("chat", ordinary)["archived"]
-        store.set_setting("archive-checked", earlier(2))
+        store.set_setting("archive-checked-inactive", earlier(2))
         asyncio.run(auto_archive.daily(store,stamp))
         assert store.get("chat", ordinary)["archived"]
         assert store.get("chat", ordinary)["archive_reason"].startswith("Auto-archived \u00b7 ")
@@ -198,12 +198,11 @@ def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path
 
 
 def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_path, monkeypatch):
-    from chaathans.github_source import SourceError
     calls = []
 
     def read(path):
         calls.append(path)
-        raise SourceError("Rate limited", retry_after=900)
+        raise github_inbox.AccountError("Rate limited", retry_after=900, status="rate_limited")
 
     monkeypatch.setattr(github_inbox, "gh_json", read)
     with client(tmp_path) as http:
@@ -212,12 +211,49 @@ def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_pat
         chat = store.add("chat", title="Check later", archived=False, created_at=earlier(50),
                          github_work_item={"kind": "pr", "repository": "acme/api", "number": 4})
         previous = earlier(2)
-        store.set_setting("archive-checked", previous)
+        store.set_setting("archive-checked-merged", previous)
         now = datetime.now(UTC)
         asyncio.run(auto_archive.daily(store, now.isoformat()))
-        assert store.setting("archive-checked", None) == previous
+        assert store.setting("archive-checked-merged", None) == previous
         assert http.get("/api/auto-archive?details=true").json() == {"matches": [], "incomplete": True}
         asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=5)).isoformat()))
         assert len(calls) == 1 and not store.get("chat", chat["id"])["archived"]
         asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=16)).isoformat()))
         assert len(calls) == 2
+
+
+def test_missing_pr_does_not_hide_later_reports_or_defer_other_rule(tmp_path, monkeypatch):
+    from chaathans.github_source import SourceMissing
+
+    def read(path):
+        n = int(path.rsplit("/", 1)[1])
+        if n == 1:
+            raise SourceMissing("Unavailable")
+        return {"number": n, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": f"https://github.com/acme/api/pull/{n}"}, {}
+
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        def update(**delta):
+            http.patch("/api/preferences", json={"auto_archive": delta}).raise_for_status()
+
+        update(merged=True, inactive=True)
+        watch = store.add("watch", kind="github_notifications", inbox_mode="maintainer", enabled=True, project_id=None)
+        for n in range(1, 7):
+            chat = store.add("chat", title=str(n), origin="watch", archived=False, project_id=None, created_at=earlier(50))
+            store.add("run", chat_id=chat["id"], watch_id=watch["id"], provider="github-inbox",
+                      status="completed", origin="watch", remote_kind="pr", subject_number=n, repository="acme/api")
+        store.update("watch", watch["id"], watch_chat_id=chat["id"])
+        ordinary = store.add("chat", title="Old chat", created_at=earlier(40), archived=False)
+        assert len(http.get("/api/auto-archive").json()) == 6
+        previous = earlier(2)
+        store.set_setting("archive-checked-merged", previous)
+        update(inactive_days=7)
+        update(merged_days=14)
+        asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert store.get("chat", chat["id"])["archived"]
+        assert not store.get("chat", ordinary["id"])["archived"]
+        store.set_setting("archive-checked-inactive", previous)
+        asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert store.get("chat", ordinary["id"])["archived"]
