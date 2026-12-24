@@ -167,7 +167,6 @@ def test_signout_reclaims_only_abandoned_probe(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name != "nt", reason="Windows probe staging")
 def test_probe_disk_operations_do_not_block_host(tmp_path, monkeypatch):
     import threading
-    from chaathans import windows_data
 
     calls = []
     host = threading.get_ident()
@@ -186,9 +185,9 @@ def test_probe_disk_operations_do_not_block_host(tmp_path, monkeypatch):
                     pytest.fail("Lost lease")
 
     monkeypatch.setattr(os, "fsync", record(os.fsync))
-    monkeypatch.setattr(windows_data, "remove_stage", record(windows_data.remove_stage))
+    monkeypatch.setattr(acp_allowance, "clear_probe", record(acp_allowance.clear_probe))
     asyncio.run(exercise())
-    assert {name for name, _ in calls} == {"fsync", "remove_stage"}
+    assert {name for name, _ in calls} == {"fsync", "clear_probe"}
     assert all(thread != host for _, thread in calls)
 
 
@@ -331,6 +330,40 @@ def test_active_cleanup_cannot_remove_replaced_directory(tmp_path):
     assert (tmp_path / ".chaathans-usage/probe/keep").read_text() == "unrelated"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows probe directory sharing")
+@pytest.mark.parametrize("recovery", [False, True])
+def test_probe_directory_stays_pinned_during_cleanup(tmp_path, monkeypatch, recovery):
+    from chaathans import windows_data
+
+    stage = tmp_path / ".chaathans-usage/probe"
+    retired = stage.with_name("retired")
+    checked = []
+    original = windows_data.check_path
+
+    def check(path):
+        info = original(path)
+        if path == stage and (stage / "auth.json").exists():
+            # Once cleanup verifies the path it must hold it through deletion.
+            with pytest.raises(PermissionError):
+                stage.rename(retired)
+            checked.append(path)
+        return info
+
+    async def exercise():
+        async with acp_allowance.probe_directory(tmp_path) as folder:
+            (Path(folder) / "auth.json").write_text("fixture")
+            monkeypatch.setattr(windows_data, "check_path", check)
+
+    if recovery:
+        with acp_allowance.windows_probe_path(tmp_path) as folder:
+            (Path(folder) / "auth.json").write_text("fixture")
+        monkeypatch.setattr(windows_data, "check_path", check)
+        acp_allowance.recover_windows_probe()
+    else:
+        asyncio.run(exercise())
+    assert checked and not stage.exists() and not retired.exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows probe publication")
 def test_host_exit_before_record_cannot_block_later_probes(tmp_path):
     # Abrupt exit must bypass all context manager and exception cleanup.
@@ -466,10 +499,8 @@ def test_login_staging_uses_resolved_file_and_directory(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows delayed handle release")
 def test_probe_retries_busy_directory_without_chmod(tmp_path, monkeypatch):
-    from chaathans import windows_data
-
     attempts = []
-    remove = windows_data.remove_stage
+    remove = acp_allowance.clear_probe
 
     def busy(path):
         attempts.append(path)
@@ -485,7 +516,7 @@ def test_probe_retries_busy_directory_without_chmod(tmp_path, monkeypatch):
         assert attempts == [Path(folder)] * 2
         assert not Path(folder).exists()
 
-    monkeypatch.setattr(windows_data, "remove_stage", busy)
+    monkeypatch.setattr(acp_allowance, "clear_probe", busy)
     asyncio.run(exercise())
 
 

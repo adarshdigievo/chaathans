@@ -310,23 +310,50 @@ def registered_stages():
                     yield ticket, stage, (device, inode)
 
 
-def remove_registered_stage(stage):
+def clear_probe(stage):
     from .windows_data import check_path, remove_stage
 
-    # Caller holds the lease. Recheck on each retry, including normal teardown.
-    for ticket, folder, identity in registered_stages():
-        if folder != stage:
-            continue
-        check_path(stage.parent)
+    for entry in stage.iterdir():
+        if stat.S_ISDIR(check_path(entry).st_mode):
+            remove_stage(entry)
+        else:
+            unlink_probe_file(entry)
+
+
+def delete_probe(stage, expected, *, recovery=False):
+    from .windows_data import check_path
+    from .windows_probe import pinned_directory
+
+    check_path(stage.parent)
+    with pinned_directory(stage) as opened:
         info = check_path(stage)
-        if identity == (info.st_dev, info.st_ino):
-            remove_stage(stage)
-            ticket.unlink(missing_ok=True)
-            return
+        if (not stat.S_ISDIR(opened.st_mode) or not os.path.samestat(opened, info)
+                or (opened.st_dev, opened.st_ino) != expected):
+            raise RuntimeError("The recorded usage directory was replaced.")
+        if recovery:
+            # Preserve other files on sign-out. A nonempty directory keeps
+            # its ticket until the next regular probe can reclaim it.
+            unlink_probe_file(stage / "auth.json")
+        else:
+            clear_probe(stage)
+
+
+def remove_registered_stage(stage):
+    # Caller holds the lease. Select the matching record again on each retry.
+    from .windows_data import check_path
+
+    for ticket, folder, identity in registered_stages():
+        if folder == stage:
+            check_path(stage.parent)
+            current = stage.lstat()
+            if identity == (current.st_dev, current.st_ino):
+                delete_probe(stage, identity)
+                ticket.unlink(missing_ok=True)
+                return
     raise RuntimeError("Cannot verify the existing usage directory.")
 
 
-def unlink_probe_login(path):
+def unlink_probe_file(path):
     from .windows_data import check_path
 
     try:
@@ -381,13 +408,7 @@ def windows_probe_path(parent, *, expected=None):
         if lease.read(len(signature) + 1) != signature:
             raise RuntimeError("Unknown usage probe marker.")
         if expected is not None:
-            # A cached path alone must never authorize a recursive deletion.
-            info = check_path(stage)
-            if (info.st_dev, info.st_ino) != expected:
-                raise RuntimeError("The recorded usage directory was replaced.")
-            unlink_probe_login(stage / "auth.json")
-            # Nonempty slots keep the record for the next local launch.
-            stage.rmdir()
+            delete_probe(stage, expected, recovery=True)
             yield None
             return
         if stage.exists():

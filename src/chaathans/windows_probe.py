@@ -2,7 +2,7 @@
 
 import ctypes as ct
 from ctypes.wintypes import BOOL, DWORD, HANDLE
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 CREATE_SUSPENDED = 0x00000004
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
@@ -53,6 +53,42 @@ open_thread = function("OpenThread", HANDLE, DWORD, BOOL, DWORD)
 owner = function("GetProcessIdOfThread", DWORD, HANDLE)
 resume = function("ResumeThread", DWORD, HANDLE)
 close = function("CloseHandle", BOOL, HANDLE)
+
+
+open_directory = function("CreateFileW", HANDLE, ct.c_wchar_p, DWORD, DWORD, ct.c_void_p, DWORD, DWORD, HANDLE)
+set_file_info = function("SetFileInformationByHandle", BOOL, HANDLE, DWORD, ct.c_void_p, DWORD)
+DELETE = 0x10000
+FILE_READ_ATTRIBUTES = 0x80
+FILE_SHARE_READ_WRITE = 3
+OPEN_EXISTING = 3
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_DISPOSITION_INFO = 4
+
+
+@contextmanager
+def pinned_directory(path):
+    """Deny renames until the verified probe has been emptied and removed."""
+    import msvcrt
+    import os
+
+    handle = open_directory(str(path), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ_WRITE,
+                            None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None)
+    if handle == ct.c_void_p(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        close(handle)
+        raise
+    try:
+        yield os.fstat(fd)
+        # Delete only the exact open directory, and only if it is empty.
+        delete = ct.c_ubyte(1)
+        if not set_file_info(handle, FILE_DISPOSITION_INFO, ct.byref(delete), ct.sizeof(delete)):
+            raise ct.WinError(ct.get_last_error())
+    finally:
+        os.close(fd)
 
 
 def start(pid):
