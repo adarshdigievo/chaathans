@@ -150,9 +150,11 @@
     // A shorter page can clamp scrollY before the resize event arrives.
     if (!office || resized()) return;
     reading = readingStop();
-    // WebKit can snapshot history before pagehide. Save only section changes.
-    if (location.hash && history.state?.officeStop !== sections[reading].id) {
-      history.replaceState({ ...history.state, officeStop: sections[reading].id }, "");
+    // WebKit may reapply the URL fragment after restoring scroll on reload.
+    // Keep an existing section link current without adding history entries.
+    const id = sections[reading].id;
+    if (location.hash && location.hash !== "#" + id && index(location.hash.slice(1)) >= 0) {
+      history.replaceState(history.state, "", "#" + id);
     }
   }, { passive: true });
 
@@ -198,15 +200,13 @@
   const near = (id, distance) => Math.abs(at() - index(id)) < distance;
 
   // The browser goes to #get before the panels are measured, so go there once more.
-  // Some browsers reapply an old fragment on reload even after the reader moved on.
   const navigation = performance.getEntriesByType("navigation")[0]?.type;
-  const reloaded = navigation === "reload" && history.state?.officeStop;
   let moved = false;
   for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(type, () => { moved = true; }, { passive: true, once: true });
   function settle() {
     measure();
-    if (!moved && navigation !== "back_forward" && (navigation !== "reload" || reloaded)) {
-      const target = document.getElementById(reloaded || location.hash.slice(1));
+    if (!moved && navigation !== "back_forward" && location.hash) {
+      const target = document.getElementById(location.hash.slice(1));
       target?.scrollIntoView({ behavior: "instant", block: "start" });
     }
     if (office) reading = readingStop();
@@ -300,10 +300,6 @@
     document.body.style.removeProperty("background-color");
     measure();
     current?.scrollIntoView({ behavior: "instant", block: "start" });
-    if (history.state?.officeStop) {
-      const { officeStop, ...rest } = history.state;
-      history.replaceState(rest, "");
-    }
   }
   $("#c").addEventListener("webglcontextlost", showPicture, { once: true });
   measure();
@@ -325,7 +321,6 @@
   settle();
   document.fonts?.ready.then(settle);
   addEventListener("load", settle);
-  if (reloaded) addEventListener("pageshow", () => requestAnimationFrame(settle), { once: true });
   addEventListener("resize", measure);
   const watch = new ResizeObserver(measure);
   for (const section of sections) watch.observe(section.firstElementChild);
