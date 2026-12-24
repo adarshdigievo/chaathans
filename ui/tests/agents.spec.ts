@@ -3131,7 +3131,9 @@ test("Browser opens the live workspace browser from a command-only run without s
     await expect(output).toContainText("4 tests passed");
     await expect(panel.getByRole("tab",{name:"Browser",exact:true})).toHaveCount(0);
     await expect(panel.getByRole("tab",{name:"Previews",exact:true})).toHaveCount(0);
-    await panel.getByRole("group",{name:"Workspace tools"}).getByRole("button",{name:"Browser",exact:true}).click();
+    await panel.getByRole("button",{name:"Open a surface"}).click();
+    await panel.getByRole("menuitem",{name:"Browser"}).click();
+    await expect(panel.getByRole("heading",{name:"Browser",exact:true})).toBeFocused();
     const field = panel.getByLabel("Preview URL");
     await expect(field).toBeVisible();
     await expect(panel.getByText("Recorded checks",{exact:true})).toHaveCount(0);
@@ -3227,6 +3229,7 @@ test("the surface menu opens scoped tools, preserves files under reviews and acr
   const chat = await post(page, "/api/chats", {project_id:project.id, title:"Inspect changes"});
   await overlay(page, state => state.approvals.push({
     id:"inspect-doc", title:"Edit guide", status:"pending", kind:"file_edit", tool:"draft_file_edit",
+    diff:"--- a/guide.txt\n+++ b/guide.txt\n@@ -1 +1 @@\n-Old text.\n+One small edit.",
     path:"guide.txt", content:"One small edit.", description:"Update guide.", project_id:project.id, chat_id:chat.id,
   }));
   await page.goto(origin(page) + "/#/chat?id=" + chat.id);
@@ -3235,12 +3238,22 @@ test("the surface menu opens scoped tools, preserves files under reviews and acr
   await expect(dock.getByRole("heading", {name:"Diff",exact:true})).toBeFocused();
   await expect(dock.getByText("This project does not use Git.")).toBeVisible();
 
-  await dock.getByRole("group",{name:"Workspace tools"}).getByRole("button",{name:"Files",exact:true}).click();
+  const tools = dock.getByRole("group",{name:"Workspace tools"});
+  const files = tools.getByRole("button",{name:"Files",exact:true});
+  await files.click();
   await expect(dock.getByRole("heading", {name:"Files",exact:true})).toBeVisible();
   await page.getByRole("button", {name:"Review details"}).click();
   await expect(dock.getByRole("heading", {name:"Edit guide",exact:true})).toBeVisible();
+  await expect(dock.getByRole("tab", {name:"Changes"})).toHaveAttribute("aria-selected","true");
+  await expect(tools).toBeHidden();
+  const menu = dock.getByRole("button", {name:"Open a surface"});
+  await menu.press("Enter");
+  await expect(dock.getByRole("menuitem", {name:"Files"})).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
   await dock.getByRole("button", {name:"Close inspector"}).click();
   await expect(dock.getByRole("heading", {name:"Files",exact:true})).toBeVisible();
+  await expect(files).toHaveAttribute("aria-pressed","true");
 
   await page.setViewportSize({width:390,height:760});
   const sheet = page.getByRole("dialog", {name:"Inspector"});
@@ -6698,7 +6711,8 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     await page.goto(workspace.url);
     const chat = await post(page, "/api/chats", {title:"Check parser changes"});
     const turn = run({id:"variant-turn", chat_id:chat.id, title:"Check parser changes", provider:"codex", model:"test-model",
-      evidence:[{kind:"check",title:"Parser tests",content:"7 passing"},
+      evidence:[{kind:"screenshot",title:"Sample capture",content:"Project image",path:"sample.png"},
+        {kind:"check",title:"Parser tests",content:"7 passing"},
         {kind:"diff",title:"Parser changes",content:"--- a/parser.ts\n+++ b/parser.ts\n@@ -1 +1 @@\n-const count = 1;\n+const count = 2;"},
         {kind:"note",title:"Input cases",content:"The empty string and an empty list were tested."}]});
     const messages = [
@@ -6748,11 +6762,15 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     await expect(timeline.getByRole("button",{name:"Approve local action"})).toHaveCount(1);
     await page.screenshot({path:info.outputPath("inspected-transcript.png")});
     const tabs = page.getByRole("tablist", {name:"Inspector sections"});
-    const lastTab = tabs.getByRole("tab",{name:"Memory"});
-    const tabsFit = () => tabs.getByRole("tab").evaluateAll(buttons => buttons.every(tab => {
+    const lastTab = tabs.getByRole("tab",{name:"Previews"});
+    await expect(tabs.getByRole("tab")).toHaveCount(7);
+    const tabsFit = () => tabs.getByRole("tab").evaluateAll(buttons => buttons.length === 7 && buttons.every(tab => {
       const strip = tab.parentElement!.getBoundingClientRect();
       const item = tab.getBoundingClientRect();
-      return item.left >= strip.left && item.right <= strip.right && !!tab.getAttribute("aria-label") && !tab.textContent;
+      const target = tab.closest("dialog") ? 44 : 32;
+      return item.top === buttons[0].getBoundingClientRect().top && item.left >= strip.left &&
+        item.right <= strip.right && item.width >= target && item.height >= target &&
+        !!tab.getAttribute("aria-label") && !tab.textContent;
     }));
     await expect(page.getByRole("separator", {name:"Inspector width"})).toHaveAttribute("aria-valuenow","420");
     await tabs.getByRole("tab",{name:"Output"}).focus();
@@ -6765,10 +6783,19 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     await expect(lastTab).toBeFocused();
     await expect.poll(tabsFit).toBe(true);
     await page.screenshot({path:info.outputPath("inspector-tabs-420.png")});
-    await page.setViewportSize({width:360,height:740});
-    await expect(page.getByRole("dialog",{name:"Inspector"})).toBeVisible();
-    await expect.poll(tabsFit).toBe(true);
+    for (const width of [375, 320, 360]) {
+      await page.setViewportSize({width,height:740});
+      await expect(page.getByRole("dialog",{name:"Inspector"})).toBeVisible();
+      await expect.poll(tabsFit).toBe(true);
+    }
+    // At narrower widths, keyboard navigation must reveal off-screen tabs.
+    await page.setViewportSize({width:280,height:740});
     await lastTab.focus();
+    await page.keyboard.press("Home");
+    await expect(tabs.getByRole("tab",{name:"Changes"})).toBeInViewport({ratio:1});
+    await page.keyboard.press("End");
+    await expect(lastTab).toBeInViewport({ratio:1});
+    await page.setViewportSize({width:360,height:740});
     await page.keyboard.press("Home");
     await expect(tabs.getByRole("tab",{name:"Changes"})).toBeFocused();
     await page.keyboard.press("ArrowLeft");

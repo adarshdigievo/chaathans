@@ -221,7 +221,11 @@ export function InspectorTabs({ tabs, initial, footer }: {
         onKeyDown={e => {
           const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
           if (next == null) return;
-          e.preventDefault(); setChosen(tabs[next].label); buttons.current[next]?.focus({preventScroll:true});
+          e.preventDefault();
+          setChosen(tabs[next].label);
+          const button = buttons.current[next];
+          button?.focus({preventScroll:true});
+          button?.scrollIntoView({block:"nearest", inline:"nearest"});
         }}><Icon aria-hidden="true" /></button>;
       })}
       </div>
