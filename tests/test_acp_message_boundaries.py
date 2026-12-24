@@ -458,6 +458,8 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     ("Error: Failed to get response from the AI model; retried 5 times Last error: 502 pri", "vate"),
     ("    ", "indented answer"),
     ("Error: Failed to get response from the AI model; retried 5 times ", "and it worked."),
+    ("Error: Failed to get response from the AI model; retried 5 times ", "I", " got a response."),
+    ("Error: Failed to get response from the AI model; retried 5 times ", "E", "verything worked."),
     ("\n", "Info: Response was interrupted due to a server error.",
      "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"),
     ("Error: ", "this is ordinary prose"),

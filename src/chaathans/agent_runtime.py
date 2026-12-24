@@ -1672,8 +1672,10 @@ class Session:
                             if split < len(self.retry_prefix) and combined[split] not in "EI":
                                 continue
                             if copilot_adapter.diagnostic_start(combined[split:], retrying):
-                                self.retry_prefix, text = combined[:split], combined[split:]
-                                await self.flush_retry_prefix()
+                                # The previous header no longer matches. A
+                                # tentative suffix is not an answer boundary.
+                                self.retry_prefix, text = "", combined[split:]
+                                await self.replay_retry_chunks(combined[:split])
                                 self.copilot_retrying = retrying
                                 break
                         else:
