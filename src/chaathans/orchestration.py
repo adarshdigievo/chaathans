@@ -303,10 +303,9 @@ def source_evidence(run):
                                 "excerpt": e.get("content", "")[:160]} for i, e in enumerate(feedback[:64])],
             "feedback_instructions": "Read every finding with read_github_feedback. Start at index 0 and follow its next cursor.",
         }
-    # Establish the revision, fixture coverage and actual check results before
-    # long patch excerpts consume the prompt budget.
+    # Keep the triggering feedback visible even on PRs with long histories.
     if run.get("source_fixture"):
-        priority = {"source":0,"revision":1,"history":2,"discussion":2,"coverage":2,"check":3,"request":4,"feedback":5,"comment":5,"diff":6}
+        priority = {"source":0,"revision":1,"feedback":1,"history":2,"discussion":2,"coverage":2,"check":3,"request":4,"comment":5,"diff":6}
         entries=sorted(entries,key=lambda item:priority.get(item.get("kind"),7))
     for entry in entries:
         text = str(entry.get("content", ""))
@@ -443,7 +442,7 @@ def session_binding(store, run, extensions=None):
             mode,
             # A private owner snapshot persists for the life of its native
             # session. Start a fresh one to pick up edits applied between turns.
-            run["id"] if mode == "review" or run.get("revision_of") or run.get("experiment") or run.get("github_work") or private_followup else None,
+            run["id"] if mode == "review" or run.get("review_parent_id") or run.get("revision_of") or run.get("experiment") or run.get("github_work") or private_followup else None,
             *([run["review_digest"]] if mode == "review" and not run.get("helper_of") else []),
             *([run["pr_followup"]["target"]] if run.get("pr_followup") else []),
             extensions,
@@ -494,6 +493,11 @@ def review_input(store, writer):
         for m in messages
         if m["role"] == "user" and m["id"] != writer.get("message_id") and m.get("mode") in {"steer", "answer"}
     ]
+    if writer.get("review_parent_id"):
+        parent = store.get("run", writer["review_parent_id"])
+        original = json.loads(artifacts.read(store.directory, parent["review_digest"]))
+        request = original["request"]
+        updates = original.get("user_updates", []) + updates
     payload = {
         "writer_run_id": writer["id"],
         "writer_provider": writer.get("provider"),

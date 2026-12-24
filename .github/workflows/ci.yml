@@ -37,6 +37,8 @@ jobs:
         with:
           version: '0.13.9'
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
+      - name: Check managed project folders on the native filesystem
+        run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py tests/test_chat_worktrees.py
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py
@@ -131,4 +133,9 @@ jobs:
           tests/test_github_approval_feedback.py tests/test_action_terminal.py
           tests/test_sidebar_terminal.py tests/test_desktop_terminal.py tests/test_experiment_file_batch.py
           tests/test_experiment_checkout_decisions.py tests/test_github_watch_drafts.py
+      - name: Check pinned feedback, MCP access and provider permissions
+        run: >-
+          uv run --locked pytest -q tests/test_github_feedback_tools.py tests/test_pr_review_tools.py
+          tests/test_github_feedback_local_source.py tests/test_review_source_evidence.py
+          tests/test_antigravity.py
       - run: node --test desktop/test/host.test.cjs desktop/test/preview.test.cjs

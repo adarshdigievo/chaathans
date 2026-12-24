@@ -760,6 +760,24 @@ function ReviewAction({run, data, changed, labeled}: {run: Run; data: State; cha
   </>;
 }
 
+export function DraftRestoreProblem({draft, text, update}: {
+  draft: ReturnType<typeof useDraftFiles>; text: string; update: (value:string) => void;
+}) {
+  if (!draft.restoreFailed) return null;
+  function discard() {
+    const blocks = reviewedBlocks(text);
+    if (blocks.some(block => block.fileKey)) {
+      update(composeReviewed(editableProse(text),blocks.filter(block => !block.fileKey).map(block => block.raw)));
+    }
+    draft.discardAttachments();
+  }
+  return <p role="alert" className="meta">
+    Could not load all draft attachments.{" "}
+    <button type="button" className="text-button" onClick={draft.retryRestore}>Retry loading attachments</button>{" "}
+    <button type="button" className="text-button" onClick={discard}>Discard draft attachments</button>
+  </p>;
+}
+
 export function RunDetails({
   run: r,
   data,
@@ -960,7 +978,7 @@ export function RunDetails({
             Reassess PR feedback
           </button>
         )}
-      {["blocked", "failed", "interrupted", "cancelled"].includes(r.status) &&
+      {!r.review_parent_id && ["blocked", "failed", "interrupted", "cancelled"].includes(r.status) &&
         (r.origin === "user" || canRetryReview || retryExperiment || (r.github_work && r.source_run_id && !r.retry_run_id)) && (
           <button className="secondary run-retry" disabled={submittingCommand || retryActive} onClick={() => command("retry")}>
             {retryActive ? "Retry in progress" : r.helper_of ? "Retry assignment" : isReview ? "Retry review" : retryExperiment ? "Retry experiment" : "Retry turn"}
@@ -1048,8 +1066,23 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
         remarkPlugins={[remarkGfm]}
         components={{
           ...(copyCode && {pre: ResponseCodeBlock}),
-          img: ({ alt, src }) => typeof src === "string" && projectId ? <PreviewLink href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink> : <em>{alt || "Image attachment"}</em>,
-          a: ({ href, children }) => <PreviewLink href={href} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{children}</PreviewLink>,
+          img: ({ alt, src }) => typeof src === "string" && (chatId || projectId)
+            ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
+            : <em>{alt || "Image attachment"}</em>,
+          a: ({ href, children, node }) => {
+            // Keep each image's own preview and download outside the link.
+            const images: string[] = [];
+            function visit(child: NonNullable<typeof node>["children"][number]) {
+              if (child.type !== "element") return;
+              if (child.tagName === "img") images.push(String(child.properties.src ?? ""));
+              else child.children.forEach(visit);
+            }
+            node?.children.forEach(visit);
+            const destination = {href,run,chatId,projectId,messageId};
+            if (!images.length || (!chatId && !projectId)) return <PreviewLink {...destination}>{children}</PreviewLink>;
+            return <>{children}{href && !images.includes(href) &&
+              <PreviewLink {...destination} actionOnly>Open link</PreviewLink>}</>;
+          },
         }}
       >
         {children}
@@ -1430,7 +1463,10 @@ export function Transcript({
           const r = m.run_id ? runsById.get(m.run_id) : undefined;
           if (r && groupedReviews.peers.has(r.id)) return before.get(index) ?? [];
           if (r && queued.get(r.id)?.message.id === m.id) return before.get(index) ?? [];
-          const finishedReply = !m.sourceId && m.role === "assistant" && !!m.content.trim() && (!r || !activeRun(r));
+          const hasAgentText = m.role === "assistant" && !!m.content.trim();
+          const progressNote = hasAgentText && r && lastReplyByRun.get(r.id) !== m.id &&
+            !m.proposal && !m.memory_undo && !m.learned_memories?.length;
+          const finishedReply = hasAgentText && !progressNote && !m.sourceId && (!r || !activeRun(r));
           const group = r && messagesByRun.get(r.id);
           const lastInRun = !!group && group.at(-1) === m;
           const final = r && finalByRun.get(r.id);
@@ -1481,12 +1517,12 @@ export function Transcript({
                 <ShieldCheck aria-hidden="true"/><div><span>You chose <strong>{m.content}</strong></span>
                   {m.question && <details><summary>Permission details</summary><p>{m.question}</p></details>}</div>
               </div> : <article key={"message-" + m.id} data-message-id={m.id} tabIndex={-1}
-              className={
-                "message " + (m.role === "user" ? "user" : "assistant")
-              }
+              role={progressNote ? "note" : undefined}
+              aria-label={progressNote ? "Agent progress" : undefined}
+              className={progressNote ? "transcript-notice" : "message " + (m.role === "user" ? "user" : "assistant")}
             >
               {resultPeers && r?.origin === "watch" && <h3 className="watch-result-title">{r.revision_of ? "Revised result" : "Watch result"}</h3>}
-              {updatedDecision ? <>
+              {progressNote ? <MessageSquare aria-hidden="true"/> : updatedDecision ? <>
                 <div className="reply-decision" role="status" aria-label="Decision update">
                   {decisions.map((text, i) => <p key={i}>{text}</p>)}
                 </div>
@@ -1640,7 +1676,17 @@ function RelatedChats({
   );
 }
 
+// Only take focus from the original opener, never from a new keyboard
+// selection or a field the user may be typing in while the transcript loads.
+export function canFocusComposer(opener: Element | null) {
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== opener) return false;
+  return !active?.closest('[role="dialog"], [role="menu"], textarea, input, select') &&
+    !(active instanceof HTMLElement && active.isContentEditable);
+}
+
 export function Composer({
+  openingFocus,
   footerRef,
   signInNotice,
   openAgentSetup,
@@ -1666,8 +1712,7 @@ export function Composer({
   seed,
   initialDraft,
   initialContext,
-  busy: sending,
-  loadingChat,
+  busy,
   related,
   projects,
   projectId,
@@ -1677,6 +1722,7 @@ export function Composer({
   mainChat = true,
   reviewable = false,
 }: {
+  openingFocus: React.RefObject<Element | null>;
   footerRef?: Ref<HTMLDivElement>;
   signInNotice?: React.ReactNode;
   openAgentSetup?: () => void;
@@ -1712,7 +1758,6 @@ export function Composer({
   initialContext?: string[];
   seed: { key: number; text: string; context?: string[]; appendTo?: string; onlyIfEmpty?: boolean } | null;
   busy: boolean;
-  loadingChat: boolean;
   /** Other chats the user may attach as context for the next turn. */
   related: Chat[];
   projects: Project[];
@@ -1744,8 +1789,8 @@ export function Composer({
   }
   const fileInput = useRef<HTMLInputElement>(null);
   const draft = useDraftFiles(scope);
-  const restoring = loadingChat || !draft.ready;
-  const busy = sending || loadingChat;
+  // Attachment errors block sending and commands, but the text is already available.
+  const restoring = !draft.ready && !draft.restoreFailed;
   async function saveSelection(chosen: string, value: AgentSelection, names: AgentSelection) {
     if (persistSelection) await persistSelection(chosen, value, names);
     else if (chosen !== provider && requested === "full") await changePermission("auto");
@@ -1807,9 +1852,10 @@ export function Composer({
   useEffect(() => {
     const fine = matchMedia("(hover: hover) and (pointer: fine)").matches;
     const target = new URLSearchParams(location.hash.split("?")[1]);
-    if (fine && !target.has("run") && !target.has("decision") && !target.has("message") && !document.activeElement?.closest('[role="dialog"]'))
+    if (fine && !target.has("run") && !target.has("decision") && !target.has("message") &&
+        canFocusComposer(openingFocus.current))
       input.current?.focus({preventScroll:true});
-  }, [scope]);
+  }, [scope, openingFocus]);
   const lastSeed = useRef(0);
   const editVersion = useRef(0);
   const latestText = useRef(text);
@@ -1849,7 +1895,8 @@ export function Composer({
       const separator = text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
       if (!seed.onlyIfEmpty || !text) update(seed.appendTo && text ? text + separator + seed.text : seed.text);
       if (seed.context) updateContext(seed.context.slice(0, MAX_CONTEXT_CHATS));
-      input.current?.focus();
+      // A source chat can deliver its suggested draft long after navigation.
+      if (!seed.onlyIfEmpty || canFocusComposer(openingFocus.current)) input.current?.focus();
     }
   }, [seed?.key]);
   // A chat archived or removed elsewhere drops out of the references.
@@ -1874,7 +1921,7 @@ export function Composer({
   const blocks = reviewedBlocks(draftText);
   const prose = editableProse(draftText);
   const commandMatch = /^([/$][\w.:-]*)(?:\s+([\s\S]*))?$/.exec(prose);
-  const invocation = commandMatch?.[1];
+  const invocation = draft.ready ? commandMatch?.[1] : undefined;
   const explicitNative = selectedNative?.invocation === invocation ? selectedNative : null;
   const configuredModel = defaults?.provider === provider ? defaults.model : undefined;
   const configuredEffort = defaults?.provider === provider ? defaults.effort : undefined;
@@ -1898,10 +1945,26 @@ export function Composer({
   const canPost = draft.ready && (!!text.trim() || draft.files.length > 0) && !busy && !posting && !checkingPermissions;
   const options = invocation ? commands.filter(row => [row.invocation, ...(row.aliases ?? [])].some(
     name => name.slice(1).toLowerCase().includes(invocation.slice(1).toLowerCase()))) : [];
-  const showCommands = !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
+  // Losing focus hides suggestions without treating an unknown command as literal text.
+  const [messageFocused, setMessageFocused] = useState(false);
+  useLayoutEffect(() => {
+    // Native events also fire when a closing dialog restores focus during React's commit.
+    const message = input.current;
+    if (!message) return;
+    const focus = () => setMessageFocused(true);
+    const blur = () => setMessageFocused(false);
+    setMessageFocused(message === document.activeElement);
+    message.addEventListener("focus", focus);
+    message.addEventListener("blur", blur);
+    return () => {
+      message.removeEventListener("focus", focus);
+      message.removeEventListener("blur", blur);
+    };
+  }, []);
+  const showCommands = messageFocused && !!openCommand && !!invocation && !commandsClosed && !/\s/.test(prose) && invocation.startsWith("/");
   const position = Math.min(highlight,Math.max(0, options.length-1));
   async function openHost(command: HostCommand, args: string) {
-    if (openingCommand.current || restoring) return;
+    if (openingCommand.current || !draft.ready) return;
     if (command === "peer-review" && args) {setError("Use /peer-review on its own, then choose a run."); return;}
     if (draft.files.length || blocks.length || attached.length) {
       setError("Remove attachments and related chats before using a command."); return;
@@ -2154,6 +2217,7 @@ export function Composer({
           </div>
         </div>
       </div>
+      <DraftRestoreProblem draft={draft} text={draftText} update={update}/>
       {draft.storageError && <p role="status" className="meta">{draft.storageError}</p>}
       {delivery?.rejectedAt === editVersion.current && !error && (
         <p role="status" className="meta">The agent couldn’t accept a correction. Your draft is unsent.

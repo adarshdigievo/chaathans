@@ -5,6 +5,10 @@ export interface ThemeColors {
   background: string;
   accent: string;
 }
+export interface ReviewLoop {
+  enabled: boolean;
+  limit?: number;
+}
 export interface ReviewerProfile {
   name: string; provider: string; model?: string | null; effort?: string | null; automatic: boolean;
 }
@@ -15,6 +19,7 @@ export interface Typography {
   ui_size: number; chat_size: number; code_size: number;
 }
 export interface Preferences {
+  review_loop?: ReviewLoop | null;
   disabled_providers?: string[];
   background_concurrency?: number | null;
   unlimited_concurrent_experiments?: boolean;
@@ -75,6 +80,7 @@ export interface Project {
   is_git?: boolean;
   chat_worktrees?: boolean;
   worktree_chat_id?: string;
+  review_loop?: ReviewLoop | null;
   local_experiments?: "inherit" | "on" | "off";
   experiments_enabled?: boolean;
   github_role_watch?: boolean;
@@ -223,11 +229,13 @@ export interface RunQuestion {
   };
 }
 export interface Run {
+  worktree?: Chat["worktree"];
   network_retry_at?: string | null;
   review_outcome?: "assessed" | "unavailable" | "unconfirmed";
   review_summary?: string;
   review_changes_requested?: boolean;
   revision_of?: string;
+  review_parent_id?: string;
   revision_run_id?: string;
   review_source_coverage?: "packet_only" | "partial" | "source_read";
   memory_count?: number;
@@ -945,7 +953,7 @@ export function routeHash(r: Route) {
   if (r.id) q.set("id", r.id);
   if (r.project) q.set("project", r.project);
   if (r.view === "watches" && r.allWatches) q.set("show", "all");
-  if ((r.view === "watches" || (r.view === "extension" && r.message)) && r.chat) q.set("chat", r.chat);
+  if ((r.view === "files" || r.view === "watches" || (r.view === "extension" && r.message)) && r.chat) q.set("chat", r.chat);
   if (r.view === "chat" && r.decision) q.set("decision", r.decision);
   if (r.view === "chat" && r.run) q.set("run", r.run);
   if (r.view === "chat" && r.run && r.check) q.set("check", r.check);
@@ -982,7 +990,7 @@ export function routeFromHash(): Route {
     id: q.get("id") || undefined,
     project: q.get("project") || undefined,
     allWatches: view === "watches" && q.get("show") === "all" || undefined,
-    chat: view === "watches" || (view === "extension" && q.has("message")) ? q.get("chat") || undefined : undefined,
+    chat: view === "files" || view === "watches" || (view === "extension" && q.has("message")) ? q.get("chat") || undefined : undefined,
     decision: view === "chat" ? q.get("decision") || undefined : undefined,
     run: view === "chat" ? q.get("run") || undefined : undefined,
     check: view === "chat" && q.has("run") ? q.get("check") || undefined : undefined,

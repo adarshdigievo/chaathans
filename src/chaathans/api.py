@@ -24,7 +24,7 @@ from . import elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
 from .drafts import decide_draft, decide_project_files, preserve_recovery_fork
-from .host import BUSY, Host
+from .host import Host
 from .native_date_repair import repair_native_dates
 from .models import (
     GitHubDraftFeedback,
@@ -636,6 +636,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         delta = request.model_dump(exclude_unset=True, exclude_none=True)
         for field in {"personality", "file_edits", "provider", "model", "effort", "reviewer_provider", "reviewer_model", "reviewer_effort"} & request.model_fields_set:
             delta[field] = getattr(request, field)
+        if "review_loop" in request.model_fields_set and request.review_loop is None:
+            delta["review_loop"] = None
         if "reviewer_profiles" in request.model_fields_set and request.reviewer_profiles is None:
             delta.update(
                 reviewer_profiles=None, reviewer_provider=None, reviewer_model=None, reviewer_effort=None
@@ -756,7 +758,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return host().chat(identifier)
 
     @app.get("/api/chats/{identifier}/task-files")
-    async def task_file(identifier: str, path: str = Query(max_length=1000)):
+    async def task_file(identifier: str, path: str = Query(max_length=1000), preview: bool = False):
         from urllib.parse import quote
         from . import project_inspect
         store = db()
@@ -765,6 +767,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         if root.resolve() != root or not root.is_dir():
             raise Problem(404, "This chat has no available task files.")
         try:
+            if preview:
+                data, mime = await asyncio.to_thread(project_inspect.read_image, root, path)
+                return Response(data, media_type=mime)
             with project_inspect.open_project_file(root, path) as (stream, info):
                 if info.st_size > 8 * 1024**2:
                     raise Problem(413, "Open this larger file in the local task folder.")
@@ -823,22 +828,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             delta["archived_at"] = None
             if current.get("archive_reason"):
                 delta["archive_reason"] = None
-        if delta.get("project_id"):
-            db().get("project", delta["project_id"])
-        if "project_id" in delta and any(
-            r["status"] in BUSY for r in db().items("run", chat_id=identifier)
-        ):
-            raise Problem(409, "Wait for the active turn before changing this chat's project.")
-        if "project_id" in delta and delta["project_id"] != current.get("project_id") and goals.open_goal(db(), identifier):
-            raise Problem(409, "Finish or cancel this chat's goal before moving it.")
-        if ("project_id" in delta and delta["project_id"] != current.get("project_id")
-                and goals.has_work(db(), "tonight", identifier, {"scheduled", "queued"})):
-            raise Problem(409, "Finish or cancel this chat's Tonight plan before moving it.")
-        if "project_id" in delta and (source := current.get("native_import")):
-            if source.get("scope_project_id") and delta["project_id"] != source["scope_project_id"]:
-                raise Problem(403, "This registered adapter's chat belongs to its trusted project.")
-            project = db().get("project", delta["project_id"]) if delta["project_id"] else None
-            delta["native_import"] = native_history.mapped_import({**source, "destination":"project" if project else "standalone"}, project)
+        if "project_id" in delta:
+            chat_lifecycle.check_move(db(), current, delta)
         if "title" in delta and not delta["title"]:
             raise Problem(422, "Enter a chat title.")
         if "title" in delta:
@@ -847,7 +838,6 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             if model_edit:
                 transcript.record_selection(db(), current, delta, defaults, selection_names)
             if "project_id" in delta and delta["project_id"] != current.get("project_id"):
-                delta["worktree"] = None
                 chat_lifecycle.detach_side_chats(db(), identifier)
             if (delta.get("archived") and not current.get("archived")) or (
                 "project_id" in delta and delta["project_id"] != current.get("project_id")

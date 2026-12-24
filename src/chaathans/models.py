@@ -44,6 +44,11 @@ class SuggestionDismiss(Input):
     feedback: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1200)] | None = None
 
 
+class ReviewLoop(Input):
+    enabled: bool = Field(strict=True)
+    limit: int = Field(default=3, ge=1, le=10, strict=True)
+
+
 class ReviewerProfile(Input):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     provider: Short
@@ -81,6 +86,7 @@ class SourceCheckout(Input):
 
 class ProjectEdit(Input):
     chat_worktrees: bool = Field(default=True, strict=True)
+    review_loop: ReviewLoop | None = None
     local_experiments: Literal["inherit", "on", "off"] = "inherit"
     github_role_watch: bool = Field(default=True, strict=True)
     sidebar_hidden: bool = Field(default=False, strict=True)
@@ -258,6 +264,7 @@ class ProviderAvailability(Input):
 
 
 class Preferences(Input):
+    review_loop: ReviewLoop | None = None
     chat_image_previews: bool | None = None
     dynamic_chat_ui: bool = Field(default=False, strict=True)
     appshot_read_text: bool | None = None

@@ -139,8 +139,11 @@ def test_issue_fix_waits_for_review_retry_and_owner(tmp_path, repo, monkeypatch,
         assert post(http, "/approvals/" + response["id"] + "/reject")["status"] == "rejected"
         git(repo, "remote", "set-url", "origin", "https://github.com/elsewhere/different")
         assert http.post("/api/approvals/" + file["id"] + "/approve").status_code == 409
-        assert next(a for a in proposals() if a["id"] == file["id"])["status"] == "stale"
+        assert next(a for a in proposals() if a["id"] == file["id"])["status"] == "pending"
         assert (repo / "a.py").read_text() == "original\n"
+        git(repo, "remote", "set-url", "origin", "https://github.com/" + source.repo)
+        assert post(http, "/approvals/" + file["id"] + "/approve")["status"] == "approved"
+        assert (repo / "a.py").read_text() == "fixed\n"
 
 
 def test_delayed_feedback_rechecks_changed_head_with_original_review(tmp_path, monkeypatch):

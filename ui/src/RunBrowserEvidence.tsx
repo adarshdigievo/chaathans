@@ -55,8 +55,13 @@ function Markup({ children, reference, source, chatId, width, height, close, onD
   </div>;
 }
 
-export function RunBrowserEvidence({ report, run, chatId, projectId, messageId, close }: {
-  report:BrowserReport; run?:Run; chatId?:string; projectId?:string; messageId?:string; close?:()=>void;
+export function projectImageUrl(project:string, path:string, worktreeChatId?:string) {
+  return "/api/projects/" + encodeURIComponent(project) + "/screenshot?path=" + encodeURIComponent(path)
+    + (worktreeChatId ? "&chat_id=" + encodeURIComponent(worktreeChatId) : "");
+}
+
+export function RunBrowserEvidence({ report, run, chatId, projectId, messageId, worktreeChatId, close }: {
+  report:BrowserReport; worktreeChatId?:string; run?:Run; chatId?:string; projectId?:string; messageId?:string; close?:()=>void;
 }) {
   const compose = useContext(EvidenceDraftContext);
   const [page,setPage] = useState<PageReport | null>(null);
@@ -81,7 +86,7 @@ export function RunBrowserEvidence({ report, run, chatId, projectId, messageId, 
     reset();
     const project = projectId || run?.project_id;
     const src = item.id && run ? `/api/runs/${encodeURIComponent(run.id)}/screenshots/${item.id}` :
-      item.path && project ? `/api/projects/${encodeURIComponent(project)}/screenshot?path=${encodeURIComponent(item.path)}` : null;
+      item.path && project ? projectImageUrl(project, item.path, worktreeChatId || (run?.worktree ? run.chat_id || undefined : undefined)) : null;
     if (!src) {setError("This screenshot is unavailable in this project.");return false;}
     const token = serial.current;
     setBusy(true);

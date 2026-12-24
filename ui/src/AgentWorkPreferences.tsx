@@ -43,8 +43,8 @@ export function AgentWorkPreferences({preferences, project, save, workspaceDraft
     </div>
   </form>;
   return <>
-    {project?.is_git && <div className="settings-row">
-      <div><strong>New chat checkout</strong><p>Each worktree starts at the current commit. Existing chats keep their files.</p></div>
+    {project && <div className="settings-row">
+      <div><strong>New chat checkout</strong><p>Git worktrees start at the current commit. Folders without a commit use the shared folder. Existing chats keep their files.</p></div>
       <select aria-label="New chat checkout" value={project.chat_worktrees === false ? "shared" : "worktree"}
         onChange={event => void save({chat_worktrees: event.target.value === "worktree"})}>
         <option value="worktree">Separate Git worktree</option><option value="shared">Shared project folder</option>

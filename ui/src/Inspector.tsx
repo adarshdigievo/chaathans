@@ -1,6 +1,7 @@
 import { WorkspaceBrowser } from "./WorkspaceBrowser";
+import { AttachmentPreview, ShowImagePreviews } from "./AttachmentPreview";
 import type { CaptureDestination } from "./Appshot";
-import { assetPath, browserReport, RunBrowserEvidence } from "./RunBrowserEvidence";
+import { assetPath, browserReport, projectImageUrl, RunBrowserEvidence } from "./RunBrowserEvidence";
 import type { Run } from "./types";
 import { evidenceURL } from "./previewUrls";
 import { Activity, BookOpen, ClipboardList, ExternalLink, FileDiff, FilePenLine, Files, Images, ListChecks, SquareTerminal, X } from "lucide-react";
@@ -278,29 +279,48 @@ export function PatchFiles({ text, path }: { text: string; path?: string }) {
   </div>;
 }
 
-export function PreviewLink({ href, children, run, chatId, projectId, messageId }: {
+function taskAttachment(href?:string, chatId?:string) {
+  if (!chatId || !href) return;
+  const marker = "/task-workspaces/" + chatId + "/workspace/";
+  const relative = href.startsWith("task-files/") ? href.slice("task-files/".length)
+    : href.startsWith("/") && href.includes(marker) ? href.split(marker).at(-1) : undefined;
+  // Strip Markdown section anchors before decoding so %23 stays part of the filename.
+  const path = relative?.split("#", 1)[0];
+  if (!path) return;
+  let file: string;
+  try { file = decodeURIComponent(path); } catch { return; }
+  const name = file.split("/").at(-1) || file;
+  const download = "/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file);
+  return {name, download, preview:assetPath(path, {decode:true}) ? download + "&preview=true" : undefined};
+}
+
+export function PreviewLink({ href, children, run, chatId, projectId, messageId, worktreeChatId, image, actionOnly }: {
   href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string;
+  worktreeChatId?:string; image?:boolean; actionOnly?:boolean;
 }) {
   const url = href && evidenceURL(href);
-  const path = href && assetPath(href);
+  const path = href && assetPath(href, {decode:image || actionOnly});
   const inspector = useInspectorSource(url ? url.host : path || "Preview");
   const context = useContext(Inspector);
-  if (chatId && href) {
-    const marker = "/task-workspaces/" + chatId + "/workspace/";
-    const relative = href.startsWith("task-files/") ? href.slice("task-files/".length)
-      : href.startsWith("/") && href.includes(marker) ? href.split(marker).at(-1) : undefined;
-    if (relative) {
-      let file: string;
-      try { file = decodeURIComponent(relative); } catch { return <span>{children}</span>; }
-      return <a download={file.split("/").at(-1)} href={"/api/chats/" + encodeURIComponent(chatId) + "/task-files?path=" + encodeURIComponent(file)}>{children}</a>;
-    }
+  const previews = useContext(ShowImagePreviews);
+  const project = projectId || run?.project_id;
+  const task = taskAttachment(href,chatId);
+  function withImage(link: ReactNode) {
+    if (!previews || actionOnly) return link;
+    const src = task ? task.preview : image && project && path
+      ? projectImageUrl(project, path, worktreeChatId || (run?.worktree ? run.chat_id || undefined : undefined)) : undefined;
+    if (!src) return link;
+    const title = typeof children === "string" && children.trim() ? children : task?.name || path || "Image";
+    return <span className="inline-image"><AttachmentPreview src={src} title={title}/>{link}</span>;
   }
-  if ((!url && !path) || !context) return <span>{children}</span>;
+  if (task) return withImage(<a download={task.name} href={task.download}>{children}</a>);
+  if ((!url && !path) || !context) return withImage(<span>{children}</span>);
   const report = browserReport(undefined,[],url ? [url.href] : []);
   if (path) report.images.push({path,title:path});
-  return <><button className="inspector-text-link" onClick={e => inspector.open(e.currentTarget)}>
+  const link = <><button className="inspector-text-link" onClick={e => inspector.open(e.currentTarget)}>
     {children}<ExternalLink size={12} aria-hidden="true" />
   </button>{inspector.panel(<InspectorTabs tabs={[{label:"Previews", content:
-    <RunBrowserEvidence report={report} run={run} chatId={chatId} projectId={projectId} messageId={messageId} close={inspector.close} />
+    <RunBrowserEvidence report={report} run={run} chatId={chatId} projectId={projectId} worktreeChatId={worktreeChatId} messageId={messageId} close={inspector.close} />
   }]} />)}</>;
+  return withImage(link);
 }

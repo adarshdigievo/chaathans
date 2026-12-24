@@ -172,8 +172,9 @@ def task_context(store, run, chat):
     if watch_kind == "schedule" or source.get("tonight_id") or (not watch_kind and source.get("schedule_owner_chat_id")):
         workflows.add("scheduled")
     texts = [source.get("title"), source.get("assignment"), run.get("helper_question"), run.get("review_reason")]
-    if source.get("message_id"):
-        texts.append(store.get("message", source["message_id"]).get("content"))
+    input_id = source.get("review_input_id") or source.get("message_id")
+    if input_id:
+        texts.append(store.get("message", input_id).get("content"))
     if source.get("goal_id"):
         texts.append(store.get("goal", source["goal_id"]).get("objective"))
     return workflows, "\n".join(text for text in texts if text)

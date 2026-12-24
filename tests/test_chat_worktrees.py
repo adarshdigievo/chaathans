@@ -138,3 +138,41 @@ def test_plain_and_unborn_repositories_and_failed_creation(tmp_path, monkeypatch
         response = http.post("/api/chats", json=values)
         assert response.status_code == 409 and "worktree" in response.text
         assert len(http.app.state.host.store.items("chat", project_id=project["id"])) == 2
+
+
+def test_attached_schedule_uses_chat_worktree_and_rechecks_branch(repo, tmp_path):
+    runtime = Runtime()
+    with client(tmp_path / "state", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        chat = post(http, "/chats", {"project_id": project["id"], "provider": "test"})
+        work = Path(chat["worktree"]["path"])
+        watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule",
+                                        "prompt": "Read project files", "cron": "0 9 * * 1"})
+        check = f"/watches/{watch['id']}/check"
+        first = completed(http, post(http, check)["agent_run"])
+        assert Path(runtime.calls[-1]["cwd"]) == work
+        assert first["worktree"] == chat["worktree"]
+        git(work, "switch", "-c", "different")
+        second = post(http, check)["agent_run"]
+        eventually(lambda: http.get("/api/runs/" + second["id"]).json()["status"] == "blocked")
+        assert len(runtime.calls) == 1
+
+
+def test_chat_requested_project_move_releases_old_binding_without_removing_files(repo, tmp_path):
+    from chaathans import chat_projects
+
+    other = tmp_path / "other"
+    other.mkdir()
+    runtime = Runtime()
+    with client(tmp_path / "store", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        target = post(http, "/projects", {"path": str(other)})
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        original = Path(chat["worktree"]["path"])
+        store = http.app.state.host.store
+        with store.transaction():
+            chat_projects.move(store, chat, target)
+        assert not store.get("chat", chat["id"]).get("worktree")
+        assert (original / "a.py").read_text() == "original\n"
+        turn(http, chat)
+        assert Path(runtime.calls[-1]["cwd"]) == other

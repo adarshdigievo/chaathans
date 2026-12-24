@@ -71,7 +71,7 @@ function NoProject() {
 }
 
 export function ProjectFilesSurface({ project, initialPath = "", initialLine }: SurfaceProps & {initialLine?:number}) {
-  return project ? <FileBrowser key={JSON.stringify([project.id,initialPath,initialLine])} project={project} initialPath={initialPath} initialLine={initialLine}/> : <NoProject />;
+  return project ? <FileBrowser key={JSON.stringify([project.id,project.worktree_chat_id,initialPath,initialLine])} project={project} initialPath={initialPath} initialLine={initialLine}/> : <NoProject />;
 }
 const sourcePageSize = 1000;
 
@@ -90,11 +90,11 @@ function sourcePage(content:string, line?:number) {
 }
 
 // Workspace polling shouldn't rebuild a link for every line of an unchanged preview.
-const CitedSource = memo(function CitedSource({content, line, project, path}: {content:string; line?:number; project:string; path:string}) {
+const CitedSource = memo(function CitedSource({content, line, project, path, chat}: {content:string; line?:number; project:string; path:string; chat?:string}) {
   const target = useRef<HTMLElement>(null);
   const {lines, start, total} = useMemo(() => sourcePage(content, line), [content,line]);
   const last = start + lines.length - 1;
-  const href = (n:number) => routeHash({view:"files",project,path,line:n});
+  const href = (n:number) => routeHash({view:"files",project,chat,path,line:n});
   const entry = line && line >= start && line <= last ? line : start;
   const [cursor,setCursor] = useState(entry);
   useLayoutEffect(() => {
@@ -173,9 +173,9 @@ function FileBrowser({ project, initialPath, initialLine }: { project: Project; 
         {body.data.content && markdown && !raw ? <article className="markdown file-document" aria-label="File contents">
           <Markdown remarkPlugins={[remarkGfm]} components={{
             img:({alt}) => alt ? <span>{alt}</span> : null,
-            a:({href,children}) => <PreviewLink href={href} projectId={project.id}>{children}</PreviewLink>,
+            a:({href,children}) => <PreviewLink href={href} projectId={project.id} worktreeChatId={project.worktree_chat_id}>{children}</PreviewLink>,
           }}>{body.data.content}</Markdown>
-        </article> : body.data.content ? <CitedSource content={body.data.content} line={file === initialPath ? initialLine : undefined} project={project.id} path={file}/> : <p className="meta">Empty file.</p>}
+        </article> : body.data.content ? <CitedSource content={body.data.content} line={file === initialPath ? initialLine : undefined} project={project.id} chat={project.worktree_chat_id} path={file}/> : <p className="meta">Empty file.</p>}
         {body.data.truncated && <p className="meta">This preview contains only the beginning of the file.</p>}
       </> : <Loading error={body?.error} />}
     </section>}
