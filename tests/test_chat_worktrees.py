@@ -250,6 +250,28 @@ def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_p
             await preview.workers[receipt["id"]].task
             assert not attempted
             assert store.get("preview", receipt["id"])["status"] == "failed"
+
+            from datetime import UTC, datetime, timedelta
+            from types import SimpleNamespace
+            from chaathans import github_drafts, preview_services
+
+            git(work, "switch", binding["branch"])
+            clock = datetime.now(UTC)
+            original = github_drafts.followup_project
+
+            def slow_lookup(*args):
+                nonlocal clock
+                project = original(*args)
+                clock += timedelta(minutes=2)
+                return project
+
+            monkeypatch.setattr(github_drafts, "followup_project", slow_lookup)
+            monkeypatch.setattr(preview_services, "time", SimpleNamespace(time=lambda: clock.timestamp()))
+            policy = {"name": "Short", "until": (clock + timedelta(minutes=1)).isoformat()}
+            short = preview.ensure(run, work, ["node", "dev.js"], policy)
+            await preview.workers[short["id"]].task
+            assert not attempted
+            assert store.get("preview", short["id"])["status"] == "expired"
         finally:
             await preview.close()
             store.close()

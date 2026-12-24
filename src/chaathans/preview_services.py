@@ -178,6 +178,8 @@ class PreviewServices:
                             return
                         if self.closing or self.store.get("preview", identifier)["status"] == "stopping":
                             return
+                        if time.time() >= deadline:
+                            continue  # Verification can outlast the approved preview period.
                     command = [sys.executable]
                     if not getattr(sys, "frozen", False):
                         command += ["-I", "-m", "chaathans.cli"]
