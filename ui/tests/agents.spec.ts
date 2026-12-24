@@ -8491,6 +8491,11 @@ test("compact mode right-aligns PR badges and reveals project actions on hover a
   await expect(pr).toBeVisible();
   const projectRow = sidebar.getByRole("button",{name:"Juniper SDK",exact:true});
   const add = sidebar.getByRole("button",{name:"New chat in Juniper SDK"});
+  for (const action of [sidebar.locator(".project-row .disclosure"), projectRow, add]) {
+    const box = await action.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(28);
+    expect(box?.height).toBeGreaterThanOrEqual(28);
+  }
   await page.mouse.move(760,400);
   await expect(add).toHaveCSS("opacity","0");
   await expect(row.locator(".chat-tree-age")).toBeHidden();

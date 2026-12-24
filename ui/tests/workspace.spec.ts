@@ -6758,6 +6758,7 @@ test("built-in palettes follow system mode and custom theme chat previews match 
     for (const mode of ["dark","light"] as const) {
       await page.emulateMedia({colorScheme:mode});
       await expect(root).toHaveAttribute("data-theme",mode);
+      await expect(root).toHaveCSS("--warning",mode === "dark" ? "#edbd79" : "#925207");
       await checkContrast();
       await page.screenshot({path:info.outputPath(name+"-"+mode+".png")});
     }
@@ -6780,14 +6781,15 @@ test("built-in palettes follow system mode and custom theme chat previews match 
     await expect(apply).toBeVisible();
     const preview = page.locator(".action-card").filter({has:apply}).locator(".palette-preview");
     // The optimistic chat row can be replaced by the host response between
-    // locating the card and reading it. Sample both colors in one DOM pass.
+    // locating the card and reading it. Sample all colors in one DOM pass.
     let expected: string[] = [];
     await expect.poll(async () => {
       expected = await preview.evaluateAll(cards => cards.flatMap(el => [
         getComputedStyle(el).backgroundColor, getComputedStyle(el.querySelector("strong")!).color,
+        ...Array.from(el.querySelectorAll(".palette-selection, .palette-message"), sample => getComputedStyle(sample).backgroundColor),
       ]));
       return expected;
-    }).toEqual([expect.stringMatching(/^rgb\(/), expect.stringMatching(/^rgb\(/)]);
+    }).toEqual(Array(4).fill(expect.stringMatching(/^rgb\(/)));
     await apply.click();
     await expect(apply).toHaveCount(0);
     await expect(root).toHaveAttribute("data-palette","custom");
@@ -6800,6 +6802,8 @@ test("built-in palettes follow system mode and custom theme chat previews match 
       probe.remove();
       return color;
     })).toEqual(expected[1]);
+    await expect(page.locator('.sidebar .side-row[aria-current="page"]').first()).toHaveCSS("background-color",expected[2]);
+    await expect(page.locator(".message.user").last()).toHaveCSS("background-color",expected[3]);
     await checkContrast();
     await page.screenshot({path:info.outputPath("custom-"+i+".png")});
   }

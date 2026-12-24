@@ -53,9 +53,9 @@ export function PalettePreview({palette}: {palette: ThemeColors}) {
   const adjusted = colors["--bg"] !== palette.background.toLowerCase() || colors["--accent"] !== palette.accent.toLowerCase();
   return <>
     <div className="palette-preview" style={{backgroundColor:colors["--bg"], color:colors["--text"]}}>
-      <b>Chaathans</b>
       <strong style={{color:colors["--accent"]}}>New chat</strong>
-      <span style={{backgroundColor:colors["--accent"]}}/>
+      <b className="palette-selection" style={{backgroundColor:colors["--select"]}}>Selected chat</b>
+      <div className="palette-message" style={{backgroundColor:colors["--bubble"]}}>Your message</div>
     </div>
     {adjusted && <small className="meta">Adjusted for readability · Background {colors["--bg"]} · Accent {colors["--accent"]}</small>}
   </>;
