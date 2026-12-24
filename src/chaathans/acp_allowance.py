@@ -266,7 +266,7 @@ def probe_records():
     return local / ".Chaathans-usage-probes"
 
 
-def record_stage(stage):
+def record_stage(pending, stage):
     # A redirected login can disappear before the next launch. Persist only
     # the location and filesystem identity of our new, empty directory.
     from .windows_data import check_path
@@ -274,7 +274,7 @@ def record_stage(stage):
     records = probe_records()
     records.mkdir(mode=0o700, parents=True, exist_ok=True)
     check_path(records)
-    info = check_path(stage)
+    info = check_path(pending)
     if not info.st_ino or not stage.is_absolute() or len(stage.drive) != 2:
         raise RuntimeError("The usage directory has no stable file ID.")
     record = json.dumps([str(stage), info.st_dev, info.st_ino]).encode()
@@ -287,6 +287,7 @@ def record_stage(stage):
         os.fsync(file.fileno())
     ticket = name.with_suffix(".json")
     name.rename(ticket)
+    return ticket
 
 
 def registered_stages():
@@ -391,13 +392,20 @@ def windows_probe_path(parent, *, expected=None):
             return
         if stage.exists():
             remove_registered_stage(stage)
-        stage.mkdir(mode=0o700)
+        # Register the final path with the empty directory's stable file ID
+        # before exposing it. A crash before publication can only strand an
+        # empty, uniquely named directory, never an unregistered probe.
+        pending = Path(tempfile.mkdtemp(prefix="probe-init-", dir=root))
         try:
-            record_stage(stage)
+            ticket = record_stage(pending, stage)
+            try:
+                pending.rename(stage)
+            except OSError:
+                ticket.unlink(missing_ok=True)
+                raise
         except BaseException:
-            # A failed registration must not leave an unusable, unowned slot.
             with contextlib.suppress(OSError):
-                stage.rmdir()
+                pending.rmdir()
             raise
         yield str(stage)
 

@@ -331,6 +331,35 @@ def test_active_cleanup_cannot_remove_replaced_directory(tmp_path):
     assert (tmp_path / ".chaathans-usage/probe/keep").read_text() == "unrelated"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows probe publication")
+def test_host_exit_before_record_cannot_block_later_probes(tmp_path):
+    # Abrupt exit must bypass all context manager and exception cleanup.
+    child = """
+import os
+import sys
+from pathlib import Path
+from chaathans import acp_allowance
+
+def stop(*args, **kwargs):
+    os._exit(71)
+
+acp_allowance.record_stage = stop
+with acp_allowance.windows_probe_path(Path(sys.argv[1])):
+    raise AssertionError("Unexpected probe")
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=20)
+    assert result.returncode == 71
+    slot = tmp_path / ".chaathans-usage/probe"
+    assert not slot.exists()
+    with acp_allowance.windows_probe_path(tmp_path) as home:
+        assert Path(home) == slot
+        [(ticket, folder, identity)] = acp_allowance.registered_stages()
+        assert folder == slot
+        assert identity == (slot.stat().st_dev, slot.stat().st_ino)
+    acp_allowance.recover_windows_probe()
+    assert not slot.exists() and not ticket.exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows redirected login")
 def test_unusable_record_store_prevents_staging_login(tmp_path):
     auth = tmp_path / "auth.json"
