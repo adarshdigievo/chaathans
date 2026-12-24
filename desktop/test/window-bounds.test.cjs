@@ -131,3 +131,45 @@ for (const event of ['will-move', 'will-resize']) {
     assert.deepEqual(window.changes, [laptop]);
   });
 }
+
+test('moving off a tiny display restores the minimum without another screen event', t => {
+  const small = { x: -380, y: 40, width: 380, height: 390 };
+  const { window, screen, settle } = fixture(t, small, small);
+  screen.displays.unshift({ id: 2, workArea: laptop, bounds: laptop });
+  window.emit('will-move');
+  window.bounds = { ...small, x: 40 };
+  window.emit('moved');
+  settle();
+  assert.deepEqual(window.minimum, [400, 420]);
+  assert.deepEqual(window.bounds, { x: 40, y: 40, width: 400, height: 420 });
+});
+
+for (const [before, after] of [['will-move', 'moved'], ['will-resize', 'resized']]) {
+  test(after + ' resumes an interrupted display fit but leaves subsequent drags alone', t => {
+    const { window, screen, settle } = fixture(t, external, external);
+    screen.displays = [{ id: 2, workArea: laptop, bounds: laptop }];
+    screen.emit('display-removed');
+    window.emit(before);
+    window.bounds = { ...laptop, width: external.width };
+    settle();
+    assert.deepEqual(window.changes, []);
+    window.emit(after);
+    settle();
+    assert.deepEqual(window.changes, [laptop]);
+    window.emit(before);
+    window.bounds = { ...laptop, x: 120 };
+    window.emit(after);
+    settle();
+    assert.equal(window.bounds.x, 120);
+  });
+}
+
+test('a reduced minimum does not snap ordinary drags on the same display', t => {
+  const small = { x: 0, y: 24, width: 380, height: 390 };
+  const { window, settle } = fixture(t, small, small);
+  window.emit('will-move');
+  window.bounds = { ...small, x: 30 };
+  window.emit('moved');
+  settle();
+  assert.equal(window.bounds.x, 30);
+});

@@ -5,7 +5,10 @@ function overlaps(a, b) {
 
 function watchWindowBounds(window, screen) {
   const [minimumWidth, minimumHeight] = window.getMinimumSize();
+  let displayPending = false;
+  let reducedDisplay;
   function fit() {
+    displayPending = false;
     if (window.isDestroyed() || !window.isNormal()) return;
     const bounds = window.getBounds();
     const { id, workArea: area } = screen.getDisplayMatching(bounds);
@@ -18,6 +21,7 @@ function watchWindowBounds(window, screen) {
     // small work areas, restoring the configured minimum when space returns.
     const minWidth = Math.min(minimumWidth, area.width);
     const minHeight = Math.min(minimumHeight, area.height);
+    reducedDisplay = minWidth < minimumWidth || minHeight < minimumHeight ? id : undefined;
     const [currentWidth, currentHeight] = window.getMinimumSize();
     if (currentWidth !== minWidth || currentHeight !== minHeight) window.setMinimumSize(minWidth, minHeight);
     const width = Math.max(minWidth, Math.min(bounds.width, area.width));
@@ -36,18 +40,32 @@ function watchWindowBounds(window, screen) {
     clearTimeout(timer);
     timer = setTimeout(fit, 200);
   }
+  function displayChanged() {
+    displayPending = true;
+    schedule();
+  }
+  function resume() {
+    // Ordinary drags stay where the user left them. Only revisit a display
+    // change interrupted by the gesture, or a temporarily reduced minimum.
+    if (displayPending || (reducedDisplay !== undefined &&
+        screen.getDisplayMatching(window.getBounds()).id !== reducedDisplay)) schedule();
+  }
   const cancel = () => clearTimeout(timer);
   window.on('will-move', cancel);
   window.on('will-resize', cancel);
-  screen.on('display-removed', schedule);
-  screen.on('display-metrics-changed', schedule);
+  window.on('moved', resume);
+  window.on('resized', resume);
+  screen.on('display-removed', displayChanged);
+  screen.on('display-metrics-changed', displayChanged);
   for (const event of ['show', 'restore', 'unmaximize', 'leave-full-screen']) window.on(event, schedule);
   window.once('closed', () => {
     cancel();
     window.off('will-move', cancel);
     window.off('will-resize', cancel);
-    screen.off('display-removed', schedule);
-    screen.off('display-metrics-changed', schedule);
+    window.off('moved', resume);
+    window.off('resized', resume);
+    screen.off('display-removed', displayChanged);
+    screen.off('display-metrics-changed', displayChanged);
   });
   fit();
 }
