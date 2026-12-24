@@ -43,6 +43,7 @@ def test_daily_rules_keep_pins_work_drafts_and_recently_restored_chats(tmp_path)
         store.set_setting("archive-checked", earlier(2))
         asyncio.run(auto_archive.daily(store,stamp))
         assert store.get("chat", ordinary)["archived"]
+        assert store.get("chat", ordinary)["archive_reason"].startswith("Auto-archived \u00b7 ")
         assert store.get("chat", imported)["archived"]
         assert [c for c in keep if store.get("chat", c)["archived"]] == []
         assert http.patch("/api/chats/"+imported, json={"archived":False}).is_success
@@ -177,6 +178,23 @@ def test_inbox_url_and_live_copilot_link_override_old_history(tmp_path, monkeypa
         assert len(http.get("/api/auto-archive").json()) == 3
         current = False
         assert [c["title"] for c in http.get("/api/auto-archive").json()] == ["acme/api"]
+
+
+def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path):
+    from test_chat_pull_requests import git, make_repo
+
+    folder = tmp_path / "project"
+    make_repo(folder)
+    linked = tmp_path / "review"
+    git(folder, "worktree", "add", "-q", "-b", "review", str(linked))
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        project = post(http, "/projects", {"path": str(folder)})
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+        for provider, cwd in (("codex", linked), ("claude", linked), ("codex", folder)):
+            store.add("chat", project_id=project["id"], title=cwd.name, archived=False, created_at=earlier(45),
+                      native_import={"provider": provider, "cwd": str(cwd), "last_activity_at": earlier(45)})
+        assert [c["title"] for c in http.get("/api/auto-archive").json()] == ["project"]
 
 
 def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_path, monkeypatch):

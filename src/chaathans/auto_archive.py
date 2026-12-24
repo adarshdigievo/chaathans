@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from . import chat_lifecycle, github_inbox, native_pull_requests, pull_requests, watch_chats
+from . import chat_lifecycle, github_inbox, native_history, native_pull_requests, pull_requests, watch_chats
 from .github_source import SourceError
 from .models import AutoArchive
 
@@ -45,6 +45,8 @@ def reference(store, chat, current):
             subjects.add(subject)
         return next(iter(subjects), None) if len(subjects) <= 1 else False
     native = chat.get("native_import") or {}
+    if current is False and native:
+        return False
     if native.get("provider") == "copilot":
         # Never downgrade a previously linked PR to inactivity on a missing link.
         return current if current or "pull_request" not in native else False
@@ -117,12 +119,30 @@ def eligible(store, settings, instant, chat, active, current):
     return ref
 
 
-def live_links(chats):
-    return {
-        c["id"]: native_pull_requests.imported_pull_request(source, require_current=True)
-        for c in chats if isinstance(source := c.get("native_import"), dict)
-        and source.get("provider") == "copilot" and not c.get("archived")
-    }
+def live_links(chats, projects):
+    links = {}
+    for chat in chats:
+        source = chat.get("native_import")
+        if not isinstance(source, dict) or chat.get("archived"):
+            continue
+        ref = None
+        if source.get("provider") == "copilot":
+            ref = native_pull_requests.imported_pull_request(source, require_current=True)
+        if ref is None and source.get("cwd") and chat.get("project_id") and not source.get("pull_request"):
+            # A distinct checkout can carry a chat-linked PR even without a
+            # saved number. Never infer a merge from a moving branch.
+            root = native_history.source_path(projects.get(chat["project_id"]))
+            cwd = native_history.source_path(source["cwd"])
+            if not root or not cwd or not cwd.is_relative_to(root):
+                ref = False
+            else:
+                while cwd != root:
+                    if (cwd / ".git").exists():
+                        ref = False
+                        break
+                    cwd = cwd.parent
+        links[chat["id"]] = ref
+    return links
 
 
 async def scan(store, stamp, ids=None):
@@ -131,7 +151,8 @@ async def scan(store, stamp, ids=None):
         return [], 0
     instant = datetime.fromisoformat(stamp)
     chats = [c for c in store.items("chat") if ids is None or c["id"] in ids]
-    links = await asyncio.to_thread(live_links, chats)
+    projects = {p["id"]: p.get("path") for p in store.items("project")}
+    links = await asyncio.to_thread(live_links, chats, projects)
     active = active_chats(store)
     candidates = {}
     for chat in chats:
@@ -164,8 +185,10 @@ async def scan(store, stamp, ids=None):
     # A workspace can be relinked while GitHub replies. Re-read both the
     # external link and local protections immediately before archiving.
     original_sources = {c["id"]: c.get("native_import") for c in chats}
-    current = await asyncio.to_thread(live_links, [c for c in chats if c["id"] in candidates])
+    current = await asyncio.to_thread(live_links, [c for c in chats if c["id"] in candidates], projects)
     if rules(store) != settings:
+        return [], 300
+    if projects != {p["id"]: p.get("path") for p in store.items("project")}:
         return [], 300
     active = active_chats(store)
     result = []
@@ -187,7 +210,7 @@ def archive(store, stamp, targets):
     with store.transaction():
         for target in targets:
             store.update("chat", target["id"], archived=True, archived_at=stamp, touch=False,
-                         archive_reason="Auto-archived Â· " + target["reason"])
+                         archive_reason="Auto-archived · " + target["reason"])
     return len(targets)
 
 
