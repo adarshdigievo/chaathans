@@ -31,7 +31,8 @@ def test_redaction_routes_updates_to_the_exact_restored_session(tmp_path, method
         await session.conn.reader
         assert session.reported_permission == "acceptEdits"
         assert session.conn.send.await_count == 2
-        session.conn.send.assert_awaited_with({"method": "session/cancel", "params": {"sessionId": "fixture-one"}})
+        assert session.id == "[redacted]-one" and session.conn.session_id_redacted
+        session.conn.send.assert_awaited_with({"method": "session/cancel", "params": {"sessionId": session.id}})
 
     asyncio.run(run())
 
@@ -56,7 +57,8 @@ def test_exact_session_routing_does_not_redact_permission_identity_or_expose_pro
         stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fixture-one"}}\n')
         result = await conn.request("session/" + method, {} if method == "new" else {"sessionId": raw})
         assert result["sessionId"] == public
-        local_id = public if method == "new" else raw
+        local_id = public
+        assert conn.session_id_redacted
         await conn.send({"method": "session/cancel", "params": {"sessionId": local_id}})
         assert sent[-1]["params"]["sessionId"] == raw
         for i, (sid, title) in enumerate([(raw, "read"), (public, "read"), (raw, "fixture")]):
@@ -71,6 +73,29 @@ def test_exact_session_routing_does_not_redact_permission_identity_or_expose_pro
         assert handled[1].get("sessionId") != local_id
         assert isinstance(handled[2], RedactedTool)
         assert handled[2]["toolCall"]["title"] == "[redacted]"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed_id", ["t", "other"])
+def test_redaction_during_owner_approval_rechecks_the_same_call(tmp_path, changed_id):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id = "s"
+        session.work = session.project
+        session.emit = AsyncMock()
+
+        async def approve(_form):
+            await session.notify("session/update", {"sessionId": "s", "update": RedactedTool(
+                sessionUpdate="tool_call_update", toolCallId=changed_id, title="Read [redacted]")})
+            return {"option": "ok"}
+
+        session.ask = AsyncMock(side_effect=approve)
+        request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "Inspect", "rawInput": {}},
+                   "options": [{"optionId": "ok", "kind": "allow_once"}]}
+        result = await session.handle_request("session/request_permission", request)
+        session.ask.assert_awaited_once()
+        assert result["outcome"]["outcome"] == ("cancelled" if changed_id == "t" else "selected")
 
     asyncio.run(run())
 

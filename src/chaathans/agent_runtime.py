@@ -1112,7 +1112,7 @@ class Session:
         return self.provider == "codex" and self.reported_permission not in {"read-only", "agent-read-only"}
 
     async def open(self, resume_id, emit, *, custom_launch=None, imported_session_id=None, registry_agent=None, auth_method=None,
-                   require_existing=False):
+                   require_existing=False, _reopen_from=None):
         configure_copilot = False
         if custom_launch or registry_agent:
             info = {"available": True}
@@ -1325,6 +1325,10 @@ class Session:
                     saved = resume_id = fork["id"]
                 except AgentError:
                     saved = None
+            if (require_existing and saved == "" and _reopen_from is not None
+                    and _reopen_from.directory == self.directory and _reopen_from.work == self.work
+                    and _reopen_from.id == resume_id and _reopen_from.conn.session_id_redacted is True):
+                saved = resume_id = self.conn.reopen_id(_reopen_from.conn)
             if saved == resume_id:
                 created, continuation = await self.restore_session(resume_id, setup, caps, emit)
             if require_existing and created is None:
@@ -1443,7 +1447,7 @@ class Session:
                 if exc.code != -32601:  # Only an unimplemented method can fall back to load.
                     raise
             else:
-                self.id = session_id
+                self.id = self.conn.local_session_id if getattr(self.conn, "session_id_redacted", False) is True else session_id
                 return state, "resumed"
         if caps["load_session"]:
             try:
@@ -1454,7 +1458,7 @@ class Session:
             except AgentError as exc:
                 await emit({"type": "notice", "text": f"Native history could not be loaded. {exc}"})
             else:
-                self.id = session_id
+                self.id = self.conn.local_session_id if getattr(self.conn, "session_id_redacted", False) is True else session_id
                 return state, "loaded"
         return None, "handoff"
 
@@ -2008,7 +2012,7 @@ class Session:
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
             {"outcome": {"outcome": "selected", "optionId": choice}}
-            if choice in ids
+            if choice in ids and not self.tool_calls.get(tool_id, {}).get("redacted") and not self.permissions_widened
             else denied
         )
 
@@ -3026,14 +3030,15 @@ async def run_agent(
                             and bool(session.extensions.get("dynamic_chat_ui")) != visual):
                         caps = session.capabilities()
                         if caps["resume_session"] or caps["load_session"]:
-                            previous_id = session.id
+                            previous = session
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
                                 async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
-                                    continuation = await session.open(previous_id, emit, require_existing=True, **reconnect)
+                                    continuation = await session.open(previous.id, emit, require_existing=True,
+                                                                      _reopen_from=previous, **reconnect)
                             except TimeoutError as exc:
                                 raise AgentError("The agent timed out updating chat visuals. Retry this turn.") from exc
                             SESSIONS[directory] = session
@@ -3052,15 +3057,16 @@ async def run_agent(
                         has_history = continuation not in ("new", "handoff")
                         caps = session.capabilities()
                         if not has_history or caps["resume_session"] or caps["load_session"]:
-                            previous_id = session.id
+                            previous = session
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
                                 async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
-                                    refreshed = await session.open(previous_id if has_history else None, emit,
-                                                                   require_existing=has_history, **reconnect)
+                                    refreshed = await session.open(previous.id if has_history else None, emit,
+                                                                   require_existing=has_history, _reopen_from=previous,
+                                                                   **reconnect)
                             except TimeoutError as exc:
                                 raise AgentError(f"The agent timed out refreshing the available models for '{model}'. Retry this turn.") from exc
                             if has_history:

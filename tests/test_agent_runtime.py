@@ -886,6 +886,46 @@ def test_restore_uses_advertised_capabilities(native, resume, load, error, metho
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("change", ["visual", "model", "restore"])
+def test_redacted_session_id_stays_private_across_reopen(native, monkeypatch, change):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["old"]}, {"models": ["fixture"]}]))
+    raw = "synthetic-token-one"
+    alias = "[redacted]-one"
+    program = root.parent / "adapter.py"
+    program.write_text(ADAPTER.replace("str(uuid.uuid4())", repr(raw)))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("synthetic-token",))
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def run():
+        try:
+            first = await runtime.run_agent(**native, prompt="previous turn", emit=emit)
+            assert first["session_id"] == alias
+            record, = root.rglob("native-session")
+            assert not record.read_text()
+            resume = alias
+            if change == "restore":
+                # An older record may predate the configured secret.
+                await runtime.close_sessions()
+                record.write_text(raw)
+                resume = raw
+            result = await runtime.run_agent(**native, prompt="recall", emit=emit, resume_id=resume,
+                                             model="fixture" if change == "model" else None,
+                                             extensions={"dynamic_chat_ui": change == "visual"})
+            assert result["session_id"] == alias and result["text"] == "previous turn"
+            assert raw not in str(events) and not record.read_text()
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    wire = [json.loads(row) for row in (root / "wire.jsonl").read_text().splitlines()]
+    assert [row["id"] for row in wire if row["method"] == "session/load"] == [raw]
+
+
 def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native):
     native["session_dir"].mkdir()
     (native["session_dir"] / "restore.json").write_text('{"capabilities": {}}')

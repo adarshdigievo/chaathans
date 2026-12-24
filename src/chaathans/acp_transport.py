@@ -201,6 +201,16 @@ class Connection:
     def session_id_redacted(self):
         return self._wire_session != self._local_session
 
+    @property
+    def local_session_id(self):
+        return self._local_session
+
+    def reopen_id(self, previous):
+        # The previous ID never passes through the host or the resume file.
+        # Keep its redactions in force even if credentials changed on reopen.
+        self.credentials = tuple(dict.fromkeys((*self.credentials, *previous.credentials)))
+        return previous._wire_session
+
     async def send(self, message):
         # A provider may issue an ID containing a configured secret. Only the
         # active connection can translate its display value back to the wire ID.
@@ -226,6 +236,8 @@ class Connection:
             raise self.failure
         if method in ("session/resume", "session/load", "session/new"):
             self._wire_session = self._local_session = None if method == "session/new" else params.get("sessionId")
+            for secret in self.credentials:
+                self._local_session = redact_credential(self._local_session, secret)
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
