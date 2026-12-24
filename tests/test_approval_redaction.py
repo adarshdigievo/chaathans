@@ -36,6 +36,45 @@ def test_redaction_routes_updates_to_the_exact_restored_session(tmp_path, method
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("method", ["new", "resume", "load"])
+def test_exact_session_routing_does_not_redact_permission_identity_or_expose_provider_ids(method):
+    async def run():
+        stream = asyncio.StreamReader()
+        sent, handled = [], []
+        stdin = SimpleNamespace(write=lambda data: sent.append(json.loads(data)), drain=AsyncMock())
+        ready = asyncio.Event()
+
+        async def handle(_, params):
+            handled.append(params)
+            if len(handled) == 3:
+                ready.set()
+            return {"outcome": {"outcome": "cancelled"}}
+
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), AsyncMock(), handle, credential="fixture")
+        raw = "fixture-one"
+        public = "[redacted]-one"
+        stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fixture-one"}}\n')
+        result = await conn.request("session/" + method, {} if method == "new" else {"sessionId": raw})
+        assert result["sessionId"] == public
+        local_id = public if method == "new" else raw
+        await conn.send({"method": "session/cancel", "params": {"sessionId": local_id}})
+        assert sent[-1]["params"]["sessionId"] == raw
+        for i, (sid, title) in enumerate([(raw, "read"), (public, "read"), (raw, "fixture")]):
+            params = {"sessionId": sid, "toolCall": {"title": title},
+                      "options": [{"optionId": "ok", "kind": "allow_once"}]}
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "id": i + 10,
+                                         "method": "session/request_permission", "params": params}).encode() + b"\n")
+        await asyncio.wait_for(ready.wait(), 2)
+        stream.feed_eof()
+        await conn.reader
+        assert handled[0]["sessionId"] == local_id and not isinstance(handled[0], RedactedTool)
+        assert handled[1].get("sessionId") != local_id
+        assert isinstance(handled[2], RedactedTool)
+        assert handled[2]["toolCall"]["title"] == "[redacted]"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("kind", ["tool_call", "tool_call_update"])
 def test_redaction_denies_cached_diff_at_session_boundary(tmp_path, kind):
     async def run():

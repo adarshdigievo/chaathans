@@ -189,7 +189,7 @@ class Connection:
         self.credentials = (credential,) if isinstance(credential, str) else tuple(credential or ())
         self.sequence = 0
         self.pending = {}
-        self._restored_session = None
+        self._wire_session = self._local_session = None
         self._prompt_response = None
         self.serving = set()
         self.elicitations = {}
@@ -197,7 +197,17 @@ class Connection:
         self.failure = None
         self.reader = asyncio.create_task(self.read())
 
+    @property
+    def session_id_redacted(self):
+        return self._wire_session != self._local_session
+
     async def send(self, message):
+        # A provider may issue an ID containing a configured secret. Only the
+        # active connection can translate its display value back to the wire ID.
+        params = message.get("params")
+        if (self.session_id_redacted and isinstance(params, dict)
+                and params.get("sessionId") == self._local_session):
+            message = {**message, "params": {**params, "sessionId": self._wire_session}}
         wire = (
             json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False).encode()
             + b"\n"
@@ -215,7 +225,7 @@ class Connection:
         if self.failure:
             raise self.failure
         if method in ("session/resume", "session/load", "session/new"):
-            self._restored_session = None if method == "session/new" else params.get("sessionId")
+            self._wire_session = self._local_session = None if method == "session/new" else params.get("sessionId")
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
@@ -300,22 +310,30 @@ class Connection:
                 request_method, result = (None, None)
                 if "method" not in msg:
                     request_method, result = self.pending.get(msg.get("id"), (None, None))
-                # Match the exact host-supplied ID before redaction. Distinct
-                # sessions can have the same scrubbed ID. Never route by it.
-                restored = self._restored_session
-                routing = (restored is not None and msg.get("method") == "session/update"
-                           and "id" not in msg and isinstance(msg.get("params"), dict))
-                if routing and msg["params"].get("sessionId") != restored:
-                    continue
+                # Compare the wire identity before redaction. Distinct sessions
+                # can have the same display ID. Never authorize a request by it.
+                params = msg.get("params")
+                update = msg.get("method") == "session/update" and "id" not in msg
+                request = msg.get("method") in ("session/request_permission", "elicitation/create") and "id" in msg
+                routing = self._wire_session is not None and isinstance(params, dict) and (update or request)
+                if routing:
+                    matches = params.get("sessionId") == self._wire_session
+                    if update and not matches:
+                        continue
+                    # Exclude only the routing field from the tool evidence.
+                    params["sessionId"] = None
+                created = msg.get("result") if request_method == "session/new" else None
                 if msg.get("method") != "$/cancel_request" or "id" in msg:
                     for field in ("params", "error", "result"):
                         if field in msg:
                             for secret in self.credentials:
                                 msg[field] = redact_payload(msg, field, request_method, secret)
                 if routing:
-                    # Only the local envelope gets this value. The update
-                    # itself, including nested session IDs, stays scrubbed.
-                    msg["params"]["sessionId"] = restored
+                    msg["params"]["sessionId"] = self._local_session if matches else None
+                if (isinstance(created, dict) and isinstance(created.get("sessionId"), str)
+                        and result is not None and not result.done() and "error" not in msg):
+                    self._wire_session = created["sessionId"]
+                    self._local_session = msg["result"]["sessionId"]
                 if "method" in msg:
                     if "id" in msg:
                         task = asyncio.create_task(self.serve(msg))

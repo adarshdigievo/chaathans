@@ -1408,7 +1408,9 @@ class Session:
         if self.provider == "codex":
             self.efforts_by_model = model_catalogs.codex_efforts(self.options, created.get("models"))
         temp = record.with_suffix(".tmp")
-        temp.write_text(self.id)
+        # A scrubbed alias is local to this connection. Neither the alias nor
+        # the original secret-bearing ID is a safe on-disk resume target.
+        temp.write_text("" if getattr(self.conn, "session_id_redacted", False) is True else self.id)
         temp.replace(record)
         return continuation
 
