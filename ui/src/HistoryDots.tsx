@@ -24,6 +24,9 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   const [preview,setPreview] = useState<number | null>(null);
   const [menu,setMenu] = useState<{anchor:MenuAnchor; items:Message[]; offset:number} | null>(null);
   const nav = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (menu && menu.items.some((item,i)=>prompts[menu.offset+i]?.id !== item.id)) setMenu(null);
+  },[prompts,menu]);
   const chosen = useRef<{id:string; top?:number} | null>(null);
   useLayoutEffect(() => {
     if (preview === null || menu) return;

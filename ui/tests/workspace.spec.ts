@@ -6849,6 +6849,26 @@ scrollTest("history dots follow a 210-turn chat when the older messages arrive l
   await page.screenshot({path:info.outputPath("live-thread.png")});
 });
 
+test.describe("sidebar chat actions on touch screens",()=>{
+  test.use({hasTouch:true});
+  test("the action target clears chat text and opens with a tap",async({page,workspace})=>{
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.post(host+"/api/chats",{data:{title:"Touch meeting notes"}});
+    await page.reload();
+    const row = page.locator(".sidebar-pin-row").filter({hasText:"Touch meeting notes"});
+    const actions = row.getByRole("button",{name:"Chat actions for Touch meeting notes"});
+    await expect(actions).toBeVisible();
+    const hit = await actions.boundingBox();
+    expect(hit!.width).toBeGreaterThanOrEqual(44);
+    expect(hit!.height).toBeGreaterThanOrEqual(44);
+    const padding = await row.locator(".chat-tree-row").evaluate(el=>parseFloat(getComputedStyle(el).paddingInlineEnd));
+    expect(padding).toBeGreaterThanOrEqual(hit!.width+2);
+    await actions.tap();
+    await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+  });
+});
+
 test("sidebar chat actions target the chosen conversation and ask before deletion",async({page,workspace})=>{
   await page.goto(workspace.url);
   const host = new URL(page.url()).origin;
@@ -6929,4 +6949,15 @@ test("auto-archive timers are opt-in and can be customized independently",async(
   await expect(page.getByRole("spinbutton",{name:"Merged pull requests days"})).toHaveValue("14");
   await expect(page.getByRole("alert")).toContainText("Preview incomplete");
   await expect(page.getByText("0 chats match")).toHaveCount(0);
+  await page.route("**/api/auto-archive?details=true",route=>route.fulfill({json:
+    route.request().method()==="POST" ? {archived:0,incomplete:true} :
+      {matches:[{id:"sample",title:"Waiting for GitHub",reason:"PR merged"}],incomplete:false}
+  }));
+  const recheck = page.getByRole("button",{name:"Check again",exact:true});
+  await recheck.click();
+  await page.getByRole("button",{name:/Archive now/}).click();
+  await page.getByRole("button",{name:"Archive 1 chat",exact:true}).click();
+  await expect(page.getByRole("alert")).toContainText("stayed in place");
+  await recheck.click();
+  await expect(page.getByText("1 chat matches")).toBeVisible();
 });

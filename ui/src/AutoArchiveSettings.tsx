@@ -45,6 +45,7 @@ export function AutoArchiveSettings({preferences,save,sync,busy,open}: {
   const rules = preferences.auto_archive ?? defaults;
   const enabled = rules.inactive || rules.merged;
   const [incomplete,setIncomplete] = useState(false);
+  const [revision,setRevision] = useState(0);
   const [matches,setMatches] = useState<Match[]>();
   const [confirm,setConfirm] = useState(false);
   const [running,setRunning] = useState(false);
@@ -64,15 +65,16 @@ export function AutoArchiveSettings({preferences,save,sync,busy,open}: {
       setMatches(data.matches);
     }).catch(e=>{ if (!controller.signal.aborted) setError(asText(e)); });
     return ()=>controller.abort();
-  },[rules.inactive,rules.inactive_days,rules.merged,rules.merged_days]);
+  },[rules.inactive,rules.inactive_days,rules.merged,rules.merged_days,revision]);
   const props = {rules,busy:busy || running,save:(change:Partial<Rules>)=>save({auto_archive:change})};
   const count = matches?.length ?? 0;
   async function run() {
     setRunning(true);
     setError("");
     try {
-      const result = await api<{archived:number}>("/auto-archive","POST",matches?.map(m=>m.id));
+      const result = await api<{archived:number; incomplete:boolean}>("/auto-archive?details=true","POST",matches?.map(m=>m.id));
       setArchived(result.archived);
+      setIncomplete(result.incomplete || result.archived < count);
       setMatches([]);
       setConfirm(false);
       sync();
@@ -84,7 +86,10 @@ export function AutoArchiveSettings({preferences,save,sync,busy,open}: {
     <Rule {...props} field="inactive" label="Inactive chats" description="Count from the last activity in chats without a linked pull request."/>
     <Rule {...props} field="merged" label="Merged pull requests" description="Check linked PRs on GitHub. Count from the merge or the last chat activity, whichever was later."/>
     <p className="meta">Pinned chats, saved desktop drafts, active work, pending decisions and scheduled tasks stay in place. Archiving leaves GitHub unchanged.</p>
-    {incomplete && <p role="alert">Preview incomplete. Some pull requests could not be verified. Their chats will stay in place until the next check.</p>}
+    {incomplete && <div>
+      <p role="alert">{archived === undefined ? "Preview incomplete." : "Some selected chats stayed in place."} Check again to see which chats still match.</p>
+      <button type="button" className="secondary" disabled={running || busy} onClick={()=>setRevision(n=>n+1)}>Check again</button>
+    </div>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     <div className="settings-row">
       <strong role="status">{!enabled ? "Auto-archive is off" : archived !== undefined ? "Archived "+archived :

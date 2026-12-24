@@ -75,6 +75,16 @@ def merge_time(repo, number):
 
 def active_chats(store, chats):
     result = {c["parent_chat_id"] for c in chats if c.get("parent_chat_id") and not c.get("archived")}
+    # Reconciliation and freshness checks skip archived chats. Protect work
+    # awaiting a reviewer or a remote decision even after its local run ends.
+    result.update(row[0] for row in store.db.execute("""
+        SELECT json_extract(data,'$.chat_id') FROM github_task_sources
+        WHERE json_extract(data,'$.remote_kind') IN ('issue','pr')
+          AND json_extract(data,'$.github_resolved') IS NULL
+        UNION ALL
+        SELECT json_extract(data,'$.chat_id') FROM objects
+        WHERE kind='approval' AND json_extract(data,'$.status')='preparing'
+    """))
     for watch in store.items("watch"):
         if not watch.get("enabled"):
             continue
@@ -148,6 +158,7 @@ def live_links(chats, projects):
 
 
 async def scan(store, stamp, ids=None, *, due=None):
+    """Return candidates and retry seconds. None means the entire snapshot changed."""
     saved = rules(store)
     settings = saved if due is None else saved.model_copy(update={k: k in due for k in ("inactive", "merged")})
     if not (settings.inactive or settings.merged):
@@ -191,9 +202,9 @@ async def scan(store, stamp, ids=None, *, due=None):
     original_sources = {c["id"]: c.get("native_import") for c in chats}
     current = await asyncio.to_thread(live_links, [c for c in chats if c["id"] in candidates], projects)
     if rules(store) != saved:
-        return [], 300
+        return [], None
     if projects != {p["id"]: p.get("path") for p in store.items("project")}:
-        return [], 300
+        return [], None
     all_chats = store.items("chat")
     active = active_chats(store, all_chats)
     result = []
@@ -220,8 +231,8 @@ def archive(store, stamp, targets):
 
 
 async def apply(store, stamp, ids=None):
-    targets, _ = await scan(store, stamp, ids)
-    return archive(store, stamp, targets)
+    targets, retry = await scan(store, stamp, ids)
+    return archive(store, stamp, targets), retry != 0
 
 
 async def daily(store, stamp):
@@ -241,7 +252,7 @@ async def daily(store, stamp):
     if not due:
         return
     targets, retry = await scan(store, stamp, due=due)
-    if rules(store) != settings:
+    if retry is None or rules(store) != settings:
         return
     archive(store, stamp, targets)
     if retry and "merged" in due:

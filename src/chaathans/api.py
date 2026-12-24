@@ -1225,13 +1225,16 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         return host().watches.decide(identifier, decision == "approve")
 
     @app.get("/api/auto-archive")
-    async def archive_preview(details: bool = False):
+    async def archive_preview(response: Response, details: bool = False):
         matches, retry = await auto_archive.scan(db(), now())
-        return {"matches": matches, "incomplete": bool(retry)} if details else matches
+        response.headers["X-Archive-Incomplete"] = str(retry != 0).lower()
+        return {"matches": matches, "incomplete": retry != 0} if details else matches
 
     @app.post("/api/auto-archive")
-    async def archive_selected(ids: list[str]):
-        return {"archived": await auto_archive.apply(db(), now(), set(ids))}
+    async def archive_selected(ids: list[str], response: Response, details: bool = False):
+        count, incomplete = await auto_archive.apply(db(), now(), set(ids))
+        response.headers["X-Archive-Incomplete"] = str(incomplete).lower()
+        return {"archived": count, "incomplete": incomplete} if details else {"archived": count}
 
     @app.patch("/api/preferences")
     async def preferences(request: Preferences):

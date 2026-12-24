@@ -19,7 +19,8 @@ def test_daily_rules_keep_pins_work_drafts_and_recently_restored_chats(tmp_path)
         imported = old(native_import={"last_activity_at": earlier(60)})
         keep = [old(top_pinned=True), old(sidebar_pinned=True), old(initial_draft="Work"),
                 old(native_import={}), old(restored_at=earlier(2))]
-        for kind, status in (("run","running"), ("goal","active"), ("visual_reminder","scheduled"), ("approval","pending")):
+        for kind, status in (("run","running"), ("goal","active"), ("visual_reminder","scheduled"), ("approval","pending"),
+                             ("approval", "preparing")):
             keep.append(old())
             store.add(kind, chat_id=keep[-1], status=status)
         keep.append(old())
@@ -243,7 +244,8 @@ def test_missing_pr_does_not_hide_later_reports_or_defer_other_rule(tmp_path, mo
         for n in range(1, 7):
             chat = store.add("chat", title=str(n), origin="watch", archived=False, project_id=None, created_at=earlier(50))
             store.add("run", chat_id=chat["id"], watch_id=watch["id"], provider="github-inbox",
-                      status="completed", origin="watch", remote_kind="pr", subject_number=n, repository="acme/api")
+                      status="completed", origin="watch", remote_kind="pr", subject_number=n, repository="acme/api",
+                      github_resolved="Merged")
         store.update("watch", watch["id"], watch_chat_id=chat["id"])
         ordinary = store.add("chat", title="Old chat", created_at=earlier(40), archived=False)
         assert len(http.get("/api/auto-archive").json()) == 6
@@ -257,3 +259,47 @@ def test_missing_pr_does_not_hide_later_reports_or_defer_other_rule(tmp_path, mo
         store.set_setting("archive-checked-inactive", previous)
         asyncio.run(auto_archive.daily(store, earlier(0)))
         assert store.get("chat", ordinary["id"])["archived"]
+
+
+def test_keep_unresolved_deliveries_and_offer_recheck_after_verification_fails(tmp_path, monkeypatch):
+    def read(path):
+        raise OSError("Offline")
+
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True, "merged": True}}).raise_for_status()
+        watch = store.add("watch", kind="github_notifications", inbox_mode="assigned", enabled=True, project_id=None)
+        chat = store.add("chat", origin="watch", title="Assigned issue", archived=False, project_id=None, created_at=earlier(40))
+        source = store.add("run", chat_id=chat["id"], watch_id=watch["id"], provider="github-inbox", origin="watch",
+                           remote_kind="issue", subject_number=3, repository="acme/api", status="completed")
+        assert http.get("/api/auto-archive").json() == []
+        store.update("run", source["id"], github_resolved="Closed", touch=False)
+        linked = store.add("chat", title="Check PR", archived=False, created_at=earlier(50),
+                           github_work_item={"kind": "pr", "repository": "acme/api", "number": 7})
+        assert http.get("/api/auto-archive").headers["X-Archive-Incomplete"] == "true"
+        result = post(http, "/auto-archive?details=true", [chat["id"], linked["id"]])
+        assert result == {"archived": 1, "incomplete": True}
+        assert not store.get("chat", linked["id"])["archived"]
+
+
+def test_project_change_aborts_daily_without_completing_inactivity(tmp_path, monkeypatch):
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+        previous = earlier(2)
+        store.set_setting("archive-checked-inactive", previous)
+        old = store.add("chat", title="Old", created_at=earlier(40), archived=False)
+        original = auto_archive.live_links
+
+        def move(chats, projects):
+            store.add("project", path=str(tmp_path / "new"))
+            return original(chats, projects)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(auto_archive, "live_links", move)
+            asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert not store.get("chat", old["id"])["archived"]
+        assert store.setting("archive-checked-inactive", None) == previous
+        asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert store.get("chat", old["id"])["archived"]

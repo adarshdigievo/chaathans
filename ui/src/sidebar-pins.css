@@ -28,5 +28,5 @@
 @media (hover:none),(pointer:coarse) {
   .sidebar-pin-row .chat-more { width:44px; min-height:44px; }
   .sidebar-pin-row:has(.chat-more) > .chat-tree-row,
-  .sidebar-pin-row:has(.chat-more):is(:hover,:focus-within) > .chat-tree-row { padding-inline-end:42px; }
+  .sidebar-pin-row:has(.chat-more):is(:hover,:focus-within) > .chat-tree-row { padding-inline-end:50px; }
 }
