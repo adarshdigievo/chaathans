@@ -953,7 +953,7 @@ export function routeHash(r: Route) {
   if (r.id) q.set("id", r.id);
   if (r.project) q.set("project", r.project);
   if (r.view === "watches" && r.allWatches) q.set("show", "all");
-  if ((r.view === "files" || r.view === "watches" || (r.view === "extension" && r.message)) && r.chat) q.set("chat", r.chat);
+  if ((r.view === "files" || r.view === "changes" || r.view === "watches" || (r.view === "extension" && r.message)) && r.chat) q.set("chat", r.chat);
   if (r.view === "chat" && r.decision) q.set("decision", r.decision);
   if (r.view === "chat" && r.run) q.set("run", r.run);
   if (r.view === "chat" && r.run && r.check) q.set("check", r.check);
@@ -990,7 +990,7 @@ export function routeFromHash(): Route {
     id: q.get("id") || undefined,
     project: q.get("project") || undefined,
     allWatches: view === "watches" && q.get("show") === "all" || undefined,
-    chat: view === "files" || view === "watches" || (view === "extension" && q.has("message")) ? q.get("chat") || undefined : undefined,
+    chat: view === "files" || view === "changes" || view === "watches" || (view === "extension" && q.has("message")) ? q.get("chat") || undefined : undefined,
     decision: view === "chat" ? q.get("decision") || undefined : undefined,
     run: view === "chat" ? q.get("run") || undefined : undefined,
     check: view === "chat" && q.has("run") ? q.get("check") || undefined : undefined,

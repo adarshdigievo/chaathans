@@ -78,7 +78,7 @@ Open one or more local folders, including existing Git checkouts, or search for 
 
 ### Chat worktrees
 
-New project chats started in the composer get a separate Git worktree and a local branch named `chaathans/chat-…`. Each starts at the current commit of the project folder. Staged changes, local edits, untracked files and ignored dependencies stay in the original checkout. Install dependencies in the chat worktree if needed.
+New project chats started in the composer get a separate Git worktree and a local branch named `chaathans/chat-…`. Each starts at the current commit of the project folder. Staged changes, local edits, untracked files and ignored dependencies stay in the original checkout. Install dependencies in the chat worktree if needed. When committed files need Git filters such as LFS or the commit includes submodules, choose **Shared project folder** before creating a chat. Chaathans stops and prompts you instead of running checkout filters or fetching submodules.
 
 The chat’s Files, Diff and Project shell use its worktree. The project overview still shows the original folder. A side chat shares its parent's worktree. Return to the same chat to continue after restarting Chaathans. Review before applying sends approved edits to the chat’s worktree.
 

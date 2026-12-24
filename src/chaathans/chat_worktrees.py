@@ -3,6 +3,7 @@
 import asyncio
 import os
 import re
+import tempfile
 from pathlib import Path
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -36,7 +37,8 @@ def resolve(directory, project, binding):
         origin = github_worktrees.local_text(root, *common)
         actual = github_worktrees.local_text(work, *common)
         if (not origin or not actual or Path(origin) != Path(actual)
-                or github_worktrees.local_text(work, "symbolic-ref", "--quiet", "HEAD") != "refs/heads/" + branch):
+                or github_worktrees.local_text(work, "symbolic-ref", "--quiet", "HEAD") != "refs/heads/" + branch
+                or not github_worktrees.local_text(work, "rev-parse", "--verify", "HEAD^{commit}")):
             raise error
         return {**project, "path": str(work)}
     except (OSError, ValueError, RuntimeError) as exc:
@@ -49,6 +51,20 @@ async def create(directory, project):
     lock = _creation_locks.setdefault(project["path"], asyncio.Lock())
     async with lock:
         return await asyncio.to_thread(_create, directory, project)
+
+
+def _needs_shared_checkout(root, revision):
+    # Inspect committed attributes, never the owner's staged files. No checkout,
+    # external filters, network or recursive submodule initialization is needed.
+    with tempfile.TemporaryDirectory(prefix="chat-index-") as folder:
+        env = {**project_inspect.LOCAL_GIT_ENV, "GIT_INDEX_FILE": str(Path(folder) / "index")}
+        git_actions.git(root, "read-tree", revision, env=env)
+        entries = git_actions.git(root, "ls-files", "--stage", "-z", env=env).split(b"\0")
+        if any(entry.startswith(b"160000 ") for entry in entries):
+            return True
+        paths = b"".join(entry.partition(b"\t")[2] + b"\0" for entry in entries if entry)
+        attrs = git_actions.git(root, "check-attr", "--cached", "-z", "--stdin", "filter", data=paths, env=env)
+        return any(value not in (b"unspecified", b"unset") for value in attrs.split(b"\0")[2::3])
 
 
 def _create(directory, project):
@@ -67,6 +83,11 @@ def _create(directory, project):
                     and not git_actions.git(root, "for-each-ref", "--count=1", env=project_inspect.LOCAL_GIT_ENV)):
                 return None
             raise ValueError("Missing HEAD")
+        if _needs_shared_checkout(root, revision):
+            raise github_worktrees.CheckoutRequired(
+                "This commit uses Git filters or submodules. Choose Shared project folder in project settings "
+                "to use the prepared checkout."
+            )
         token = uuid4().hex[:16]
         work = _location(directory, token)
         if work.resolve() != work or os.path.lexists(work):
@@ -77,6 +98,8 @@ def _create(directory, project):
         binding = {"path": str(work), "branch": branch, "project_id": project["id"]}
         resolve(directory, project, binding)
         return binding
+    except github_worktrees.CheckoutRequired:
+        raise
     except (OSError, ValueError, RuntimeError, Problem) as exc:
         raise Problem(409, "Could not create the chat worktree. Check Git and the project’s HEAD, "
                            "or choose the shared checkout in project settings.") from exc

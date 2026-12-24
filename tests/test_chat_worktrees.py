@@ -70,6 +70,23 @@ def test_new_chats_keep_their_own_branches_and_indexes_across_restart(repo, tmp_
     assert not (repo / "example.py").exists()
 
 
+def test_filtered_content_and_submodules_need_an_explicit_shared_checkout(repo, tmp_path):
+    with client(tmp_path / "store", Runtime()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        (repo / ".gitattributes").write_text("*.py filter=lfs\n")
+        git(repo, "add", ".gitattributes")
+        git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "Require filter")
+        response = http.post("/api/chats", json={"project_id": project["id"]})
+        assert response.status_code == 409 and "Shared project folder" in response.text
+        git(repo, "rm", ".gitattributes")
+        git(repo, "update-index", "--add", "--cacheinfo", "160000", git(repo, "rev-parse", "HEAD"), "module")
+        git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "Add gitlink")
+        response = http.post("/api/chats", json={"project_id": project["id"]})
+        assert response.status_code == 409 and "Shared project folder" in response.text
+        http.patch("/api/projects/" + project["id"], json={"chat_worktrees": False}).raise_for_status()
+        assert not post(http, "/chats", {"project_id": project["id"]}).get("worktree")
+
+
 def test_wrong_branch_blocks_run_and_inspection_without_fallback(repo, tmp_path):
     runtime = Runtime()
     with client(tmp_path / "store", runtime) as http:
@@ -82,6 +99,19 @@ def test_wrong_branch_blocks_run_and_inspection_without_fallback(repo, tmp_path)
         assert not runtime.calls
         assert not (repo / "example.py").exists()
         assert http.get(f"/api/projects/{project['id']}/files", params={"chat_id": chat["id"]}).status_code == 409
+
+
+def test_branch_may_advance_but_cannot_disappear(repo, tmp_path):
+    with client(tmp_path / "store", Runtime()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        work = Path(chat["worktree"]["path"])
+        url = "/api/projects/" + project["id"] + "/files"
+        params = {"chat_id": chat["id"]}
+        git(work, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Advance")
+        assert http.get(url, params=params).is_success
+        git(work, "update-ref", "-d", "refs/heads/" + chat["worktree"]["branch"])
+        assert http.get(url, params=params).status_code == 409
 
 
 def test_opt_out_and_existing_chats_keep_their_folder(repo, tmp_path):

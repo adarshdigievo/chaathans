@@ -1057,8 +1057,8 @@ function ReviewReport({peer, messages, final, targeted, details, chat, providerL
   </div>;
 }
 
-export const Prose = memo(function Prose({ children, run, chatId, projectId, messageId, copyCode }: {
-  children:string; run?:Run; chatId?:string; projectId?:string; messageId?:string; copyCode?:boolean;
+export const Prose = memo(function Prose({ children, run, chatId, projectId, messageId, worktreeChatId, copyCode }: {
+  children:string; run?:Run; chatId?:string; projectId?:string; messageId?:string; worktreeChatId?:string; copyCode?:boolean;
 }) {
   return (
     <div className="markdown">
@@ -1067,7 +1067,7 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
         components={{
           ...(copyCode && {pre: ResponseCodeBlock}),
           img: ({ alt, src }) => typeof src === "string" && (chatId || projectId)
-            ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
+            ? <PreviewLink image href={src} run={run} chatId={chatId} projectId={projectId} worktreeChatId={worktreeChatId} messageId={messageId}>{alt || "Reported image"}</PreviewLink>
             : <em>{alt || "Image attachment"}</em>,
           a: ({ href, children, node }) => {
             // Keep each image's own preview and download outside the link.
@@ -1078,7 +1078,7 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
               else child.children.forEach(visit);
             }
             node?.children.forEach(visit);
-            const destination = {href,run,chatId,projectId,messageId};
+            const destination = {href,run,chatId,projectId,messageId,worktreeChatId};
             if (!images.length || (!chatId && !projectId)) return <PreviewLink {...destination}>{children}</PreviewLink>;
             return <>{children}{href && !images.includes(href) &&
               <PreviewLink {...destination} actionOnly>Open link</PreviewLink>}</>;
@@ -1090,7 +1090,7 @@ export const Prose = memo(function Prose({ children, run, chatId, projectId, mes
     </div>
   );
 }, (a, b) => a.children === b.children && a.chatId === b.chatId && a.projectId === b.projectId &&
-  a.messageId === b.messageId && a.copyCode === b.copyCode && a.run?.id === b.run?.id && a.run?.updated_at === b.run?.updated_at);
+  a.worktreeChatId === b.worktreeChatId && a.messageId === b.messageId && a.copyCode === b.copyCode && a.run?.id === b.run?.id && a.run?.updated_at === b.run?.updated_at);
 
 export function Transcript({
   detail,
@@ -1486,7 +1486,8 @@ export function Transcript({
           }) : [];
           const agentText = m.role === "assistant" && <Prose run={r} chatId={detail.id} projectId={detail.project_id || undefined}
             messageId={m.sourceId ?? m.id} copyCode={finishedReply}>{m.content}</Prose>;
-          const userBody = <><ReviewedMessage text={m.content} chatId={detail.id} refs={m.image_refs} render={value=><Prose projectId={detail.project_id || undefined} messageId={m.id}>{value}</Prose>}/>
+          const userBody = <><ReviewedMessage text={m.content} chatId={detail.id} refs={m.image_refs} render={value=><Prose projectId={detail.project_id || undefined}
+            worktreeChatId={detail.worktree ? detail.id : undefined} messageId={m.id}>{value}</Prose>}/>
                  {!!m.attachments?.length && <ul className="message-files" aria-label="Attached files">{m.attachments.map(file=>{
                    const href="/api/chats/"+encodeURIComponent(detail.id)+"/files/"+encodeURIComponent(file.id);
                    return <li key={file.id}>{file.kind==="image" && <AttachmentPreview src={href} title={file.name}/>}

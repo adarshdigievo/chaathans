@@ -238,7 +238,7 @@ function ChangePreview({ result, path, scope, comparison, onDraft }: {
 }
 
 export function ProjectDiffSurface({ project, initialPath = "", onDraft }: SurfaceProps & {onDraft?: Discuss}) {
-  return project ? <GitDiff key={project.id + ":" + initialPath} project={project} initialPath={initialPath} onDraft={onDraft}/> : <NoProject />;
+  return project ? <GitDiff key={JSON.stringify([project.id,project.worktree_chat_id,initialPath])} project={project} initialPath={initialPath} onDraft={onDraft}/> : <NoProject />;
 }
 function GitDiff({ project, initialPath, onDraft }: { project: Project; initialPath: string; onDraft?: Discuss }) {
   const position = useContext(InspectorPosition);

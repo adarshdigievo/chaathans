@@ -241,7 +241,8 @@ html {
   .with-inspector {
     /* Subtract the dock and its 8px splitter, even at extreme zoom. */
     --heading-gap: max(0px, var(--caption-width) - var(--inspector-width) - 8px);
-    /* Compact Side chat keeps a menu next to the close button. */
+    /* Detail views and compact Side chat keep a menu next to the close button. */
+    .inspector-header:has(.inspector-tools > .surface-menu-wrap) { --row-tools: 44px; }
     @container inspector-frame (max-width: 450px) {
       .inspector-header:has(.side-chat-switcher) { --row-tools: 44px; }
     }

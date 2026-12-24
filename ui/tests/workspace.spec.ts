@@ -4375,6 +4375,31 @@ test("file links and image previews stay in the chat checkout", async ({page, wo
   await writeFile(join(checkout,"README.md"),"[See figure](figure.png)");
   const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
   await writeFile(join(checkout,"figure.png"),Buffer.from(png,"base64"));
+  await writeFile(join(checkout,"linked.png"),Buffer.from(png,"base64"));
+  await writeFile(join(folder,"figure.png"),"different project contents");
+  const api = new URL("/api/",page.url()).href;
+  const message = await page.request.post(api+"chats/"+chat.id+"/messages", {
+    data:{content:"![Chat image](figure.png) [Open figure](linked.png)",provider:"test"}
+  });
+  expect(message.ok()).toBeTruthy();
+  await page.goto(workspace.url+"#/chat?id="+chat.id);
+  await page.reload();
+  const preview = page.getByRole("button",{name:"Preview Chat image"}).locator("img");
+  await expect(preview).toHaveAttribute("src",new RegExp("chat_id="+chat.id));
+  const linked = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/screenshot") && r.url().includes("linked.png"));
+  await page.getByRole("button",{name:"Open figure",exact:true}).click();
+  const opened = await linked;
+  expect(new URL(opened.url()).searchParams.get("chat_id")).toBe(chat.id);
+  expect(opened.ok()).toBeTruthy();
+  await page.request.patch(api+"projects/"+project.id,{data:{chat_worktrees:false}});
+  const shared = await (await page.request.post(api+"chats",{data:{project_id:project.id}})).json();
+  await writeFile(join(folder,"shared.png"),Buffer.from(png,"base64"));
+  await page.request.post(api+"chats/"+shared.id+"/messages",{data:{content:"![Shared image](shared.png)",provider:"test"}});
+  await page.goto(workspace.url+"#/chat?id="+shared.id);
+  await page.reload();
+  const sharedPreview = page.getByRole("button",{name:"Preview Shared image"}).locator("img");
+  await expect(sharedPreview).toHaveAttribute("src",/shared\.png/);
+  expect(await sharedPreview.getAttribute("src")).not.toContain("chat_id=");
   const files = workspace.url+"#/files?project="+project.id+"&chat="+chat.id;
   await page.goto(files+"&path=rows.txt&line=2");
   const source = page.getByLabel("File contents");
@@ -4384,6 +4409,13 @@ test("file links and image previews stay in the chat checkout", async ({page, wo
   await page.getByRole("link",{name:"Previous lines"}).click();
   await source.getByRole("link",{name:"Link to line 3",exact:true}).click();
   await expect(source.locator("mark")).toHaveText("chat line 3");
+  const changes = () => page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/changes"));
+  const fromHeader = changes();
+  await page.getByRole("button",{name:"Open project diff",exact:true}).click();
+  expect(new URL((await fromHeader).url()).searchParams.get("chat_id")).toBe(chat.id);
+  const fromRoute = changes();
+  await page.goto(workspace.url+"#/changes?project="+project.id+"&chat="+chat.id);
+  expect(new URL((await fromRoute).url()).searchParams.get("chat_id")).toBe(chat.id);
   await page.goto(files+"&path=README.md");
   const image = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/screenshot"));
   await page.getByRole("button",{name:"See figure"}).click();

@@ -508,6 +508,14 @@ export function App() {
   // A project opened from another window can arrive before the next workspace snapshot.
   const activeProjectId = chat ? chat.project_id || undefined : route.project;
   const project = data?.projects.find(p => p.id === activeProjectId);
+  const checkoutId = route.view === "files" || route.view === "changes" ? route.chat : undefined;
+  const toolChat = checkoutId
+    ? data?.chats.find(c => c.id === checkoutId && c.project_id === project?.id && c.worktree?.project_id === project?.id)
+    : chat;
+  // A stale or mismatched link must never give shell access to the shared checkout.
+  const toolProject = project && toolChat?.worktree
+    ? {...project, path:toolChat.worktree.path, worktree_chat_id:toolChat.id}
+    : checkoutId ? undefined : project;
   const pullRequests = usePullRequests(chat?.id, project?.id);
   const newDraftScope = "new-" + (activeProjectId || "general");
   const composerScope = route.view === "chat" ? route.id! : newDraftScope;
@@ -875,7 +883,7 @@ export function App() {
   }
   function appendProjectDraft(text: string) {
     if (!project) return;
-    const existing = route.view === "chat" && chat?.project_id === project.id && !chat.archived ? chat : undefined;
+    const existing = toolChat?.project_id === project.id && !toolChat.archived ? toolChat : undefined;
     if (existing) return appendChatDraft(existing.id, text);
     if (route.view !== "new") go({ view: "new", project: project.id });
     setSeed({ key: Date.now(), text, appendTo: "new-" + project.id });
@@ -1212,7 +1220,7 @@ export function App() {
             {prefs && <AvailabilityButton compact preferences={prefs} open={() => openDialog("availability")}/>}
             </HeaderActions>
             {/* A temporary workspace inspector would close when the chat snapshot arrives. */}
-            {(route.view !== "chat" || chat) && <WorkspaceSurfaces key={chat?.worktree ? chat.id : project?.id || chat?.id || "workspace"}
+            {(route.view !== "chat" || chat) && <WorkspaceSurfaces key={toolProject?.worktree_chat_id || toolProject?.id || chat?.id || "workspace"}
               sideChatRequest={chat && sideChatRequest?.parentId === chat.id ? sideChatRequest : undefined}
               sideChat={chat && !chat.archived && !chat.parent_chat_id ? <SideChat key={chat.id} parent={chat} data={data} refresh={sync}
                 request={sideChatRequest?.parentId === chat.id ? sideChatRequest : undefined}
@@ -1220,10 +1228,13 @@ export function App() {
               launchProjectShell={launchProjectShell} terminalNotice={terminalNotice}
               onDraft={appendProjectDraft} browserProfile={prefs?.browser_profile}
               pageSurface={route.view === "files" ? "Files" : route.view === "changes" ? "Diff" : undefined}
-              showBesideOverview={() => { if (project) go({view:"project",project:project.id}); }}
+              showBesideOverview={() => {
+                if (toolProject?.worktree_chat_id) go({view:"chat",id:toolProject.worktree_chat_id});
+                else if (toolProject) go({view:"project",project:toolProject.id});
+              }}
               newDraft={route.view === "new"}
-              project={project && chat?.worktree ? {...project, path:chat.worktree.path, worktree_chat_id:chat.id} : project}
-              chatId={chat?.archived ? undefined : chat?.id} chats={visibleChats} refresh={sync} runs={detail?.id === chat?.id && detail ? detail.runs : data.runs} />}
+              project={toolProject}
+              chatId={toolChat?.archived ? undefined : toolChat?.id} chats={visibleChats} refresh={sync} runs={detail?.id === chat?.id && detail ? detail.runs : data.runs} />}
           </div>
         </div>
         {showTopTabs && <OpenProjectTabs data={data} project={project} chat={chat} route={route} go={go} refresh={sync} notify={setToast}
@@ -1364,7 +1375,7 @@ export function App() {
             )}
             {(route.view === "files" || route.view === "changes") && <section className="page project-surface-page">
               <h1>{route.view === "files" ? "Files" : "Changes"}</h1>
-              {route.view === "files" ? <ProjectFilesSurface project={project && route.chat ? {...project,worktree_chat_id:route.chat} : project} initialPath={route.path} initialLine={route.line}/> : <ProjectDiffSurface project={project} onDraft={appendProjectDraft}/>}
+              {route.view === "files" ? <ProjectFilesSurface project={toolProject} initialPath={route.path} initialLine={route.line}/> : <ProjectDiffSurface project={toolProject} onDraft={appendProjectDraft}/>}
             </section>}
             {route.view === "watches" && (
               route.chat && !scheduleChat ? <Empty icon={CalendarClock} title="Chat unavailable"/> :
