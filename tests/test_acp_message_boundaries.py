@@ -232,7 +232,7 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     assert not any("private" in event.get("text", "") for event in events)
 
 
-@pytest.mark.parametrize("ending", ["second", "failure"])
+@pytest.mark.parametrize("ending", ["second", "failure", "continued_failure"])
 def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -243,8 +243,9 @@ def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path
 
     async def request(*args, **kwargs):
         last = ("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
-                if ending == "failure" else ending)
-        for text in ("First", "Info: Request failed due to a transient API error. Retrying...", " ", last):
+                if ending != "second" else ending)
+        continuation = " the file." if ending == "continued_failure" else " "
+        for text in ("First", "Info: Request failed due to a transient API error. Retrying...", continuation, last):
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})
@@ -252,7 +253,7 @@ def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if ending == "failure":
+    if ending != "second":
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
         assert not any("private" in event.get("text", "") for event in events)
@@ -310,6 +311,7 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     ("Er", "ror: Failed to get response from the AI model; ", "retried 5 times Last error: 502 private"),
     ("Error: Execution failed: Failed to get response from the AI model; retried 5 times ",
      "(total retry wait time: 2 seconds) Last error: 502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times ", None, "Last error: 502 private"),
     ("Error: ", "this is ordinary prose"),
     ("E",),
 ])
@@ -323,6 +325,11 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
 
     async def request(*args, **kwargs):
         for text in ("Info: Request failed due to a transient API error. Retrying...", *parts):
+            if text is None:
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "usage_update", "used": 12, "size": 1000,
+                }})
+                continue
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})
@@ -333,7 +340,7 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
     if "private" in parts[-1]:
         with pytest.raises(AgentError, match="HTTP 502.*5 retries"):
             asyncio.run(session.request_prompt([]))
-        assert [event["type"] for event in events] == ["notice"]
+        assert [event["type"] for event in events] == (["notice", "usage"] if None in parts else ["notice"])
         assert not session.text
     else:
         asyncio.run(session.request_prompt([]))

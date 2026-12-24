@@ -1541,8 +1541,11 @@ class Session:
         if parts is self.text:
             # Late deltas for a known ID belong to its existing answer.
             if not continuing_message:
+                # A trailing untagged fragment can still belong to the answer
+                # that began before the retry notice.
+                if named or not parts or self.after_progress or self.pending_retry_error:
+                    self.copilot_retrying = False
                 self.pending_retry_error = None
-                self.copilot_retrying = False
             self.after_progress = False
         parts.append(text)
         await self.emit({**event, "text": text})
@@ -1607,7 +1610,7 @@ class Session:
             return
         if not self.emit:
             return
-        if self.retry_prefix and (kind != "agent_message_chunk" or update.get("messageId")):
+        if self.retry_prefix and kind != "usage_update" and (kind != "agent_message_chunk" or update.get("messageId")):
             await self.flush_retry_prefix()
         if kind == "agent_message_chunk":
             block = update.get("content", {})
