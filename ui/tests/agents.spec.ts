@@ -1776,6 +1776,12 @@ test("an existing PR edit shows its target and the checkout where Apply saved it
   await expect(settings).toContainText("Finish or stop this chat’s active work");
   await expect(settings.getByRole("button",{name:"Review approval",exact:true})).toHaveCount(0);
   writer.status = "completed";
+  approval.status = "preparing";
+  await page.reload();
+  await page.getByRole("button",{name:"Chat settings",exact:true}).click();
+  await expect(settings.getByRole("button",{name:"Archive chat"})).toBeDisabled();
+  await expect(settings).toContainText("Resolve the pending approval");
+  approval.status = "pending";
   await page.reload();
   await page.getByRole("button",{name:"Chat settings",exact:true}).click();
   await expect(settings).toContainText("Resolve the pending approval");
@@ -8418,8 +8424,12 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:156px!important; }"; });
   await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(156);
   await expect(dots.nth(1)).toBeFocused();
+  await dots.last().focus();
+  await expect(nav.getByRole("tooltip")).toContainText("Turn 250 of 250");
   await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:536px!important; }"; });
   await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(536);
+  await expect(dots.last()).toBeFocused();
+  await expect(nav.getByRole("tooltip")).toContainText("Turn 250 of 250");
   await dots.nth(2).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu",{name:"Choose a turn"})).toBeVisible();
@@ -8505,6 +8515,12 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await expect(dots.nth(-2)).toHaveAttribute("aria-current","location");
   await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
   await expect(transcript.getByRole("button",{name:"Show newer messages"})).toHaveCount(0);
+  // The next chat poll brings in older prompts ahead of the focused turn.
+  await dots.last().focus();
+  messages.unshift({...messages[0], id:"earlier-prompt", content:"Earlier question"});
+  await expect(dots.last()).toHaveAttribute("aria-label", /^Turn 251 of 251/, {timeout:12000});
+  await expect(dots.last()).toBeFocused();
+  await expect(nav.getByRole("tooltip")).toContainText("Check release 250");
 });
 
 test("compact mode right-aligns PR badges and reveals project actions on hover and focus", async ({page,workspace}, info) => {

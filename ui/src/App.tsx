@@ -865,7 +865,7 @@ export function App() {
   }
   const archiveBusy = chat && data.runs.some(r => r.chat_id === chat.id && activeRun(r));
   const approvalBlocksArchive = chat && !archiveBusy && data.approvals.some(a =>
-    a.chat_id === chat.id && ["pending","unconfirmed","checking","applying","sending"].includes(a.status));
+    a.chat_id === chat.id && ["preparing","pending","unconfirmed","checking","applying","sending"].includes(a.status));
   const blockingApproval = approvalBlocksArchive && chatSignal?.pending.find(item => item.kind === "approval" || item.kind === "experiment");
   const archiveBlock = chat && (
     archiveBusy ? "Finish or stop this chat’s active work before archiving." :

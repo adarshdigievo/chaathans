@@ -252,8 +252,13 @@ def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path
 
 def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_path, monkeypatch):
     calls = []
+    elapsed = 0
+    monkeypatch.setattr(auto_archive, "monotonic", lambda: elapsed, raising=False)
 
     def read(path):
+        nonlocal elapsed
+        if not calls:
+            elapsed += 30
         calls.append(path)
         raise github_inbox.AccountError("Rate limited", retry_after=900, status="rate_limited")
 
@@ -268,6 +273,7 @@ def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_pat
         now = datetime.now(UTC)
         asyncio.run(auto_archive.daily(store, now.isoformat()))
         assert store.setting("archive-checked-merged", None) == previous
+        assert datetime.fromisoformat(store.setting("archive-retry-at", None)) >= now + timedelta(seconds=930)
         assert http.get("/api/auto-archive?details=true").json() == {"matches": [], "incomplete": True}
         asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=5)).isoformat()))
         assert len(calls) == 1 and not store.get("chat", chat["id"])["archived"]

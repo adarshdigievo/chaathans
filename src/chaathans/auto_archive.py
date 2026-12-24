@@ -5,6 +5,8 @@ import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
+from math import ceil
+from time import monotonic
 
 from . import chat_lifecycle, github_inbox, native_history, native_pull_requests, pull_requests, watch_chats
 from .github_source import SourceError
@@ -208,6 +210,7 @@ def final_links(chats, projects):
 
 async def scan(store, stamp, ids=None, *, due=None):
     """Return candidates and retry seconds. None means the entire snapshot changed."""
+    started = monotonic()
     saved = rules(store)
     settings = saved if due is None else saved.model_copy(update={k: k in due for k in ("inactive", "merged")})
     if not (settings.inactive or settings.merged):
@@ -240,7 +243,9 @@ async def scan(store, stamp, ids=None, *, due=None):
         for ref, (when, delay, limited) in zip(batch, times):
             pause |= limited
             merged[ref] = when
-            retry = max(retry, delay)
+            # Delays apply from receipt of the response, even late in a sweep.
+            if delay:
+                retry = max(retry, delay + ceil(monotonic() - started))
         if pause or rules(store) != saved:
             break
     if pause:

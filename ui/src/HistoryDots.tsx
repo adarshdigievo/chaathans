@@ -21,10 +21,10 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
 }) {
   const [height,setHeight] = useState(0);
   const [active,setActive] = useState(0);
-  const [preview,setPreview] = useState<number | null>(null);
+  const [preview,setPreview] = useState<string | null>(null);
   const [menu,setMenu] = useState<{anchor:MenuAnchor; items:Message[]; offset:number} | null>(null);
   const nav = useRef<HTMLElement>(null);
-  const focused = useRef<{button:HTMLButtonElement; offset:number} | null>(null);
+  const focused = useRef<{button:HTMLButtonElement; id:string} | null>(null);
   const chosen = useRef<{id:string; top?:number} | null>(null);
   useLayoutEffect(() => {
     if (preview === null || menu) return;
@@ -45,12 +45,13 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
 
   useLayoutEffect(() => {
     // On regrouping, a focused dot or the trigger of an open menu can vanish.
-    const offset = menu?.offset ?? focused.current?.offset;
-    if (offset === undefined) return;
+    const anchor = menu?.items[0]?.id ?? focused.current?.id;
+    if (anchor === undefined) return;
+    const offset = prompts.findIndex(m => m.id === anchor);
     const index = ranges.findIndex(r => offset >= r.start && offset < r.end);
     const range = ranges[index];
     if (menu) {
-      if (menu.anchor.trigger.isConnected && range?.start === offset &&
+      if (menu.anchor.trigger.isConnected && menu.offset === offset && range?.start === offset &&
           range.end === offset+menu.items.length && menu.items.every((m,i)=>prompts[offset+i]?.id === m.id)) return;
       setMenu(null);
     } else if (focused.current?.button.isConnected || document.activeElement !== document.body) return;
@@ -107,7 +108,8 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
 
   if (prompts.length < 2 || height < 16 + row * Math.min(prompts.length,3)) return null;
   const selected = ranges.findIndex(r => active >= r.start && active < r.end);
-  const tip = preview == null ? undefined : ranges[preview];
+  const previewIndex = ranges.findIndex(r => prompts[r.start].id === preview);
+  const tip = ranges[previewIndex];
   function jump(id:string) {
     setMenu(null);
     setPreview(null);
@@ -140,12 +142,13 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
       const single = first+1 === after;
       const label = single ? "Turn "+(first+1)+" of "+prompts.length+" · "+excerpt(prompts[first])
         : "Turns "+(first+1)+"–"+after+" of "+prompts.length;
-      return <button key={first} type="button" className="history-dot" aria-label={label}
+      const id = prompts[first].id;
+      return <button key={id} type="button" className="history-dot" aria-label={label}
         aria-controls={transcriptId} aria-current={i === selected ? "location" : undefined}
-        aria-haspopup={single ? undefined : "menu"} aria-expanded={single ? undefined : menu?.offset === first}
+        aria-haspopup={single ? undefined : "menu"} aria-expanded={single ? undefined : menu?.items[0]?.id === id}
         tabIndex={i === Math.max(0,selected) ? 0 : -1}
-        onPointerEnter={e => { if (e.pointerType !== "touch") setPreview(i); }}
-        onFocus={e => { focused.current = {button:e.currentTarget,offset:first}; setPreview(i); }}
+        onPointerEnter={e => { if (e.pointerType !== "touch") setPreview(id); }}
+        onFocus={e => { focused.current = {button:e.currentTarget,id}; setPreview(id); }}
         onBlur={e => { if (e.currentTarget.isConnected) focused.current = null; setPreview(null); }}
         onClick={e => {
           if (single) { jump(prompts[first].id); return; }
@@ -154,7 +157,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
         }}/>;
     })}
     {tip && !menu && <div className="history-preview" role="tooltip"
-      style={{top:Math.max(58,Math.min(height-58,height/2+((preview ?? 0)-(ranges.length-1)/2)*Math.min(row === 44 ? 44 : 32,(height-16)/ranges.length)))}}>
+      style={{top:Math.max(58,Math.min(height-58,height/2+(previewIndex-(ranges.length-1)/2)*Math.min(row,(height-16)/ranges.length)))}}>
       <strong>{tip.start+1 === tip.end ? "Turn "+tip.end : "Turns "+(tip.start+1)+"–"+tip.end} of {prompts.length}</strong>
       <span>{excerpt(prompts[tip.start])}</span>
       {tip.start+1 < tip.end && <small>Choose a turn…</small>}
