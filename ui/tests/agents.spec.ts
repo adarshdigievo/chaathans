@@ -8410,6 +8410,11 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   const message = (n:number) => transcript.locator('[data-message-id="archived-'+n+'"]');
   await expect(message(499)).toBeInViewport();
   expect(await dots.count()).toBeLessThan(32);
+  const frameSize = await page.addStyleTag({content:".transcript-scroll { flex:none!important; height:536px!important; }"});
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(536);
+  const targetHeight = await page.evaluate(() => matchMedia("(pointer:coarse), (hover:none)").matches ? 44 : 32);
+  expect(await dots.first().evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(targetHeight);
+  await frameSize.evaluate(el => el.remove());
   // A swipe beginning on a dot must pan the transcript, including on touch screens.
   if (page.context().browser()?.browserType().name() === "chromium") {
     const cdp = await page.context().newCDPSession(page);
