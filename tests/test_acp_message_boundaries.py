@@ -253,6 +253,58 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     assert not any("private" in event.get("text", "") for event in events)
 
 
+def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path):
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+
+    async def attempt(chunks, recover=False, first=None):
+        session = Session("copilot", tmp_path, tmp_path, True, False, {})
+        session.id = "qa"
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        async def request(*args, **kwargs):
+            for text in chunks:
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                }})
+            if recover:
+                for kind, text in (("agent_thought_chunk", "Thinking"), ("agent_message_chunk", "Clean answer")):
+                    await session.notify("session/update", {"sessionId": session.id, "update": {
+                        "sessionUpdate": kind, "content": {"type": "text", "text": text},
+                    }})
+            return {"stopReason": "end_turn"}
+
+        session.emit = emit
+        session.conn = SimpleNamespace(request=request, prompt_open=True)
+        if recover:
+            await session.request_prompt([])
+            assert "".join(session.text) == "Clean answer"
+        else:
+            with pytest.raises(AgentError, match="HTTP 502"):
+                await session.request_prompt([])
+            if first:
+                assert events.pop(0)["text"] == first
+            assert events == [{"type": "notice", "text": notice}]
+            assert "".join(session.text) == (first or "")
+
+    async def run():
+        await attempt((notice, "    ", failure.split("Last error:")[0]), recover=True)
+        for i in range(1, len(notice)):
+            await attempt((notice[:i], notice[i:], failure))
+        for diagnostic in (failure, failure.replace("times Last", "times (total retry wait time: 14.65 seconds) Last")):
+            for i in range(1, len(diagnostic)):
+                await attempt((notice, diagnostic[:i], diagnostic[i:]))
+            await attempt((*notice, *diagnostic))
+        for first in ("I", "E"):
+            await attempt((first, notice, failure), first=first)
+            await attempt((first, *notice, failure), first=first)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("ending", ["second", "failure", "continued_failure"])
 def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -284,7 +336,10 @@ def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path
         assert "".join(e["text"] for e in events if e["type"] == "delta") == "First second"
 
 
-@pytest.mark.parametrize("case", ["indent", "no_space", "retry_boundary", "continuation_space", "quoted_prefix"])
+@pytest.mark.parametrize("case", [
+    "indent", "no_space", "retry_boundary", "continuation_space", "quoted_prefix", "quoted_line",
+    "same_message", "manual", "same_message_failure",
+])
 def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -300,10 +355,23 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
         }})
 
     async def request(*args, **kwargs):
-        if case == "quoted_prefix":
+        if case in {"quoted_prefix", "quoted_line"}:
             await chunk("Here is the log:\n")
-            await chunk("Error: Execution failed:")
-            await chunk(" command not found")
+            if case == "quoted_line":
+                await chunk("Error: Execution failed: command not found")
+            else:
+                await chunk("Error: Execution failed:")
+                await chunk(" command not found")
+        elif case in {"same_message", "manual", "same_message_failure"}:
+            await chunk("First ", "a")
+            await chunk("Info: Request failed due to a transient API error. Retrying...")
+            if case == "manual":
+                await chunk("Error: Failed to get response from the AI model; retried manually and it worked.")
+            else:
+                await chunk("E")
+                await chunk("very" if case == "same_message" else "!", "a")
+                await chunk("thing passed." if case == "same_message" else
+                            "rror: Failed to get response from the AI model; retried 5 times Last error: 502 private")
         elif case in {"indent", "no_space"}:
             await chunk("    Error: Execution failed: example" if case == "indent" else "Error: Execution failed:example")
             await chunk(" is an example.")
@@ -321,14 +389,25 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case == "same_message_failure":
+        with pytest.raises(AgentError, match="HTTP 502"):
+            asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "First !"
+        assert not any("private" in event.get("text", "") for event in events)
+        return
     asyncio.run(session.request_prompt([]))
     if case == "retry_boundary":
         assert events[-1]["new_message"] is True
         assert "".join(session.text) == "second"
     elif case == "continuation_space":
         assert "".join(session.text) == "First second"
-    elif case == "quoted_prefix":
+    elif case in {"quoted_prefix", "quoted_line"}:
         assert "".join(session.text) == "Here is the log:\nError: Execution failed: command not found"
+    elif case == "same_message":
+        assert "".join(session.text) == "First Everything passed."
+        assert "".join(e["text"] for e in events if e["type"] == "delta") == "First Everything passed."
+    elif case == "manual":
+        assert "".join(session.text).endswith("retried manually and it worked.")
     else:
         assert "".join(session.text).endswith("example is an example.")
 
@@ -343,6 +422,7 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     ("Error: Failed to get response from the AI model; retried 5 times Last error: 502", " ", "private"),
     ("Error: Failed to get response from the AI model; retried 5 times Last error: 502 pri", "vate"),
     ("    ", "indented answer"),
+    ("Error: Failed to get response from the AI model; retried 5 times ", "and it worked."),
     ("\n", "Info: Response was interrupted due to a server error.",
      "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"),
     ("Error: ", "this is ordinary prose"),

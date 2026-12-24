@@ -40,9 +40,41 @@ def retry_failure_prefix(text):
     part = text.lstrip()
     for start in ("Error: ", "Error: Execution failed: "):
         prefix = start + "Failed to get response from the AI model; retried "
-        if prefix.startswith(part) or (part.startswith(prefix) and "Last error: " not in part.rstrip()):
+        if prefix.startswith(part):
             return True
+        if part.startswith(prefix) and "Last error: " not in part.rstrip():
+            # The provider always reports a numeric count. Ordinary answers
+            # such as "retried manually" must not become terminal failures.
+            count = re.match(r"[0-9]+", part[len(prefix):])
+            if count:
+                tail = part[len(prefix) + count.end():]
+                if " times".startswith(tail):
+                    return True
+                unit = re.match(r" times? ", tail)
+                if not unit:
+                    return False
+                tail = tail[unit.end():]
+                if tail.startswith("("):
+                    wait = "(total retry wait time: "
+                    if wait.startswith(tail):
+                        return True
+                    duration = re.match(r"\(total retry wait time: [\d.]+", tail)
+                    if not duration:
+                        return False
+                    tail = tail[duration.end():]
+                    if " second) ".startswith(tail) or " seconds) ".startswith(tail):
+                        return True
+                    unit = re.match(r" seconds?\) ", tail)
+                    if not unit:
+                        return False
+                    tail = tail[unit.end():]
+                return "Last error: ".startswith(tail)
     return False
+
+
+def truncated_retry_failure(text):
+    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried [0-9]+ times?(\s|$)",
+                    text.lstrip())
 
 
 class ResponseFailure:
@@ -75,7 +107,7 @@ def response_failure(text):
     """Copilot can send a terminal provider error as text and then signal end_turn."""
     match = re.fullmatch(
         r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (\d+) times?"
-        r"(?: \(total retry wait time: [\d.]+ seconds?\))? Last error: (.+)", text.strip(), re.S,
+        r"(?: \(total retry wait time: [\d.]+ seconds?\))? Last error: (.+)", text.lstrip(), re.S,
     )
     if match:
         error = ResponseFailure(match[1])

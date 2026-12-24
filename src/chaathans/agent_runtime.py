@@ -1068,6 +1068,7 @@ class Session:
         self.pending_retry_error = None
         self.retry_prefix = ""
         self.retry_indents = {}
+        self.retry_deltas = []
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1508,18 +1509,37 @@ class Session:
             self.copilot_retrying = False
             self.retry_prefix = ""
             self.retry_indents.clear()
+            self.retry_deltas.clear()
+
+    async def replay_retry_chunks(self, text=""):
+        # Same-message deltas can interleave an untagged prefix. Keep them in
+        # arrival order if it is prose, or emit only the deltas for a diagnostic.
+        start = 0
+        for offset, message_id, delta in self.retry_deltas:
+            if text and offset > start:
+                await self.append_message_chunk(text[start:offset], None, False)
+            await self.append_message_chunk(delta, message_id, True)
+            start = offset
+        self.retry_deltas.clear()
+        if text[start:]:
+            await self.append_message_chunk(self.retry_indents.pop(None, "") + text[start:], None, False)
+
+    def mark_response_failure(self, error):
+        self.pending_retry_error = error
+        self.retry_indents.clear()
+        self.after_progress = False
 
     async def flush_retry_prefix(self):
         if self.retry_prefix:
             text, self.retry_prefix = self.retry_prefix, ""
+            from . import copilot_adapter
             if ((text.startswith("Error: Execution failed: ")
                  and (self.copilot_retrying or not self.text or self.after_progress))
-                    or text.lstrip().startswith("Error: Failed to get response from the AI model; retried ")):
-                from .copilot_adapter import ResponseFailure
-                self.pending_retry_error = ResponseFailure()
-                self.after_progress = False
-            elif text.strip():
-                await self.append_message_chunk(self.retry_indents.pop(None, "") + text, None, False)
+                    or copilot_adapter.truncated_retry_failure(text)):
+                self.mark_response_failure(copilot_adapter.ResponseFailure())
+                await self.replay_retry_chunks()
+            else:
+                await self.replay_retry_chunks(text)
 
     async def append_message_chunk(self, text, message_id, continuing_message):
         named = isinstance(message_id, str) and bool(message_id)
@@ -1637,9 +1657,22 @@ class Session:
                     self.pending_retry_error.consume(text)
                     self.record_progress()
                     return
-                joined_prefix = bool(self.retry_prefix) and not named
-                if joined_prefix:
-                    text, self.retry_prefix = self.retry_prefix + text, ""
+                if self.retry_prefix and named and message_id == self.current_message_id:
+                    self.retry_deltas.append((len(self.retry_prefix), message_id, text))
+                    self.record_progress()
+                    return
+                if self.retry_prefix and not named:
+                    from . import copilot_adapter
+                    combined = self.retry_prefix + text
+                    notice = copilot_adapter.RETRY_NOTICE
+                    # A short answer (even "I") can itself resemble the start
+                    # of a notice. Reconsider a fresh prefix at this boundary.
+                    if ((notice.startswith(text) or text.strip() == notice)
+                            and not notice.startswith(combined.lstrip())
+                            and not copilot_adapter.retry_failure_prefix(combined)):
+                        await self.flush_retry_prefix()
+                    else:
+                        text, self.retry_prefix = combined, ""
                 # A pending failure keeps late fragments with their old message.
                 # A retry notice alone does not erase a tool or thought boundary.
                 same_block = (not self.after_progress or message_id != self.current_message_id
@@ -1681,27 +1714,31 @@ class Session:
                     # before retry notices were added. They need no preceding notice.
                     execution_failure = text.startswith("Error: Execution failed: ")
                     if error and (self.copilot_retrying or execution_failure):
-                        self.pending_retry_error = error
-                        self.retry_indents.clear()
-                        self.after_progress = False
+                        self.mark_response_failure(error)
+                        await self.replay_retry_chunks()
                         return
+                    part = text.lstrip()
                     if ("Error: Execution failed: ".startswith(text)
+                            or (part and len(part) < len(copilot_adapter.RETRY_NOTICE)
+                                and copilot_adapter.RETRY_NOTICE.startswith(part))
                             or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
                         return
-                    # In ongoing prose a split generic wrapper may be a quoted
-                    # log. A structured retry failure above is unambiguous.
+                    # In ongoing prose a generic wrapper may be a quoted log.
+                    # A structured retry failure above is unambiguous.
                     continuing = self.text and not self.after_progress
-                    if execution_failure and not (joined_prefix and continuing and not self.copilot_retrying):
-                        self.pending_retry_error = copilot_adapter.ResponseFailure()
-                        self.retry_indents.clear()
-                        self.after_progress = False
+                    if execution_failure and (self.copilot_retrying or not continuing):
+                        self.mark_response_failure(copilot_adapter.ResponseFailure())
+                        await self.replay_retry_chunks()
                         return
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
                         if text.strip() == copilot_adapter.RETRY_NOTICE:
                             self.copilot_retrying = True
+                        await self.replay_retry_chunks()
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
+                    await self.replay_retry_chunks(text)
+                    return
                 indent = self.retry_indents.pop(message_id if named else None, "")
                 await self.append_message_chunk(indent + text, message_id, continuing_message)
         elif kind == "agent_thought_chunk":
