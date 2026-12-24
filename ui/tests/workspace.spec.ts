@@ -1421,7 +1421,7 @@ test("Recent chats combines project and one-off activity, then restores the side
   await expect(recent).toHaveCount(0);
   await expect(sdkFolder).toHaveAttribute("aria-expanded", "false");
   await expect(nav.getByRole("heading", {name:"Contributor", exact:true})).toBeVisible();
-  await expect(nav.getByRole("group", {name:"One-off chats", exact:true}).getByRole("button", {name:"Plan upgrade"})).toBeVisible();
+  await expect(nav.getByRole("group", {name:"One-off chats", exact:true}).getByRole("button", {name:"Plan upgrade", exact:true})).toBeVisible();
   await expect.poll(state).toMatchObject({...preferences, sidebar_recent_chats:false});
   await toggle.click();
   const orderButton = nav.getByRole("button", {name:"Group and sort projects and chats"});
@@ -1537,9 +1537,9 @@ test("Recent chats folds automatic updates per project and PR while each convers
   await expect(group).toHaveAccessibleDescription(/Failed/);
   await expect(group.locator('[data-state="waiting"]')).toBeVisible();
   await expect(group.locator('[data-state="unread"]')).toBeVisible();
-  await expect(recent.getByRole("button", {name:/sam .*other\/sdk/})).toBeVisible();
+  await expect(recent.getByRole("button", {name:/^Comment .*sam .*other\/sdk/})).toBeVisible();
   await recent.getByRole("button", {name:"Show more chats (3)"}).click();
-  await expect(recent.getByRole("button", {name:/lee .*Other checkout/})).toBeVisible();
+  await expect(recent.getByRole("button", {name:/^Comment .*lee .*Other checkout/})).toBeVisible();
   await expect(recent.getByRole("button", {name:"My notes · Search SDK"})).toBeVisible();
   await recent.getByRole("button", {name:"Show more chats (1)"}).click();
   const trial = recent.getByRole("button", {name:"Experiment · Search SDK", exact:true});

@@ -6498,7 +6498,7 @@ test("a running chat shows elapsed time, reasoning and distinct tool calls befor
   const progress = timeline.getByRole("list", {name:"Run progress"});
   const working = timeline.getByText(/Working for .*s/);
   const header = page.locator(".workspace-heading");
-  const pin = page.getByRole("region", {name:"Pinned", exact:true}).getByRole("button", {name:chat.title});
+  const pin = page.getByRole("region", {name:"Pinned", exact:true}).getByRole("button", {name:chat.title, exact:true});
   await expect(pin).toHaveAccessibleDescription("In progress");
   await expect(pin.locator(".live-run-mark")).toBeVisible();
   await expect(header.getByRole("status").filter({hasText:"Working"})).toBeVisible();

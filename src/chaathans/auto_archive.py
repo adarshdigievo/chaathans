@@ -78,9 +78,22 @@ def active_chats(store, chats):
     # Reconciliation and freshness checks skip archived chats. Protect work
     # awaiting a reviewer or a remote decision even after its local run ends.
     result.update(row[0] for row in store.db.execute("""
-        SELECT json_extract(data,'$.chat_id') FROM github_task_sources
-        WHERE json_extract(data,'$.remote_kind') IN ('issue','pr')
-          AND json_extract(data,'$.github_resolved') IS NULL
+        SELECT json_extract(s.data,'$.chat_id') FROM github_task_sources s
+        WHERE json_extract(s.data,'$.remote_kind') IN ('issue','pr')
+          AND json_extract(s.data,'$.github_resolved') IS NULL
+          -- A paused inbox no longer reconciles completed PR reports. Let
+          -- reference() require a single PR and scan() verify its merge.
+          AND NOT EXISTS (
+              SELECT 1 FROM objects w JOIN objects c ON c.id=json_extract(s.data,'$.chat_id')
+              WHERE w.kind='watch' AND w.id=json_extract(s.data,'$.watch_id')
+                AND json_extract(w.data,'$.kind')='github_notifications'
+                AND json_extract(w.data,'$.enabled')=0
+                AND c.kind='chat' AND json_extract(c.data,'$.origin')='watch'
+                AND json_extract(c.data,'$.github_work_item') IS NULL
+                AND json_extract(s.data,'$.provider')='github-inbox'
+                AND json_extract(s.data,'$.remote_kind')='pr'
+                AND json_extract(s.data,'$.status')='completed'
+          )
         UNION ALL
         SELECT json_extract(data,'$.chat_id') FROM objects
         WHERE kind='approval' AND json_extract(data,'$.status')='preparing'

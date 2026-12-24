@@ -303,3 +303,39 @@ def test_project_change_aborts_daily_without_completing_inactivity(tmp_path, mon
         assert store.setting("archive-checked-inactive", None) == previous
         asyncio.run(auto_archive.daily(store, earlier(0)))
         assert store.get("chat", old["id"])["archived"]
+
+
+def test_paused_watch_requires_verified_merge_for_a_single_finished_pr(tmp_path, monkeypatch):
+    calls = []
+
+    def read(path):
+        calls.append(path)
+        return {"number": 8, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": "https://github.com/acme/api/pull/8"}, {}
+
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        watch = store.add("watch", kind="github_notifications", inbox_mode="maintainer", enabled=False, project_id=None)
+
+        def report(**fields):
+            chat = store.add("chat", origin="watch", title="PR", archived=False, project_id=None, created_at=earlier(50))
+            for number in fields.pop("numbers", [8]):
+                store.add("run", chat_id=chat["id"], watch_id=watch["id"], provider="github-inbox",
+                          origin="watch", status="completed", project_id=None, remote_kind="pr",
+                          subject_number=number, repository="acme/api", **fields)
+            return chat["id"]
+
+        single = report()
+        report(numbers=[8, 9])
+        other = report()
+        store.update("chat", other, sidebar_pinned=True, touch=False)
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+        assert http.get("/api/auto-archive").json() == [] and not calls
+        http.patch("/api/preferences", json={"auto_archive": {"merged": True}}).raise_for_status()
+        assert [m["id"] for m in http.get("/api/auto-archive").json()] == [single]
+        assert len(calls) == 1
+        store.update("watch", watch["id"], enabled=True)
+        assert post(http, "/auto-archive", [single])["archived"] == 0
+        store.update("watch", watch["id"], enabled=False)
+        assert post(http, "/auto-archive", [single])["archived"] == 1
