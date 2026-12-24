@@ -121,7 +121,16 @@ def protected(store, chat, active):
     if identifier in active:
         return True
     drafts = store.directory / "desktop" / "composer-drafts"
-    return any((drafts / f"{identifier}.{field}").is_file() for field in ("draft", "attachments"))
+    if any((drafts / f"{identifier}.{field}").is_file() for field in ("draft", "attachments")):
+        return True
+    # The desktop composer writes the literal JSON array [] when cleared.
+    # Preserve the chat if its reference selection cannot be verified.
+    try:
+        return (drafts / f"{identifier}.draft-context").read_bytes().strip() != b"[]"
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def eligible(store, settings, instant, chat, active, current):
@@ -268,8 +277,16 @@ async def daily(store, stamp):
     if retry is None or rules(store) != settings:
         return
     archive(store, stamp, targets)
-    if retry and "merged" in due:
-        store.set_setting("archive-sweep-retry", (instant + timedelta(seconds=retry)).isoformat())
-        due.remove("merged")
+    if "merged" in due:
+        # One unavailable PR must not make every linked chat poll all day.
+        # Respect GitHub's delay and back off repeated sweeps up to once a day.
+        if retry:
+            previous_delay = store.setting("archive-sweep-delay", 0)
+            delay = max(retry, min(86400, previous_delay * 2))
+            store.set_setting("archive-sweep-delay", delay)
+            store.set_setting("archive-sweep-retry", (instant + timedelta(seconds=delay)).isoformat())
+            due.remove("merged")
+        else:
+            store.set_setting("archive-sweep-delay", 0)
     for rule in due:
         store.set_setting("archive-checked-" + rule, stamp)

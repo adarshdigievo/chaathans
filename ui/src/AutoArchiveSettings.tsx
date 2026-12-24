@@ -84,10 +84,10 @@ export function AutoArchiveSettings({preferences,save,sync,busy,open}: {
   return <div className="archive-rules">
     <p>Check daily while Chaathans is running. You can restore conversations from <button type="button" className="chat-inline-action" onClick={open}>Archived chats</button>.</p>
     <Rule {...props} field="inactive" label="Inactive chats" description="Count from the last activity in chats without a linked pull request."/>
-    <Rule {...props} field="merged" label="Merged pull requests" description="Check linked PRs on GitHub. Count from the merge or the last chat activity, whichever was later."/>
+    <Rule {...props} field="merged" label="Merged pull requests" description="Count from the merge or the last chat activity, whichever was later. Chats linked to PRs closed without merging stay in place."/>
     <p className="meta">Pinned chats, saved desktop drafts, active work, pending decisions and scheduled tasks stay in place. Archiving leaves GitHub unchanged.</p>
-    {incomplete && <div>
-      <p role="alert">{archived === undefined ? "Preview incomplete." : "Some selected chats stayed in place."} Check again to see which chats still match.</p>
+    {(incomplete || (error && !matches)) && <div>
+      {incomplete && <p role="alert">{archived === undefined ? "Preview incomplete." : "Some selected chats stayed in place."} Check again to see which chats still match.</p>}
       <button type="button" className="secondary" disabled={running || busy} onClick={()=>setRevision(n=>n+1)}>Check again</button>
     </div>}
     {error && <p className="inline-error" role="alert">{error}</p>}

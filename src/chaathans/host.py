@@ -178,6 +178,7 @@ class Host:
         self.role_watches = RoleWatches()
         self.github_status_task = None
         self.archive_task = None
+        self.next_archive_check = 0
         self.next_status_refresh = 0
         self.review_check_task = None
         self.next_check_refresh = 0
@@ -902,8 +903,9 @@ class Host:
             if loop_time >= self.next_status_refresh and (not self.github_status_task or self.github_status_task.done()):
                 self.next_status_refresh = loop_time + 60
                 self.github_status_task = asyncio.create_task(self.refresh_task_status(stamp))
-                if not self.archive_task or self.archive_task.done():
-                    self.archive_task = asyncio.create_task(self.check_archive(stamp))
+            if loop_time >= self.next_archive_check and (not self.archive_task or self.archive_task.done()):
+                self.next_archive_check = loop_time + 60
+                self.archive_task = asyncio.create_task(self.check_archive(stamp))
             if loop_time >= self.next_check_refresh and (not self.review_check_task or self.review_check_task.done()):
                 self.next_check_refresh = loop_time + 60
                 self.review_check_task = asyncio.create_task(self.refresh_review_checks(stamp))

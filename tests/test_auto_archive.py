@@ -31,6 +31,10 @@ def test_daily_rules_keep_pins_work_drafts_and_recently_restored_chats(tmp_path)
         drafts = store.directory / "desktop" / "composer-drafts"
         drafts.mkdir(parents=True)
         (drafts / (keep[-1] + ".draft")).write_text("unsent")
+        keep.append(old())
+        (drafts / (keep[-1] + ".draft-context")).write_text('["related"]')
+        cleared = old()
+        (drafts / (cleared + ".draft-context")).write_text("[]")
         assert http.get("/api/auto-archive").json() == []
         for days in (0, -1, 1.5, 3651, True):
             assert http.patch("/api/preferences", json={"auto_archive":{"inactive_days":days}}).status_code == 422
@@ -38,12 +42,15 @@ def test_daily_rules_keep_pins_work_drafts_and_recently_restored_chats(tmp_path)
         assert prefs["auto_archive"]["merged_days"] == 14 and not prefs["auto_archive"]["merged"]
         assert [m["id"] for m in http.get("/api/auto-archive").json()] == [imported]
         assert http.patch("/api/preferences", json={"auto_archive":{"inactive_days":14}}).is_success
+        matches = {m["id"] for m in http.get("/api/auto-archive").json()}
+        assert cleared in matches and keep[-1] not in matches
         stamp = datetime.now(UTC).isoformat()
         asyncio.run(auto_archive.daily(store,stamp))
         assert not store.get("chat", ordinary)["archived"]
         store.set_setting("archive-checked-inactive", earlier(2))
         asyncio.run(auto_archive.daily(store,stamp))
         assert store.get("chat", ordinary)["archived"]
+        assert store.get("chat", cleared)["archived"]
         assert store.get("chat", ordinary)["archive_reason"].startswith("Auto-archived \u00b7 ")
         assert store.get("chat", imported)["archived"]
         assert [c for c in keep if store.get("chat", c)["archived"]] == []
@@ -221,6 +228,11 @@ def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_pat
         assert len(calls) == 1 and not store.get("chat", chat["id"])["archived"]
         asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=16)).isoformat()))
         assert len(calls) == 2
+        # Repeated failures must not sweep every linked PR at the original interval.
+        asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=32)).isoformat()))
+        assert len(calls) == 2
+        asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=47)).isoformat()))
+        assert len(calls) == 3
 
 
 def test_missing_pr_does_not_hide_later_reports_or_defer_other_rule(tmp_path, monkeypatch):

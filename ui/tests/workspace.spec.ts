@@ -6953,6 +6953,9 @@ test("auto-archive timers are opt-in and can be customized independently",async(
   await expect(page.getByRole("spinbutton",{name:"Merged pull requests days"})).toHaveValue("14");
   await expect(page.getByRole("alert")).toContainText("Preview incomplete");
   await expect(page.getByText("0 chats match")).toHaveCount(0);
+  await page.route("**/api/auto-archive?details=true",route=>route.fulfill({status:503,json:{detail:"Offline"}}),{times:1});
+  await page.getByRole("button",{name:"Check again",exact:true}).click();
+  await expect(page.getByText("Preview unavailable",{exact:true})).toBeVisible();
   await page.route("**/api/auto-archive?details=true",route=>route.fulfill({json:
     route.request().method()==="POST" ? {archived:0,incomplete:true} :
       {matches:[{id:"sample",title:"Waiting for GitHub",reason:"PR merged"}],incomplete:false}

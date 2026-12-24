@@ -24,9 +24,6 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   const [preview,setPreview] = useState<number | null>(null);
   const [menu,setMenu] = useState<{anchor:MenuAnchor; items:Message[]; offset:number} | null>(null);
   const nav = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (menu && menu.items.some((item,i)=>prompts[menu.offset+i]?.id !== item.id)) setMenu(null);
-  },[prompts,menu]);
   const chosen = useRef<{id:string; top?:number} | null>(null);
   useLayoutEffect(() => {
     if (preview === null || menu) return;
@@ -44,6 +41,18 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
     return () => touch.removeEventListener("change",update);
   },[touch]);
   const ranges = useMemo(() => groups(prompts.length, Math.max(3,Math.floor((height-16)/row))), [height,prompts.length,row]);
+
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const index = ranges.findIndex(r => menu.offset >= r.start && menu.offset < r.end);
+    const range = ranges[index];
+    if (menu.anchor.trigger.isConnected && range?.start === menu.offset &&
+        range.end === menu.offset+menu.items.length && menu.items.every((m,i)=>prompts[menu.offset+i]?.id === m.id)) return;
+    // A resize or import can regroup turns while the menu has focus.
+    setMenu(null);
+    const replacement = nav.current?.querySelectorAll<HTMLButtonElement>(".history-dot")[index];
+    (replacement ?? viewport.current)?.focus({preventScroll:true});
+  },[menu,prompts,ranges,viewport,height]);
 
   // The scroll pane is our parent. Wait for React to attach its ref on mount.
   useEffect(() => {
