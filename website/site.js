@@ -133,7 +133,23 @@
   const keys = sections.map((section) => stops[section.id]);
   const index = (id) => sections.findIndex((section) => section.id === id);
   const starts = [], ends = []; // scroll positions where each stop begins and ends
-  let view = 0, wide = 0;
+  let view = 0, wide = 0, reading = 0;
+  const coarse = matchMedia("(pointer: coarse)");
+  // Ignore the phone address bar opening and closing during a swipe.
+  const resized = () => innerWidth !== wide || Math.abs(innerHeight - view) > (coarse.matches ? 130 : 0);
+
+  // A tall panel still owns the scroll position at its lower edge, even
+  // if the camera has already moved halfway towards the next scene.
+  function readingStop() {
+    for (let i = 0; i < starts.length - 1; i++) {
+      if (scrollY < (ends[i] + starts[i + 1]) / 2) return i;
+    }
+    return starts.length - 1;
+  }
+  addEventListener("scroll", () => {
+    // A shorter page can clamp scrollY before the resize event arrives.
+    if (office && !resized()) reading = readingStop();
+  }, { passive: true });
 
   // Find where each panel sits best. Links to a section, scroll snapping and the camera all use that position.
   function measure() {
@@ -141,8 +157,8 @@
       for (const section of sections) section.style.scrollMarginTop = barFolds.matches && root.classList.contains("folds") ? "78px" : "20px";
       return;
     }
-    // A phone's address bar changes the height while you scroll. Ignore that, or the page would jump.
-    if (innerWidth !== wide || Math.abs(innerHeight - view) > 130) { wide = innerWidth; view = innerHeight; }
+    const changed = resized();
+    if (changed) { wide = innerWidth; view = innerHeight; }
     const top = barFolds.matches ? 80 : 24;
     const tall = $("#c").clientHeight || view;
     sections.forEach((section, i) => {
@@ -162,6 +178,11 @@
       keys[i].my = 0.5 - (from + to) / 2 / tall;
       keys[i].fit = Math.min(2.2, Math.max(1, (0.4 * tall) / (to - from))) * (keys[i].room ?? 1.1);
     });
+    if (changed && office) {
+      drag = null;
+      touches++;
+      scrollTo({ top: starts[reading], behavior: "instant" });
+    }
     office?.wake();
   }
   function at() {
@@ -172,11 +193,18 @@
   const near = (id, distance) => Math.abs(at() - index(id)) < distance;
 
   // The browser goes to #get before the panels are measured, so go there once more.
+  // Some browsers reapply an old fragment on reload even after the reader moved on.
+  const navigation = performance.getEntriesByType("navigation")[0]?.type;
+  const reloaded = navigation === "reload" && history.state?.officeStop;
+  addEventListener("pagehide", () => {
+    if (office && location.hash) history.replaceState({ ...history.state, officeStop: sections[readingStop()].id }, "");
+  });
   let moved = false;
   for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(type, () => { moved = true; }, { passive: true, once: true });
   function settle() {
     measure();
-    const target = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+    if (navigation === "back_forward" || (navigation === "reload" && !reloaded)) return;
+    const target = document.getElementById(reloaded || location.hash.slice(1));
     if (target && !moved) target.scrollIntoView({ behavior: "instant", block: "start" });
   }
 
@@ -258,7 +286,7 @@
   /* ---- start ---- */
   function showPicture() {
     // Preserve the current stop when the shorter static page replaces the tour.
-    const current = office && sections[Math.round(at())];
+    const current = office && sections[readingStop()];
     office = null;
     drag = null;
     touches++;
@@ -289,6 +317,7 @@
   settle();
   document.fonts?.ready.then(settle);
   addEventListener("load", settle);
+  if (reloaded) addEventListener("pageshow", () => requestAnimationFrame(settle), { once: true });
   addEventListener("resize", measure);
   const watch = new ResizeObserver(measure);
   for (const section of sections) watch.observe(section.firstElementChild);

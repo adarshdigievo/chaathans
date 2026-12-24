@@ -336,6 +336,66 @@ for (const viewport of [phone, { width: 320, height: 568 }, { width: 844, height
   });
 }
 
+for (const [before, after] of [
+  [{ width: 1280, height: 900 }, { width: 1280, height: 600 }],
+  [{ width: 820, height: 1180 }, { width: 1180, height: 820 }],
+  [phone, { width: 844, height: 390 }],
+]) {
+  test(`resizing from ${before.width}px keeps the reader at the same stop in both directions`, async ({ page }) => {
+    await officeLayout(page);
+    await page.setViewportSize(before);
+    await page.goto(base);
+    await page.evaluate(() => document.fonts.ready);
+    await page.locator("#glass").evaluate(section => section.scrollIntoView({ behavior: "instant" }));
+    const heading = page.locator("#glass h2");
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    for (const size of [after, before]) {
+      await page.setViewportSize(size);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await expect(heading).toBeInViewport({ ratio: 1, timeout: 1500 });
+    }
+  });
+}
+
+test("reloading after scrolling away from Download respects the restored position", async ({ page }) => {
+  await officeLayout(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(base + "#get");
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator("#get h2")).toBeInViewport();
+  await page.locator("#glass").evaluate(section => section.scrollIntoView({ behavior: "instant" }));
+  await expect(page.locator("#glass h2")).toBeInViewport();
+  await page.reload();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator("#glass h2")).toBeInViewport({ timeout: 1500 });
+});
+
+test("context loss at the end of a tall phone panel keeps the text being read", async ({ page }) => {
+  await officeLayout(page);
+  await page.setViewportSize({ width: 280, height: 320 });
+  await page.goto(base);
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator("#role").evaluate(section => section.scrollIntoView({ behavior: "instant", block: "end" }));
+  await expect(page.locator("#watches li").last()).toBeInViewport();
+  await page.locator("#c").dispatchEvent("webglcontextlost", { cancelable: true });
+  await expect(page.locator("#role h2")).toBeInViewport({ timeout: 1500 });
+});
+
+test("losing the cinema canvas preserves the position of the story below it", async ({ page }) => {
+  await page.route("**/office.js", route => route.fulfill({
+    contentType: "text/javascript", body: "window.Office = { cinema: () => ({}) };",
+  }));
+  await page.setViewportSize(phone);
+  await page.goto(base + "name/index.html");
+  await page.evaluate(() => document.fonts.ready);
+  const story = page.locator(".scenes li").nth(4);
+  await story.evaluate(element => element.scrollIntoView({ behavior: "instant", block: "center" }));
+  const top = () => story.evaluate(element => element.getBoundingClientRect().top);
+  const before = await top();
+  await page.locator("#c").dispatchEvent("webglcontextlost", { cancelable: true });
+  await expect.poll(async () => Math.abs(await top() - before), { timeout: 1500 }).toBeLessThan(2);
+});
+
 test("Download from the story page leaves the heading in view on a phone", async ({ page }) => {
   await page.setViewportSize(phone);
   await page.emulateMedia({ reducedMotion: "no-preference" });

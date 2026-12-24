@@ -45,8 +45,12 @@
   try {
     const canvas = document.querySelector("#c");
     canvas.addEventListener("webglcontextlost", () => {
+      const story = document.querySelector(".story");
+      const before = story.getBoundingClientRect().top;
       canvas.hidden = true;
       document.documentElement.classList.remove("room");
+      // If the audience was above the viewport, keep the same line in view.
+      if (before < 0) scrollBy({ top: story.getBoundingClientRect().top - before, behavior: "instant" });
     }, { once: true });
     const audience = window.Office.cinema(canvas);
     video.addEventListener("play", () => audience.watch(1));
