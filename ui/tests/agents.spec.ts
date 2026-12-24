@@ -6711,7 +6711,8 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     await page.goto(workspace.url);
     const chat = await post(page, "/api/chats", {title:"Check parser changes"});
     const turn = run({id:"variant-turn", chat_id:chat.id, title:"Check parser changes", provider:"codex", model:"test-model",
-      evidence:[{kind:"check",title:"Parser tests",content:"7 passing"},
+      evidence:[{kind:"screenshot",title:"Sample capture",content:"Project image",path:"sample.png"},
+        {kind:"check",title:"Parser tests",content:"7 passing"},
         {kind:"diff",title:"Parser changes",content:"--- a/parser.ts\n+++ b/parser.ts\n@@ -1 +1 @@\n-const count = 1;\n+const count = 2;"},
         {kind:"note",title:"Input cases",content:"The empty string and an empty list were tested."}]});
     const messages = [
@@ -6761,11 +6762,13 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     await expect(timeline.getByRole("button",{name:"Approve local action"})).toHaveCount(1);
     await page.screenshot({path:info.outputPath("inspected-transcript.png")});
     const tabs = page.getByRole("tablist", {name:"Inspector sections"});
-    const lastTab = tabs.getByRole("tab",{name:"Memory"});
-    const tabsFit = () => tabs.getByRole("tab").evaluateAll(buttons => buttons.every(tab => {
+    const lastTab = tabs.getByRole("tab",{name:"Previews"});
+    await expect(tabs.getByRole("tab")).toHaveCount(7);
+    const tabsFit = () => tabs.getByRole("tab").evaluateAll(buttons => buttons.length === 7 && buttons.every(tab => {
       const strip = tab.parentElement!.getBoundingClientRect();
       const item = tab.getBoundingClientRect();
-      return item.left >= strip.left && item.right <= strip.right && !!tab.getAttribute("aria-label") && !tab.textContent;
+      return item.top === buttons[0].getBoundingClientRect().top && item.left >= strip.left &&
+        item.right <= strip.right && item.width >= 32 && !!tab.getAttribute("aria-label") && !tab.textContent;
     }));
     await expect(page.getByRole("separator", {name:"Inspector width"})).toHaveAttribute("aria-valuenow","420");
     await tabs.getByRole("tab",{name:"Output"}).focus();
@@ -6778,9 +6781,11 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     await expect(lastTab).toBeFocused();
     await expect.poll(tabsFit).toBe(true);
     await page.screenshot({path:info.outputPath("inspector-tabs-420.png")});
-    await page.setViewportSize({width:360,height:740});
-    await expect(page.getByRole("dialog",{name:"Inspector"})).toBeVisible();
-    await expect.poll(tabsFit).toBe(true);
+    for (const width of [375, 320, 360]) {
+      await page.setViewportSize({width,height:740});
+      await expect(page.getByRole("dialog",{name:"Inspector"})).toBeVisible();
+      await expect.poll(tabsFit).toBe(true);
+    }
     await lastTab.focus();
     await page.keyboard.press("Home");
     await expect(tabs.getByRole("tab",{name:"Changes"})).toBeFocused();

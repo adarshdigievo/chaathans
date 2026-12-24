@@ -89,6 +89,8 @@
 .memory-pr-policy {display:flex;align-items:center;gap:6px;margin-top:10px;}
 
 .inspector-sheet :is(.inspector-tabs,.inspector-surface-buttons) {padding:2px 8px;gap:2px;}
+.inspector-sheet .inspector-tabs {flex-wrap:nowrap;}
+.inspector-sheet .inspector-tabs button {min-width:0;}
 .inspector-sheet :is(.device-decision-buttons, .inspector-footer:has(.approval-inspector-actions)) {
   flex: none;
   padding: 7px 12px max(7px, env(safe-area-inset-bottom));
