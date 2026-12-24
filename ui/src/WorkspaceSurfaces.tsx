@@ -126,7 +126,7 @@ export function WorkspaceSurfaces({ project, chatId, runs, chats, refresh, onDra
     if (name === pageSurface) showBesideOverview?.();
     if (explicit) lastChoice.current = {scope:scopeKey, surface:name};
     setChosen(name);
-    source.open(opener.current!, name, scope, !!fromPanel || keepFocus);
+    source.open(opener.current!, name, scope, (source.active && !!fromPanel) || keepFocus);
   };
   useLayoutEffect(() => {
     if (chosen === pageSurface) source.release();
@@ -185,6 +185,7 @@ export function WorkspaceSurfaces({ project, chatId, runs, chats, refresh, onDra
     void desktop.setTerminalChat(chatId || null).catch(() => {});
     return () => { unsubscribe(); void desktop.setTerminalChat?.(null).catch(() => {}); };
   },[chatId]);
+  const surfaceMenu = <SurfaceMenu project={project} current={source.active ? chosen : undefined} choose={show} hasSideChat={!!sideChat}/>;
   return <>
     {activeTerminal && createPortal(<InteractiveTerminal key={activeTerminal.id} request={activeTerminal} onPhase={setTerminalPhase}/>, terminalScreen)}
     {activeTerminal?.private_input && terminalPhase === "active" && terminalNotice &&
@@ -201,18 +202,16 @@ export function WorkspaceSurfaces({ project, chatId, runs, chats, refresh, onDra
       <button ref={launcher} className="icon surface-primary" aria-label={systemLauncher ? "Open system terminal" : "Workspace inspector"} title={systemLauncher ? activeTerminal.label : "Open inspector"}
         onClick={e => show(lastChoice.current?.scope === scopeKey ? lastChoice.current.surface : preferred, e.currentTarget, false)}>
         {systemLauncher ? <SquareTerminal aria-hidden="true" /> : <PanelRight aria-hidden="true" />}</button>
-      <SurfaceMenu project={project} current={source.active ? chosen : undefined} choose={show} hasSideChat={!!sideChat}/>
+      {surfaceMenu}
     </div>
-    {source.header(<div className={chosen === "Side chat" && source.active ? "side-chat-switcher" : undefined}>
+    {source.header(!source.active ? surfaceMenu : <div className={chosen === "Side chat" ? "side-chat-switcher" : undefined}>
       <div role="group" aria-label="Workspace tools" className="inspector-surface-buttons">
       {surfaces.filter(s => (project || !s.projectOnly) && (s.name !== "Side chat" || sideChat)).map(({name, icon:Icon}) =>
-        <button key={name} type="button" aria-label={name} title={name} aria-pressed={source.active && chosen === name}
+        <button key={name} type="button" aria-label={name} title={name} aria-pressed={chosen === name}
           onClick={e => show(name, e.currentTarget)}><Icon aria-hidden="true" /></button>
       )}
       </div>
-      {chosen === "Side chat" && source.active && <div className="side-chat-compact-tools">
-        <SurfaceMenu project={project} current={chosen} choose={show} hasSideChat={!!sideChat}/>
-      </div>}
+      {chosen === "Side chat" && <div className="side-chat-compact-tools">{surfaceMenu}</div>}
     </div>)}
     {source.panel(<InspectorPosition.Provider value={position}>
       {chosen === "Side chat" && lastChoice.current?.scope === scopeKey && sideChat}

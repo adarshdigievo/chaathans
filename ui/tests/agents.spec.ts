@@ -3131,7 +3131,9 @@ test("Browser opens the live workspace browser from a command-only run without s
     await expect(output).toContainText("4 tests passed");
     await expect(panel.getByRole("tab",{name:"Browser",exact:true})).toHaveCount(0);
     await expect(panel.getByRole("tab",{name:"Previews",exact:true})).toHaveCount(0);
-    await panel.getByRole("group",{name:"Workspace tools"}).getByRole("button",{name:"Browser",exact:true}).click();
+    await panel.getByRole("button",{name:"Open a surface"}).click();
+    await panel.getByRole("menuitem",{name:"Browser"}).click();
+    await expect(panel.getByRole("heading",{name:"Browser",exact:true})).toBeFocused();
     const field = panel.getByLabel("Preview URL");
     await expect(field).toBeVisible();
     await expect(panel.getByText("Recorded checks",{exact:true})).toHaveCount(0);
@@ -3227,6 +3229,7 @@ test("the surface menu opens scoped tools, preserves files under reviews and acr
   const chat = await post(page, "/api/chats", {project_id:project.id, title:"Inspect changes"});
   await overlay(page, state => state.approvals.push({
     id:"inspect-doc", title:"Edit guide", status:"pending", kind:"file_edit", tool:"draft_file_edit",
+    diff:"--- a/guide.txt\n+++ b/guide.txt\n@@ -1 +1 @@\n-Old text.\n+One small edit.",
     path:"guide.txt", content:"One small edit.", description:"Update guide.", project_id:project.id, chat_id:chat.id,
   }));
   await page.goto(origin(page) + "/#/chat?id=" + chat.id);
@@ -3235,12 +3238,22 @@ test("the surface menu opens scoped tools, preserves files under reviews and acr
   await expect(dock.getByRole("heading", {name:"Diff",exact:true})).toBeFocused();
   await expect(dock.getByText("This project does not use Git.")).toBeVisible();
 
-  await dock.getByRole("group",{name:"Workspace tools"}).getByRole("button",{name:"Files",exact:true}).click();
+  const tools = dock.getByRole("group",{name:"Workspace tools"});
+  const files = tools.getByRole("button",{name:"Files",exact:true});
+  await files.click();
   await expect(dock.getByRole("heading", {name:"Files",exact:true})).toBeVisible();
   await page.getByRole("button", {name:"Review details"}).click();
   await expect(dock.getByRole("heading", {name:"Edit guide",exact:true})).toBeVisible();
+  await expect(dock.getByRole("tab", {name:"Changes"})).toHaveAttribute("aria-selected","true");
+  await expect(tools).toBeHidden();
+  const menu = dock.getByRole("button", {name:"Open a surface"});
+  await menu.press("Enter");
+  await expect(dock.getByRole("menuitem", {name:"Files"})).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
   await dock.getByRole("button", {name:"Close inspector"}).click();
   await expect(dock.getByRole("heading", {name:"Files",exact:true})).toBeVisible();
+  await expect(files).toHaveAttribute("aria-pressed","true");
 
   await page.setViewportSize({width:390,height:760});
   const sheet = page.getByRole("dialog", {name:"Inspector"});
