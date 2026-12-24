@@ -1066,6 +1066,7 @@ class Session:
         self.claude_checked_model = None
         self.copilot_retrying = False
         self.pending_retry_error = None
+        self.retry_prefix = ""
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1494,6 +1495,7 @@ class Session:
                 self.provider_error = None
                 self.copilot_retrying = False
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                await self.flush_retry_prefix()
                 failure = self.provider_error or self.pending_retry_error
                 if failure and result.get("stopReason") == "end_turn":
                     raise AgentError(failure)
@@ -1504,6 +1506,46 @@ class Session:
             self.prompt_deadline = None
             self.pending_retry_error = None
             self.copilot_retrying = False
+            self.retry_prefix = ""
+
+    async def flush_retry_prefix(self):
+        if self.retry_prefix:
+            text, self.retry_prefix = self.retry_prefix, ""
+            if text.startswith("Error: Execution failed: "):
+                self.provider_error = "Copilot could not complete the request. Retry this turn."
+            else:
+                await self.append_message_chunk(text, None, False)
+
+    async def append_message_chunk(self, text, message_id, continuing_message):
+        named = isinstance(message_id, str) and bool(message_id)
+        event = {"type": "delta"}
+        if named:
+            event["message_id"] = message_id
+        if continuing_message:
+            # A late delta belongs to its original message, even after the final answer starts.
+            event["new_message"] = False
+            parts = self.message_texts[message_id]
+        else:
+            distinct = (self.after_progress or self.pending_retry_error is not None
+                        or (named and self.current_message_id is not None))
+            if self.text and distinct:
+                event["new_message"] = True
+                self.text = []
+                self.current_message_id = None
+            elif named:
+                event["new_message"] = False
+            parts = self.text
+            if named:
+                self.current_message_id = message_id
+                self.message_texts[message_id] = parts
+        if parts is self.text:
+            # Late deltas for a known ID belong to its existing answer.
+            if not continuing_message:
+                self.pending_retry_error = None
+                self.copilot_retrying = False
+            self.after_progress = False
+        parts.append(text)
+        await self.emit({**event, "text": text})
 
     async def notify(self, method, params):
         if method != "session/update":
@@ -1565,6 +1607,8 @@ class Session:
             return
         if not self.emit:
             return
+        if self.retry_prefix and (kind != "agent_message_chunk" or update.get("messageId")):
+            await self.flush_retry_prefix()
         if kind == "agent_message_chunk":
             block = update.get("content", {})
             if block.get("type") == "text" and (text := block.get("text")):
@@ -1572,6 +1616,8 @@ class Session:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
+                if self.retry_prefix:
+                    text, self.retry_prefix = self.retry_prefix + text, ""
                 # A pending failure keeps late fragments with their old message.
                 # A retry notice alone does not erase a tool or thought boundary.
                 same_block = (not self.after_progress or message_id != self.current_message_id
@@ -1609,6 +1655,9 @@ class Session:
                     if error and (self.copilot_retrying or execution_failure):
                         self.pending_retry_error = error
                         return
+                    if self.copilot_retrying and copilot_adapter.retry_failure_prefix(text):
+                        self.retry_prefix = text
+                        return
                     if execution_failure:
                         self.provider_error = "Copilot could not complete the request. Retry this turn."
                         return
@@ -1618,34 +1667,7 @@ class Session:
                             self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
-                event = {"type": "delta"}
-                if named:
-                    event["message_id"] = message_id
-                if continuing_message:
-                    # A late delta belongs to its original message, even after the final answer starts.
-                    event["new_message"] = False
-                    parts = self.message_texts[message_id]
-                else:
-                    distinct = (self.after_progress or self.pending_retry_error is not None
-                                or (named and self.current_message_id is not None))
-                    if self.text and distinct:
-                        event["new_message"] = True
-                        self.text = []
-                        self.current_message_id = None
-                    elif named:
-                        event["new_message"] = False
-                    parts = self.text
-                    if named:
-                        self.current_message_id = message_id
-                        self.message_texts[message_id] = parts
-                if parts is self.text:
-                    # Late deltas for a known ID belong to its existing answer.
-                    if not continuing_message:
-                        self.pending_retry_error = None
-                        self.copilot_retrying = False
-                    self.after_progress = False
-                parts.append(text)
-                await self.emit({**event, "text": text})
+                await self.append_message_chunk(text, message_id, continuing_message)
         elif kind == "agent_thought_chunk":
             block = update.get("content")
             if isinstance(block, dict) and block.get("type") == "text":

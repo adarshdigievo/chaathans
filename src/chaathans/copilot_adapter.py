@@ -33,6 +33,18 @@ def is_skill_warning(text):
     ))
 
 
+def retry_failure_prefix(text):
+    """Hold only a possible split diagnostic header, never the provider's detail."""
+    if len(text) > 256:
+        return False
+    part = text.lstrip()
+    for start in ("Error: ", "Error: Execution failed: "):
+        prefix = start + "Failed to get response from the AI model; retried "
+        if prefix.startswith(part) or (part.startswith(prefix) and "Last error: " not in part.rstrip()):
+            return True
+    return False
+
+
 def response_failure(text):
     """Copilot can send a terminal provider error as text and then signal end_turn."""
     match = re.fullmatch(
