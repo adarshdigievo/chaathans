@@ -1,4 +1,4 @@
-const { app, autoUpdater, BrowserWindow, desktopCapturer, globalShortcut, nativeImage, systemPreferences, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, session, shell, Tray, WebContentsView } = require('electron');
+const { app, autoUpdater, BrowserWindow, desktopCapturer, globalShortcut, nativeImage, systemPreferences, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, screen, session, shell, Tray, WebContentsView } = require('electron');
 const fs = require('node:fs');
 const { randomBytes } = require('node:crypto');
 const os = require('node:os');
@@ -19,6 +19,7 @@ const { updates } = require('./updates.cjs');
 const { saveGitHubInstaller } = require('./github-installer.cjs');
 const { handleInstaller } = require('./installer.cjs');
 const { loadWindow } = require('./load-window.cjs');
+const { watchWindowBounds } = require('./window-bounds.cjs');
 
 const { configureIdentity, packaged, showAbout } = require('./about.cjs');
 const offscreenTest = process.env.CHAATHANS_TEST_OFFSCREEN === '1';
@@ -187,6 +188,7 @@ async function openWindow({background = false} = {}) {
       ...(offscreenTest ? {backgroundThrottling:false} : {}), navigateOnDragDrop: false, devTools: !packaged },
   });
   win = window;
+  if (process.platform === 'darwin') watchWindowBounds(window, screen);
   preview = createPreview(window, origin, { session, WebContentsView });
   browser = websiteBrowser(window, origin, { session, WebContentsView });
   const disconnectShell = () => { agentTerminals?.shutdown(); shellGeneration++; shells?.close(); };

@@ -1,0 +1,97 @@
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const test = require('node:test');
+const { watchWindowBounds } = require('../app/window-bounds.cjs');
+
+const laptop = { x: 0, y: 33, width: 1512, height: 949 };
+const external = { x: -1920, y: 24, width: 1920, height: 1056 };
+
+function fixture(t, bounds, workArea = laptop) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const window = Object.assign(new EventEmitter(), {
+    normal: true, bounds, changes: [],
+    isDestroyed: () => false,
+    isNormal() { return this.normal; },
+    getBounds() { return this.bounds; },
+    setBounds(next) { this.bounds = next; this.changes.push(next); },
+  });
+  const screen = Object.assign(new EventEmitter(), {
+    displays: [{ id: 1, workArea, bounds: workArea }],
+    getDisplayMatching(rect) { assert.deepEqual(rect, window.bounds); return this.displays[0]; },
+    getAllDisplays() { return this.displays; },
+  });
+  watchWindowBounds(window, screen);
+  return { window, screen, settle: () => t.mock.timers.runAll() };
+}
+
+test('disconnecting a larger display fits the relocated workspace to the Mac screen', t => {
+  const { window, screen, settle } = fixture(t, external, external);
+  assert.deepEqual(window.changes, []);
+  screen.emit('display-removed', {}, screen.displays[0]);
+  // macOS moves the window and trims its height, but leaves the old width.
+  screen.displays = [{ id: 2, workArea: laptop, bounds: laptop }];
+  window.bounds = { ...laptop, width: external.width };
+  settle();
+  assert.deepEqual(window.changes, [laptop]);
+});
+
+test('a smaller work area shifts the window just enough to fit on a display left of the primary', t => {
+  const bounds = { x: -840, y: 90, width: 800, height: 620 };
+  const { window, screen, settle } = fixture(t, bounds, external);
+  screen.displays[0].workArea = { ...external, width: 1800 };
+  screen.emit('display-metrics-changed', {}, screen.displays[0], ['workArea']);
+  settle();
+  assert.deepEqual(window.changes, [{ ...bounds, x: -920 }]);
+});
+
+test('opening the workspace on a small display respects the menu bar and available height', t => {
+  const { window } = fixture(t, { x: 25, y: 0, width: 1280, height: 1050 });
+  assert.deepEqual(window.changes, [{ ...laptop, x: 25, width: 1280 }]);
+});
+
+test('a window spanning connected displays stays in place', t => {
+  const { window, screen, settle } = fixture(t, laptop);
+  screen.displays.push({ id: 2, workArea: external, bounds: external });
+  window.bounds = { x: -200, y: 50, width: 1080, height: 750 };
+  screen.emit('display-metrics-changed', {}, screen.displays[0], ['scaleFactor']);
+  settle();
+  assert.deepEqual(window.changes, []);
+});
+
+test('a window shown after a display change uses the latest usable work area', t => {
+  const { window, screen, settle } = fixture(t, external, external);
+  screen.displays[0].workArea = { x: 0, y: 0, width: 0, height: 0 };
+  screen.emit('display-metrics-changed');
+  settle();
+  assert.deepEqual(window.changes, []);
+  screen.displays = [{ id: 2, workArea: laptop, bounds: laptop }];
+  window.emit('show');
+  settle();
+  assert.deepEqual(window.changes, [laptop]);
+});
+
+test('fitting waits until the window returns to normal', t => {
+  const { window, screen, settle } = fixture(t, laptop);
+  for (const event of ['restore', 'unmaximize', 'leave-full-screen']) {
+    window.normal = false;
+    window.bounds = external;
+    screen.emit('display-removed');
+    settle();
+    assert.deepEqual(window.bounds, external);
+    window.normal = true;
+    window.emit(event);
+    settle();
+    assert.deepEqual(window.bounds, laptop);
+  }
+});
+
+test('closing the workspace cancels pending updates and removes display listeners', t => {
+  const { window, screen, settle } = fixture(t, laptop);
+  window.bounds = external;
+  screen.emit('display-metrics-changed');
+  window.emit('closed');
+  settle();
+  assert.deepEqual(window.bounds, external);
+  assert.equal(screen.listenerCount('display-removed'), 0);
+  assert.equal(screen.listenerCount('display-metrics-changed'), 0);
+});
