@@ -468,6 +468,27 @@ test.describe("the 3D office", () => {
   }
 
   for (const path of ["", "name/index.html"]) {
+    test(`losing WebGL restores the static layout on ${path || "the homepage"}`, async ({ page }) => {
+      await page.goto(base + path);
+      const canvas = page.locator("#c");
+      await canvas.scrollIntoViewIfNeeded();
+      await expect.poll(() => draws(page)).toBeGreaterThan(0);
+      await canvas.evaluate((element: HTMLCanvasElement) => {
+        const loss = element.getContext("webgl2")?.getExtension("WEBGL_lose_context");
+        if (loss) loss.loseContext();
+        else element.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      });
+      await expect(canvas).toBeHidden();
+      await expect(page.locator("html")).not.toHaveClass(/room/);
+      if (path) {
+        await expect(page.getByRole("button", { name: "Play the story" })).toBeVisible();
+      } else {
+        await expect(page.locator(".hero")).toHaveCSS("background-image", /office-phone\.jpg/);
+        await expect(page.locator(".panel:visible")).toHaveCount(stops.length - 1);
+      }
+      await noSidewaysScroll(page);
+    });
+
     test(`pause and resume ambient motion on ${path || "the homepage"}`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.goto(base + path);

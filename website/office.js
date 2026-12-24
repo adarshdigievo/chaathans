@@ -889,6 +889,7 @@ window.Office =
       let slow = 0,
         fast = 0;
       function frame(now) {
+        if (canvas.hidden) return;
         if (!hooks.stop) requestAnimationFrame(frame);
         // With reduced motion, draw only after something changed.
         if (calm && quiet++ > 4) {
@@ -1238,6 +1239,7 @@ window.Office =
       });
       const k = who.map(() => 0);
       requestAnimationFrame(function f(now) {
+        if (canvas.hidden) return;
         requestAnimationFrame(f);
         const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
         last = now;

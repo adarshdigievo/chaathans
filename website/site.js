@@ -235,6 +235,7 @@
     let timer, on = false;
     const hush = $("#hush");
     function back() {
+      if (!office) return;
       if (on) {
         on = false;
         office.night(0);
@@ -242,7 +243,7 @@
       }
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!root.classList.contains("motion") || document.hidden || ((phone.matches || barFolds.matches) && (at() > 0.1 || view < 760)) || near("race", 0.6) || (at() > 0.5 && (look.dark || near("level", 0.6)))) return;
+        if (!office || !root.classList.contains("motion") || document.hidden || ((phone.matches || barFolds.matches) && (at() > 0.1 || view < 760)) || near("race", 0.6) || (at() > 0.5 && (look.dark || near("level", 0.6)))) return;
         on = true;
         office.night(1);
         hush.innerHTML = icon("i-moon") + "Quiet time. It tests an improvement.";
@@ -255,6 +256,18 @@
   }
 
   /* ---- start ---- */
+  function showPicture() {
+    // A phone can reclaim the graphics context after the first frame.
+    office = null;
+    drag = null;
+    touches++;
+    $("#c").hidden = true;
+    root.classList.remove("room");
+    document.body.classList.remove("night", "ready");
+    document.body.style.removeProperty("background-color");
+    measure();
+  }
+  $("#c").addEventListener("webglcontextlost", showPicture, { once: true });
   measure();
   try {
     if (!root.classList.contains("room")) throw Error("the page started without it");
@@ -269,8 +282,7 @@
     document.body.classList.add("ready");
   } catch (error) {
     console.info("Showing the page without 3D:", error.message);
-    root.classList.remove("room");
-    document.body.removeAttribute("style");
+    showPicture();
   }
   settle();
   document.fonts?.ready.then(settle);

@@ -43,7 +43,12 @@
 
   // The audience looks at you until the film starts.
   try {
-    const audience = window.Office.cinema(document.querySelector("#c"));
+    const canvas = document.querySelector("#c");
+    canvas.addEventListener("webglcontextlost", () => {
+      canvas.hidden = true;
+      document.documentElement.classList.remove("room");
+    }, { once: true });
+    const audience = window.Office.cinema(canvas);
     video.addEventListener("play", () => audience.watch(1));
     video.addEventListener("pause", () => audience.watch(0));
     video.addEventListener("ended", () => audience.cheer());
