@@ -180,13 +180,14 @@
     if (target && !moved) target.scrollIntoView({ behavior: "instant", block: "start" });
   }
 
-  // The browser moves one stop for each quick swipe, but springs back after a slow drag. Move on after those, too.
+  // Some browsers spring back after slow drags or stop between panels
+  // after a quick swipe. Check the final position after native scrolling.
   let drag = null, touches = 0;
   // The browser may still be springing back, so check the position again once the page is at rest.
-  function goTo(top) {
+  function goTo(top, quick) {
     const touch = touches, behavior = still.matches ? "instant" : "smooth";
     let last = scrollY, since = performance.now();
-    if (!still.matches) scrollTo({ top, behavior });
+    if (!quick && !still.matches) scrollTo({ top, behavior });
     requestAnimationFrame(function check(now) {
       if (touch !== touches) return;
       if (scrollY !== last) { last = scrollY; since = now; }
@@ -205,12 +206,12 @@
     drag = null;
     const moved = y - event.changedTouches[0].clientY;
     const quick = Math.abs(moved) / (event.timeStamp - time) > 0.9;
-    if (quick || Math.abs(moved) < 60 || Math.abs(scrollY - from) < 20) return;
+    if (Math.abs(moved) < 60 || Math.abs(scrollY - from) < 20) return;
     // Only from the edge of a stop. Going back into a tall panel shows its end.
     const edges = moved > 0 ? ends : starts;
     const i = edges.findIndex((edge) => Math.abs(edge - from) < 5);
     const top = moved > 0 ? starts[i + 1] : ends[i - 1];
-    if (i >= 0 && top !== undefined) goTo(top);
+    if (i >= 0 && top !== undefined) goTo(top, quick);
   }, { passive: true });
   addEventListener("touchcancel", () => { drag = null; }, { passive: true });
 

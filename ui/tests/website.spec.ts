@@ -52,6 +52,15 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterEach(() => { expect(problems).toEqual([]); });
 
+/** Keep the interactive office layout without drawing a software frame on every scroll.
+ * The rendering tests below still load the real scene. */
+async function officeLayout(page: Page) {
+  await page.route("**/office.js", (route) => route.fulfill({
+    contentType: "text/javascript",
+    body: "window.Office = { start: () => new Proxy({}, { get: () => () => {} }) };",
+  }));
+}
+
 /** Turns 3D off, as in a browser or device that cannot draw it. */
 async function without3D(page: Page) {
   await page.addInitScript(() => {
@@ -223,6 +232,7 @@ test("tabbing out of the phone menu closes it", async ({ page }) => {
 });
 
 test("the phone bar stays on screen and its logo returns to the top", async ({ page }) => {
+  await officeLayout(page);
   for (const viewport of [phone, { width: 320, height: 568 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(viewport);
     await page.goto(base);
@@ -295,6 +305,7 @@ test("phone section links clear the fixed bar when site.js fails", async ({ page
 
 for (const viewport of [phone, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1280, height: 720 }]) {
   test(`every link to a section shows its heading below the bar at ${viewport.width}px`, async ({ page }) => {
+    await officeLayout(page);
     await page.setViewportSize(viewport);
     await page.goto(base);
     await page.evaluate(() => document.fonts.ready);
@@ -353,6 +364,7 @@ test("the switches explain roles, files and initiative levels", async ({ page })
 });
 
 test("sample decisions stay local and keep keyboard focus", async ({ page }) => {
+  await without3D(page);
   for (const [keep, kept, approve, approved] of [
     ["Keep it", "Kept.", "Approve both", "Done."],
     ["Skip it", "Skipped.", "Not today", "OK."],
@@ -577,10 +589,7 @@ test.describe("the 3D office", () => {
     test.use({ hasTouch: true, isMobile: true, viewport: phone });
 
     test("landscape touchscreens keep a scroll stop at each section", async ({ page }) => {
-      await page.route("**/office.js", (route) => route.fulfill({
-        contentType: "text/javascript",
-        body: "window.Office = { start: () => new Proxy({}, { get: () => () => {} }) };",
-      }));
+      await officeLayout(page);
       await page.goto(base);
       for (const [width, height] of [[844, 390], [915, 412]]) {
         await page.setViewportSize({ width, height });
@@ -608,10 +617,7 @@ test.describe("the 3D office", () => {
     for (const reducedMotion of ["reduce", "no-preference"] as const) test(`a quick swipe and a slow drag each move one stop (motion: ${reducedMotion})`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion });
       // Only the scrolling matters here, so leave out the drawing.
-      await page.route("**/office.js", (route) => route.fulfill({
-        contentType: "text/javascript",
-        body: "window.Office = { start: () => new Proxy({}, { get: () => () => {} }) };",
-      }));
+      await officeLayout(page);
       await page.goto(base);
       const at = (id: string) => expect.poll(() => page.locator("#" + id).evaluate(async (section) => {
         const top = section.getBoundingClientRect().top;
