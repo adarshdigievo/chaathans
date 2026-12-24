@@ -146,27 +146,37 @@
     }
     return starts.length - 1;
   }
+  let linkTimer;
+  function syncLink() {
+    const linked = sections[index(location.hash.slice(1))];
+    if (!linked) return;
+    let current = sections[reading];
+    if (!office) {
+      const inset = barFolds.matches && root.classList.contains("folds") ? 78 : 20;
+      // At the end the last panel may not be tall enough to reach the header.
+      if (scrollY + innerHeight >= root.scrollHeight - 2) current = sections.at(-1);
+      else {
+        const linkedBox = linked.getBoundingClientRect();
+        if (linkedBox.top <= inset + 1 && linkedBox.bottom > inset) return;
+        // Ignore the previous panel's padding and subpixel overlap at the header.
+        current = sections.find(section => {
+          const box = section.firstElementChild.getBoundingClientRect();
+          return box.bottom > inset + 1 && box.top < innerHeight;
+        }) || linked;
+      }
+    }
+    if (current !== linked) history.replaceState(history.state, "", "#" + current.id);
+  }
   addEventListener("scroll", () => {
     // A shorter page can clamp scrollY before the resize event arrives.
     if (office) {
       if (resized()) return;
       reading = readingStop();
     }
-    // WebKit may reapply a fragment on reload. Keep an existing section
-    // link current, without adding entries or changing unanchored URLs.
-    const linked = sections[index(location.hash.slice(1))];
-    if (!linked) return;
-    let current = sections[reading];
-    if (!office) {
-      // The static page can have two columns. Keep the linked panel while
-      // it is visible, then choose the panel nearest the top of the page.
-      const top = barFolds.matches && root.classList.contains("folds") ? 78 : 20;
-      const box = linked.getBoundingClientRect();
-      if (box.bottom > top && box.top < innerHeight) return;
-      current = sections.filter(section => section.getBoundingClientRect().bottom > top)
-        .sort((a, b) => Math.abs(a.getBoundingClientRect().top - top) - Math.abs(b.getBoundingClientRect().top - top))[0];
-    }
-    if (current && current !== linked) history.replaceState(history.state, "", "#" + current.id);
+    // WebKit can reapply a fragment on reload. Wait out smooth scrolling
+    // before changing a section link, leaving unanchored URLs alone.
+    clearTimeout(linkTimer);
+    if (location.hash) linkTimer = setTimeout(syncLink, 150);
   }, { passive: true });
 
   // Find where each panel sits best. Links to a section, scroll snapping and the camera all use that position.

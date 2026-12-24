@@ -388,6 +388,24 @@ test("reloading the static layout keeps the visible section after leaving Downlo
   await expect(page.locator("#glass h2")).toBeInViewport();
 });
 
+test("static phone links track adjacent panels when scrolling back from Download", async ({ page }) => {
+  await without3D(page);
+  await page.setViewportSize({ width: 390, height: 960 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(base);
+  await page.evaluate(() => document.fonts.ready);
+  await menuButton(page).click();
+  await bar(page).getByRole("link", { name: "Download" }).click();
+  await expect(page.locator("#get h2")).toBeInViewport();
+  await expect(page).toHaveURL(base + "#get");
+  await page.locator("#desk").evaluate(section => section.scrollIntoView({ behavior: "smooth" }));
+  await expect(page.locator("#desk h2")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#get")).toBeInViewport();
+  await expect(page).toHaveURL(base + "#desk");
+  await page.reload();
+  await expect(page.locator("#desk h2")).toBeInViewport({ ratio: 1 });
+});
+
 test("context loss at the end of a tall phone panel keeps the text being read", async ({ page }) => {
   await officeLayout(page);
   await page.setViewportSize({ width: 280, height: 320 });
