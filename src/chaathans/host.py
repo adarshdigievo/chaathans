@@ -391,7 +391,10 @@ class Host:
             from . import chat_worktrees
 
             project = await chat_worktrees.for_chat(self.store, project, chat["id"])
-        permission_modes.validate(mode, provider, project, self.preferences())
+        if current:
+            permission_modes.validate(mode, provider, project, self.preferences())
+        else:
+            await permission_modes.validate_new_chat(mode, provider, project, self.preferences())
         if native_mode:
             if not provider or not provider.startswith("registry-") or changes.get("permission_provider") != provider:
                 raise Problem(409, "Choose a session mode from this agent’s chat permissions.")

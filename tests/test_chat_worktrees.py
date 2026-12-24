@@ -325,3 +325,57 @@ def test_codex_permission_change_on_move_uses_destination_not_old_worktree(repo,
         (other / ".codex" / "config.toml").write_text("")
         chat = post(http, "/chats", {"project_id": project["id"], "provider": "codex"})
         assert http.patch("/api/chats/" + chat["id"], json=change).status_code == 409
+
+
+def test_new_chat_grant_checks_committed_runtime_config(repo, tmp_path):
+    from test_chat_permission_modes import Agents
+
+    with client(tmp_path / "store", Agents()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        path = "/api/projects/" + project["id"]
+        http.patch(path, json={"file_edits": "native"}).raise_for_status()
+        grant = {"provider": "codex", "permission_mode": "full"}
+        request = {**grant, "project_id": project["id"]}
+        config = repo / ".codex" / "config.toml"
+        config.parent.mkdir()
+        config.write_text("")
+        http.post(path + "/check-permissions", json=grant).raise_for_status()
+        chat = post(http, "/chats", request)
+        assert chat["permission_mode"] == "full"
+        assert not (Path(chat["worktree"]["path"]) / ".codex").exists()
+        git(repo, "add", ".codex/config.toml")
+        git(repo, "commit", "-m", "fixture runtime config")
+        config.unlink()
+        assert http.post(path + "/check-permissions", json=grant).status_code == 409
+        assert http.post("/api/chats", json=request).status_code == 409
+        assert len(list((tmp_path / "store" / "chat-worktrees").iterdir())) == 1
+        http.patch(path, json={"chat_worktrees": False}).raise_for_status()
+        assert not post(http, "/chats", request).get("worktree")
+
+
+def test_cannot_remove_project_during_chat_setup(repo, tmp_path, monkeypatch):
+    from threading import Event
+    from chaathans import chat_worktrees
+
+    started, resume = Event(), Event()
+    original = chat_worktrees._create
+
+    def paused(*args):
+        started.set()
+        assert resume.wait(15)
+        return original(*args)
+
+    monkeypatch.setattr(chat_worktrees, "_create", paused)
+    with client(tmp_path / "store", Runtime()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        path = "/api/projects/" + project["id"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(post, http, "/chats", {"project_id": project["id"]})
+            try:
+                assert started.wait(15)
+                assert http.delete(path).status_code == 409
+            finally:
+                resume.set()
+            chat = job.result()
+        http.delete(path).raise_for_status()
+        assert http.app.state.host.store.get("chat", chat["id"])["archived"]

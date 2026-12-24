@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 import os
 import secrets
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -624,8 +624,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 )
         return {"project": project, "chat": chat}
 
+    creating_chats = Counter()
+
     @app.delete("/api/projects/{identifier}")
     async def remove_project(identifier: str):
+        if creating_chats[identifier]:
+            raise Problem(409, "Wait for chat setup to finish before removing this project.")
         return project_lifecycle.remove(host(), identifier)
 
     from . import native_history
@@ -658,7 +662,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.post("/api/projects/{identifier}/check-permissions")
     async def check_project_permissions(identifier: str, request: ProjectPermissionCheck):
         project = db().get("project", identifier)
-        permission_modes.validate(request.permission_mode, request.provider, project, host().preferences())
+        await permission_modes.validate_new_chat(request.permission_mode, request.provider, project, host().preferences())
         await host().check_permission_support(request.provider, request.permission_mode)
         return {}
 
@@ -740,10 +744,23 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         values = request.model_dump()
         if "title" in request.model_fields_set:
             values["title_source"] = "manual"
-        await host().configure_permissions({}, values)
-        if entry and (binding := await chat_worktrees.create(db().directory, entry)):
-            values["worktree"] = binding
-        return db().add("chat", **values, archived=False, origin="user", author="You")
+        creating_chats[request.project_id] += 1
+        try:
+            await host().configure_permissions({}, values)
+            if entry:
+                binding = await chat_worktrees.create(db().directory, entry)
+                current = db().get("project", entry["id"])
+                if binding:
+                    values["worktree"] = binding
+                    current = {**current, "path": binding["path"]}
+                # HEAD or edit policy may have changed during setup.
+                if values.get("permission_mode") == "full":
+                    permission_modes.validate("full", values["permission_provider"], current, host().preferences())
+            return db().add("chat", **values, archived=False, origin="user", author="You")
+        finally:
+            creating_chats[request.project_id] -= 1
+            if not creating_chats[request.project_id]:
+                del creating_chats[request.project_id]
 
     @app.get("/api/search/messages")
     async def search_messages(q: str = Query(max_length=160)):

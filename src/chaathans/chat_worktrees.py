@@ -53,6 +53,38 @@ async def create(directory, project):
         return await asyncio.to_thread(_create, directory, project)
 
 
+def committed_runtime_config(project):
+    """Check a future worktree without allocating it. None uses the shared folder."""
+    path = Path(project["path"])
+    if not project.get("chat_worktrees", True) or not os.path.lexists(path / ".git"):
+        return None
+    try:
+        root = project_inspect.checkout_root(path)
+        revision = github_worktrees.local_text(root, "rev-parse", "--verify", "HEAD^{commit}")
+        if not revision:
+            return None
+
+        def entries(tree):
+            raw = git_actions.git(root, "ls-tree", "-z", tree, env=project_inspect.LOCAL_GIT_ENV)
+            for item in raw.split(b"\0"):
+                if item:
+                    meta, _, name = item.partition(b"\t")
+                    mode, _, oid = meta.split()
+                    yield name.lower(), mode, oid.decode("ascii")
+
+        for name, mode, oid in entries(revision):
+            if name == b".codex":
+                if mode == b"120000":
+                    return True
+                if mode == b"040000" and any(
+                    child in (b"config.toml", b"hooks.json") for child, _, _ in entries(oid)
+                ):
+                    return True
+        return False
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise Problem(409, "Could not verify runtime settings for the chat checkout.") from exc
+
+
 def _needs_shared_checkout(root, revision):
     # Inspect committed attributes, never the owner's staged files. No checkout,
     # external filters, network or recursive submodule initialization is needed.

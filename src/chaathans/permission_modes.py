@@ -1,5 +1,6 @@
 """Bind an owner's access choice to a specific chat, provider and project."""
 
+import asyncio
 from pathlib import Path
 
 from .store import Problem
@@ -9,7 +10,16 @@ def supported(provider):
     return ["auto", "ask", "full"] if provider in {"codex", "claude", "copilot"} else ["auto"]
 
 
-def validate(mode, provider, project, preferences):
+async def validate_new_chat(mode, provider, project, preferences):
+    protected = None
+    if mode == "full" and provider == "codex" and project:
+        from . import chat_worktrees
+
+        protected = await asyncio.to_thread(chat_worktrees.committed_runtime_config, project)
+    validate(mode, provider, project, preferences, protected=protected)
+
+
+def validate(mode, provider, project, preferences, *, protected=None):
     if mode not in supported(provider):
         raise Problem(422, "Choose a supported permission mode for this agent.")
     if (
@@ -24,7 +34,9 @@ def validate(mode, provider, project, preferences):
     if mode == "full" and provider == "codex" and project:
         from .agent_runtime import project_controls_runtime
 
-        if project_controls_runtime(Path(project["path"])):
+        if protected is None:
+            protected = project_controls_runtime(Path(project["path"]))
+        if protected:
             raise Problem(
                 409,
                 "Codex uses a protected copy for this repository's runtime configuration. Choose Auto or Ask.",
