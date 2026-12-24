@@ -13,6 +13,9 @@ function database() {
     request.onupgradeneeded = () => request.result.createObjectStore("files");
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+  }).catch(error => {
+    opening = undefined;
+    throw error;
   });
 }
 async function write(scope: string, files: DraftFile[]) {
@@ -20,8 +23,16 @@ async function write(scope: string, files: DraftFile[]) {
   // A page reload can abort an IndexedDB transaction. Retain the user's removals
   // synchronously so the older database record cannot restore deleted chips.
   const desktop = window.chaathansDesktop;
+  const manifest = "chaathans.draft-file-keys." + scope;
+  let stale: string | null = null;
   if (!desktop?.writeDraftFiles) {
-    try { draftStorage.setItem("chaathans.draft-file-keys."+scope, JSON.stringify(files.map(f=>f.key))); } catch { /* IndexedDB may still be available. */ }
+    try {
+      draftStorage.setItem(manifest, JSON.stringify(files.map(f => f.key)));
+    } catch {
+      // Quota can block the new list while IndexedDB still accepts the files.
+      // Keep the old deletion guard until the replacement actually commits.
+      stale = draftStorage.getItem(manifest);
+    }
   }
   // WebKit can reject File objects in IndexedDB while accepting their bytes.
   const entries = await Promise.all(files.map(async ({key,file})=>({
@@ -41,10 +52,21 @@ async function write(scope: string, files: DraftFile[]) {
     tx.oncomplete = () => resolve();
     tx.onabort = tx.onerror = () => reject(tx.error);
   });
+  if (stale !== null && memory.get(scope) === files && draftStorage.getItem(manifest) === stale) {
+    // Without a manifest the reader restores the entire committed record.
+    draftStorage.removeItem(manifest);
+  }
 }
 function restoreDraft(entry: DesktopDraftFile | DraftFile): DraftFile {
-  if ("file" in entry) return entry; // Earlier web clients stored File directly.
+  if (!entry || typeof entry.key !== "string" || !entry.key) throw Error("Invalid draft attachment");
+  if ("file" in entry) {
+    // Earlier web clients stored File directly.
+    if (!(entry.file instanceof File)) throw Error("Invalid draft file");
+    return entry;
+  }
   const {key, name, type, lastModified, bytes} = entry;
+  if (typeof name !== "string" || typeof type !== "string" || !Number.isFinite(lastModified)
+    || !(bytes instanceof Uint8Array)) throw Error("Invalid draft file data");
   return {key, file:new File([bytes],name,{type,lastModified})};
 }
 async function read(scope: string) {
@@ -54,27 +76,40 @@ async function read(scope: string) {
     const entries = await window.chaathansDesktop.readDraftFiles(scope);
     return memory.get(scope) ?? entries.map(restoreDraft);
   }
+  // An explicit removal supersedes any older database record, even when the
+  // browser blocks IndexedDB. A missing list can still mean a legacy draft.
+  const manifestKey = "chaathans.draft-file-keys." + scope;
+  if (draftStorage.getItem(manifestKey) === "[]") return [];
   const db = await database();
-  return new Promise<DraftFile[]>((resolve, reject) => {
+  const entries = await new Promise<(DesktopDraftFile | DraftFile)[]>((resolve, reject) => {
     const request = db.transaction("files").objectStore("files").get(scope);
-    request.onsuccess = () => {
-      const active=memory.get(scope);
-      if(active){resolve(active);return;}
-      const entries: (DesktopDraftFile | DraftFile)[] = request.result ?? [];
-      const list = entries.map(restoreDraft);
-      try{
-        const keys:unknown=JSON.parse(localStorage.getItem("chaathans.draft-file-keys."+scope)||"null");
-        resolve(Array.isArray(keys)?list.filter(f=>keys.includes(f.key)):list);
-      }catch{resolve(list);}
-    };
+    request.onsuccess = () => resolve(request.result ?? []);
     request.onerror = () => reject(request.error);
+  });
+  const active = memory.get(scope);
+  if (active) return active;
+  // Convert outside the event callback so corrupt records reject the read.
+  const manifest = draftStorage.getItem(manifestKey);
+  if (manifest === null) return entries.map(restoreDraft); // Older clients had no manifest.
+  const keys: unknown = JSON.parse(manifest);
+  if (!Array.isArray(keys) || keys.some(key => typeof key !== "string" || !key) || new Set(keys).size !== keys.length) {
+    throw Error("Invalid draft attachment list");
+  }
+  // A reload can interrupt the write after the manifest was saved. Never
+  // silently send a partial draft or resurrect files removed in the meantime.
+  return keys.map(key => {
+    const item = entries.find(file => file?.key === key);
+    if (!item) throw Error("Draft attachment missing");
+    return restoreDraft(item);
   });
 }
 export async function copyDraftFiles(scope: string, files: DraftFile[]) {
   try { await write(scope, files); } catch { /* The active client retains its draft in memory. */ }
 }
 export async function appendCapturedFile(scope: string, file: File) {
-  const files = await read(scope).catch(() => memory.get(scope) ?? []);
+  const files = await read(scope).catch(() => {
+    throw Error("Could not load all draft attachments. Open the draft to retry or discard them before adding this capture.");
+  });
   const error = checkFiles([...files.map(item => item.file), file]);
   if (error) throw Error(error);
   const key=crypto.randomUUID();
@@ -84,18 +119,36 @@ export async function appendCapturedFile(scope: string, file: File) {
 export function useDraftFiles(scope: string) {
   const [files, setFiles] = useState<DraftFile[]>(() => memory.get(scope) ?? []);
   const [ready,setReady]=useState(false);
+  const [restoreFailed,setRestoreFailed]=useState(false);
+  const [attempt,setAttempt]=useState(0);
   const [storageError,setStorageError]=useState("");
   useEffect(() => {
     let live=true;
-    read(scope).then(list=>{if(live)setFiles(list);}).catch(()=>{}).finally(()=>{if(live)setReady(true);});
+    setReady(false);
+    setRestoreFailed(false);
+    read(scope).then(list => {
+      if (live) setFiles(list);
+    }).catch(() => {
+      if (live) setRestoreFailed(true);
+    }).finally(() => { if (live) setReady(true); });
     return ()=>{live=false;};
-  },[scope]);
+  },[scope,attempt]);
+  function retryRestore() {
+    // Hide the old retry action in the click's commit, before starting the next read.
+    setReady(false);
+    setRestoreFailed(false);
+    setAttempt(value => value + 1);
+  }
   async function replace(next: DraftFile[]) {
     setFiles(next);
     try { await write(scope,next); }
     catch { setStorageError("These files will stay in this tab until you send them. Your browser could not save them for later."); }
   }
-  return {files, ready, replace, storageError};
+  function discardAttachments() {
+    void replace([]);
+    setRestoreFailed(false);
+  }
+  return {files, ready: ready && !restoreFailed, replace, storageError, restoreFailed, retryRestore, discardAttachments};
 }
 export function fileSize(size:number) {
   return size<1024 ? size+" B" : size<1024*1024 ? Math.ceil(size/1024)+" KB" : (size/1024/1024).toFixed(1)+" MB";

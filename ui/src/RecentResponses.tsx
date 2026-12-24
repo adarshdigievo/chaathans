@@ -87,7 +87,10 @@ export function RecentResponses({data, go}: {data:State; go:(route:Route)=>void}
       </header>
       {(unread > 0 || onlyUnread) && <button type="button" className="responses-filter" aria-pressed={onlyUnread}
         onClick={() => setOnlyUnread(value => !value)}>{experimentOnly ? "Unread experiments" : "Unread results"} ({unread})</button>}
-      {!onlyUnread && error && <p role="alert" className="responses-empty">{error} <button onClick={() => setRetry(n => n+1)}>Retry</button></p>}
+      {!onlyUnread && error && <p role="alert" className="responses-empty">
+        {error}
+        <button type="button" className="chat-inline-action" onClick={() => setRetry(n => n+1)}>Retry</button>
+      </p>}
       {!onlyUnread && !snapshot && !error && <p role="status" className="responses-empty">Loading replies…</p>}
       {(snapshot || onlyUnread) && (replies.length === 0 ? <p className="responses-empty">{onlyUnread ? "No unread results." : "New replies from your projects and one-off chats appear here."}</p> :
         <ul>{replies.map(reply => {

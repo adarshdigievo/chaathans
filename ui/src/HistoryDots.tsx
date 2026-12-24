@@ -24,7 +24,14 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
   const [preview,setPreview] = useState<number | null>(null);
   const [menu,setMenu] = useState<{anchor:MenuAnchor; items:Message[]; offset:number} | null>(null);
   const nav = useRef<HTMLElement>(null);
-  const ranges = useMemo(() => groups(prompts.length, Math.max(3,Math.floor((height-16)/26))), [height,prompts.length]);
+  const touch = useMemo(() => matchMedia("(pointer:coarse), (hover:none)"), []);
+  const [row,setRow] = useState(touch.matches ? 44 : 26);
+  useLayoutEffect(() => {
+    const update = () => setRow(touch.matches ? 44 : 26);
+    touch.addEventListener("change",update);
+    return () => touch.removeEventListener("change",update);
+  },[touch]);
+  const ranges = useMemo(() => groups(prompts.length, Math.max(3,Math.floor((height-16)/row))), [height,prompts.length,row]);
 
   useLayoutEffect(() => {
     const pane = viewport.current;
@@ -60,7 +67,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
     return () => { observer.disconnect(); pane.removeEventListener("scroll",track); };
   }, [prompts,viewport,start,end]);
 
-  if (prompts.length < 2 || height < 96) return null;
+  if (prompts.length < 2 || height < 16 + row * Math.min(prompts.length,3)) return null;
   const selected = ranges.findIndex(r => active >= r.start && active < r.end);
   const tip = preview == null ? undefined : ranges[preview];
   function jump(id:string) {
@@ -97,7 +104,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
         }}/>;
     })}
     {tip && !menu && <div className="history-preview" role="tooltip"
-      style={{top:Math.max(58,Math.min(height-58,height/2+((preview ?? 0)-(ranges.length-1)/2)*Math.min(32,(height-16)/ranges.length)))}}>
+      style={{top:Math.max(58,Math.min(height-58,height/2+((preview ?? 0)-(ranges.length-1)/2)*Math.min(row === 44 ? 44 : 32,(height-16)/ranges.length)))}}>
       <strong>{tip.start+1 === tip.end ? "Turn "+tip.end : "Turns "+(tip.start+1)+"–"+tip.end} of {prompts.length}</strong>
       <span>{excerpt(prompts[tip.start])}</span>
       {tip.start+1 < tip.end && <small>Choose a turn…</small>}

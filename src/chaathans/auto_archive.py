@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from . import chat_lifecycle, github_inbox, pull_requests
+from . import chat_lifecycle, github_inbox, native_pull_requests, pull_requests, watch_chats
 from .github_source import SourceError
 from .models import AutoArchive
 
@@ -20,7 +20,7 @@ def timestamp(value):
         return None
 
 
-def reference(store, chat):
+def reference(store, chat, current):
     """Return an exact owner/repo and PR number, None for ordinary chats, or False if ambiguous."""
     item = chat.get("github_work_item") or {}
     if item.get("kind") == "pr":
@@ -32,18 +32,22 @@ def reference(store, chat):
         for run in store.items("run", chat_id=chat["id"]):
             if run.get("provider") != "github-inbox":
                 continue
-            if run.get("remote_kind") == "pr":
-                subject = pull_requests.identity(run.get("repository"), run.get("subject_number"))
-                if not subject:
-                    return False
-                subjects.add(subject)
-            elif run.get("remote_kind") == "issue":
+            kind = run.get("remote_kind")
+            if kind == "issue":
                 subjects.add(None)
-            else:
-                # Earlier versions only saved the URL of the last subject.
+                continue
+            evidence = run.get("evidence") or []
+            first = evidence[0] if isinstance(evidence, list) and evidence else None
+            source = first.get("content") if isinstance(first, dict) else None
+            subject = pull_requests.inbox_reference(kind, run.get("repository"), run.get("subject_number"), source)
+            if not subject:
                 return False
+            subjects.add(subject)
         return next(iter(subjects), None) if len(subjects) <= 1 else False
     native = chat.get("native_import") or {}
+    if native.get("provider") == "copilot":
+        # Never downgrade a previously linked PR to inactivity on a missing link.
+        return current if current or "pull_request" not in native else False
     if "pull_request" in native:
         pr = native["pull_request"] or {}
         return pull_requests.identity(pr.get("repository"), pr.get("number")) or False
@@ -51,17 +55,32 @@ def reference(store, chat):
 
 
 def merge_time(repo, number):
+    """Return merge time, retry delay, and whether to pause GitHub requests."""
     try:
         row, _ = github_inbox.gh_json(f"/repos/{repo}/pulls/{number}")
         pr = pull_requests.metadata(row, repo, number)
-        if pr and pr["state"] == "merged" and row["state"] == "closed":
-            return timestamp(row.get("merged_at"))
-    except (SourceError, OSError, ValueError, TypeError):
+        if pr and pr["state"] != "merged":
+            return None, 0, False
+        if pr and row["state"] == "closed" and (merged := timestamp(row.get("merged_at"))):
+            return merged, 0, False
+    except SourceError as error:
+        return None, error.retry_after, getattr(error, "status", "rate_limited") == "rate_limited"
+    except (OSError, ValueError, TypeError):
         pass
-    return None
+    return None, 300, False
 
 
-def protected(store, chat):
+def active_chats(store):
+    result = set()
+    for watch in store.items("watch"):
+        if not watch.get("enabled"):
+            continue
+        bound = watch.get("chat_id") or watch.get("watch_chat_id") or watch.get("schedule_chat_id")
+        result.add(bound or (watch_chats.latest_run(store, watch) or {}).get("chat_id"))
+    return result
+
+
+def protected(store, chat, active):
     if any(chat.get(field) for field in ("archived", "sidebar_pinned", "top_pinned", "initial_draft", "parent_chat_id")):
         return True
     identifier = chat["id"]
@@ -72,13 +91,13 @@ def protected(store, chat):
         "AND NOT coalesce(json_extract(data,'$.archived'),0) LIMIT 1", (identifier,),
     ).fetchone():
         return True
-    if any(w.get("enabled") for w in store.items("watch", chat_id=identifier)):
+    if identifier in active:
         return True
     drafts = store.directory / "desktop" / "composer-drafts"
     return any((drafts / f"{identifier}.{field}").is_file() for field in ("draft", "attachments"))
 
 
-def eligible(store, settings, instant, chat):
+def eligible(store, settings, instant, chat, active, current):
     source = chat.get("native_import")
     if source is not None and (not isinstance(source, dict) or not source):
         return False
@@ -89,59 +108,92 @@ def eligible(store, settings, instant, chat):
         last = max(last, restored)
     if last > instant - timedelta(days=min(settings.inactive_days, settings.merged_days)) or chat.get("archived"):
         return False
-    ref = reference(store, chat)
+    ref = reference(store, chat, current)
     if ref is False or (ref and not settings.merged) or (not ref and not settings.inactive):
         return False
     days = settings.merged_days if ref else settings.inactive_days
-    if last > instant - timedelta(days=days) or protected(store, chat):
+    if last > instant - timedelta(days=days) or protected(store, chat, active):
         return False
     return ref
 
 
-async def matches(store, stamp, ids=None):
+def live_links(chats):
+    return {
+        c["id"]: native_pull_requests.imported_pull_request(source, require_current=True)
+        for c in chats if isinstance(source := c.get("native_import"), dict)
+        and source.get("provider") == "copilot" and not c.get("archived")
+    }
+
+
+async def scan(store, stamp, ids=None):
     settings = rules(store)
     if not (settings.inactive or settings.merged):
-        return []
+        return [], 0
     instant = datetime.fromisoformat(stamp)
+    chats = [c for c in store.items("chat") if ids is None or c["id"] in ids]
+    links = await asyncio.to_thread(live_links, chats)
+    active = active_chats(store)
     candidates = {}
-    for chat in store.items("chat"):
-        if ids is not None and chat["id"] not in ids:
-            continue
-        ref = eligible(store, settings, instant, chat)
+    for chat in chats:
+        identifier = chat["id"]
+        ref = eligible(store, settings, instant, chat, active, links.get(identifier, False))
         if ref is not False:
-            candidates[chat["id"]] = ref
+            candidates[identifier] = ref
     # Deduplicate shared PRs, keep GitHub reads off the dispatch loop and
     # never hold a database transaction while awaiting the network.
     merged = {}
+    retry = 0
+    backoff = timestamp(store.setting("archive-retry-at", None))
     refs = list(dict.fromkeys(ref for ref in candidates.values() if ref))
+    pause = False
     for start in range(0, len(refs), 4):
+        if backoff and backoff > instant:
+            retry = max(1, int((backoff - instant).total_seconds()))
+            break
         batch = refs[start:start + 4]
         times = await asyncio.gather(*(asyncio.to_thread(merge_time, *ref) for ref in batch))
-        merged.update(zip(batch, times))
-        if rules(store) != settings:
-            return []
+        for ref, (when, delay, limited) in zip(batch, times):
+            pause |= limited
+            merged[ref] = when
+            retry = max(retry, delay)
+        if pause or rules(store) != settings:
+            break
+    if pause:
+        retry_at = (instant + timedelta(seconds=retry)).isoformat()
+        store.set_setting("archive-retry-at", max(store.setting("archive-retry-at", ""), retry_at))
+    # A workspace can be relinked while GitHub replies. Re-read both the
+    # external link and local protections immediately before archiving.
+    original_sources = {c["id"]: c.get("native_import") for c in chats}
+    current = await asyncio.to_thread(live_links, [c for c in chats if c["id"] in candidates])
+    if rules(store) != settings:
+        return [], 300
+    active = active_chats(store)
     result = []
     for chat in store.items("chat"):
         identifier = chat["id"]
-        if identifier not in candidates:
+        if identifier not in candidates or chat.get("native_import") != original_sources[identifier]:
             continue
         ref = candidates[identifier]
-        if ref and (not merged[ref] or merged[ref] > instant - timedelta(days=settings.merged_days)):
+        if ref and (not merged.get(ref) or merged[ref] > instant - timedelta(days=settings.merged_days)):
             continue
-        if eligible(store, settings, instant, chat) != ref:
+        if eligible(store, settings, instant, chat, active, current.get(identifier, False)) != ref:
             continue
         reason = f"PR #{ref[1]} merged" if ref else f"Inactive for {settings.inactive_days} days"
         result.append({"id": identifier, "title": chat["title"], "reason": reason})
-    return result
+    return result, retry
 
 
-async def apply(store, stamp, ids=None):
-    targets = await matches(store, stamp, ids)
+def archive(store, stamp, targets):
     with store.transaction():
         for target in targets:
             store.update("chat", target["id"], archived=True, archived_at=stamp, touch=False,
-                         archive_reason="Auto-archived · " + target["reason"])
+                         archive_reason="Auto-archived Â· " + target["reason"])
     return len(targets)
+
+
+async def apply(store, stamp, ids=None):
+    targets, _ = await scan(store, stamp, ids)
+    return archive(store, stamp, targets)
 
 
 async def daily(store, stamp):
@@ -151,5 +203,12 @@ async def daily(store, stamp):
     previous = timestamp(store.setting("archive-checked", None))
     if previous and datetime.fromisoformat(stamp) - previous < timedelta(days=1):
         return
-    await apply(store, stamp)
-    store.set_setting("archive-checked", stamp)
+    retry_at = timestamp(store.setting("archive-sweep-retry", None))
+    if retry_at and datetime.fromisoformat(stamp) < retry_at:
+        return
+    targets, retry = await scan(store, stamp)
+    archive(store, stamp, targets)
+    if retry:
+        store.set_setting("archive-sweep-retry", (datetime.fromisoformat(stamp) + timedelta(seconds=retry)).isoformat())
+    else:
+        store.set_setting("archive-checked", stamp)

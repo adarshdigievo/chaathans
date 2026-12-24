@@ -75,7 +75,7 @@ import { Flag } from "lucide-react";
 import { appendCapturedFile, copyDraftFiles, sendWithFiles, type DraftFile, type AgentSelection } from "./chatFiles";
 import { bindReviewedFile } from "./reviewedAttachments";
 import { draftStorage, readDraftWriter, type DraftWriter } from "./draftStorage";
-import { canRequestReview,Composer,RunDetails,Transcript } from "./Chat";
+import { canFocusComposer, canRequestReview, Composer, RunDetails, Transcript } from "./Chat";
 import { ChatCommandDialog, type CommandDraft } from "./ChatCommandDialog";
 import { BrandMark,Dialog,Empty,Field,IconButton } from "./controls";
 import { Settings } from "./Settings";
@@ -217,6 +217,10 @@ export function App() {
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
   const previousNav = useRef({ narrow, hidden, mobile });
   const restoredFocus = useRef("");
+  const openingFocus = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    openingFocus.current = document.activeElement;
+  }, [route.view, route.id, route.project]);
   useEffect(() => {
     const query = matchMedia("(max-width: 719px)");
     function viewportChanged() {
@@ -311,6 +315,8 @@ export function App() {
             d.chats.some((c) => saved.includes(c.id))
           ) {
             location.hash = saved;
+            // Restore the route with the first workspace snapshot, before hashchange fires.
+            setRoute(routeFromHash());
             return;
           }
         }
@@ -440,12 +446,25 @@ export function App() {
       document.querySelector<HTMLElement>(target)?.focus({preventScroll:true});
     });
   }
-  function themeChat() {
-    go({ view: "new" });
-    setSeed({
-      key: Date.now(),
-      text: "Give Chaathans a graphite theme with a mint accent.",
-    });
+  const openingTheme = useRef(false);
+  async function themeChat() {
+    if (openingTheme.current) return;
+    openingTheme.current = true;
+    const origin = routeRef.current;
+    try {
+      // A theme request must not reuse the one-off composer's text, files or related chats.
+      const theme = await api<Chat>("/chats", "POST", {title:"Customize theme"});
+      if (routeRef.current !== origin) return;
+      setData(current => current && (current.chats.some(c => c.id === theme.id) ? current :
+        {...current, chats:[...current.chats, theme]}));
+      go({view:"chat", id:theme.id});
+      setSeed({key:Date.now(), appendTo:theme.id, onlyIfEmpty:true,
+        text:"Give Chaathans a graphite theme with a mint accent."});
+    } catch (error) {
+      setToast(asText(error));
+    } finally {
+      openingTheme.current = false;
+    }
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -484,8 +503,11 @@ export function App() {
   useEffect(() => {
     if (route.view !== "chat" || chat?.archived || chat?.id !== restoredFocus.current) return;
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
-    if (input) { restoredFocus.current = ""; input.focus(); }
-  }, [chat?.id, chat?.archived, route.view]);
+    if (input) {
+      restoredFocus.current = "";
+      if (canFocusComposer(openingFocus.current)) input.focus();
+    }
+  }, [chat?.id, chat?.archived, route.view, detail?.id]);
   // A project opened from another window can arrive before the next workspace snapshot.
   const activeProjectId = chat ? chat.project_id || undefined : route.project;
   const project = data?.projects.find(p => p.id === activeProjectId);
@@ -672,9 +694,11 @@ export function App() {
       }
     } catch (error) {
       if (chat || routeRef.current !== origin) throw error;
+      // A slow parent transcript may not mount the new composer before reload.
+      try { draftStorage.setItem("chaathans.draft."+parent.id, "/side " + question); }
+      catch { throw error; } // Keep the original draft when saving fails.
       clearDraft();
       reveal();
-      setSeed({key:Date.now(), text:"/side " + question, appendTo:parent.id, onlyIfEmpty:true});
       setToast(asText(error));
       return;
     }
@@ -724,21 +748,17 @@ export function App() {
             try { draftStorage.setItem("chaathans.draft." + id + ".native-command", JSON.stringify({provider:selectedProvider,invocation:nativeCommand})); }
             catch { throw e; }
           }
-          if (routeRef.current === initialRoute) {
-            go({ view: "chat", id });
-            setSeed({ key: Date.now(), text, context });
-          } else {
-            // Keep a retryable draft in the chat that owns the uploads.
-            // Completing a send must not take over another conversation.
-            try {
-              draftStorage.setItem("chaathans.draft."+id,text);
-              if (context.length) draftStorage.setItem("chaathans.draft-context."+id,JSON.stringify(context));
-            } catch {
-              setToast(asText(e));
-              throw e; // The original composer still owns its unsent draft.
-            }
-            await sync();
+          // The composer stays unmounted until its transcript arrives. Persist
+          // the retry before navigation so a reload cannot drop the draft.
+          try {
+            draftStorage.setItem("chaathans.draft."+id,text);
+            if (context.length) draftStorage.setItem("chaathans.draft-context."+id,JSON.stringify(context));
+          } catch {
+            setToast(asText(e));
+            throw e; // Keep the original draft if storage is unavailable.
           }
+          if (routeRef.current === initialRoute) go({ view: "chat", id });
+          else await sync();
           setToast(asText(e));
           return;
         }
@@ -793,7 +813,8 @@ export function App() {
       : lostConnection(readError) ? "Connection to the workspace service was interrupted. Checking again automatically."
         : readError?.message;
   // A temporary read failure should leave a loaded conversation and its controls mounted.
-  const keepTranscript = detail?.id === route.id && detailError instanceof RequestError &&
+  const hasTranscript = detail !== null && detail.id === route.id;
+  const keepTranscript = hasTranscript && detailError instanceof RequestError &&
     (lostConnection(detailError) || detailError.status >= 500);
   const notice = workspaceNotice || (keepTranscript ? "This chat could not refresh. Showing its last update." : "");
   const retryButton = <button type="button" className="secondary" disabled={reconnecting} onClick={retryWorkspace}>
@@ -858,11 +879,30 @@ export function App() {
     setToast("Chat restored");
     void sync();
   }
+  function appendChatDraft(id: string, text: string) {
+    if (route.view === "chat" && route.id === id && hasTranscript) {
+      setSeed({key: Date.now(), text, appendTo:id});
+      return;
+    }
+    // The composer cannot consume a seed yet. Keep every selection, even on reload.
+    const key = "chaathans.draft." + id;
+    try {
+      const saved = draftStorage.getItem(key) || "";
+      const separator = !saved || saved.endsWith("\n\n") ? "" : saved.endsWith("\n") ? "\n" : "\n\n";
+      draftStorage.setItem(key, saved + separator + text);
+      // The explicit draft action supersedes the original navigation opener.
+      openingFocus.current = document.activeElement;
+      restoredFocus.current = id;
+    } catch {
+      setToast("Could not add this selection to the saved draft. Try again when the chat opens.");
+    }
+  }
   function appendProjectDraft(text: string) {
     if (!project) return;
     const existing = route.view === "chat" && chat?.project_id === project.id && !chat.archived ? chat : undefined;
-    if (!existing && route.view !== "new") go({ view: "new", project: project.id });
-    setSeed({ key: Date.now(), text, appendTo: existing?.id || "new-" + project.id });
+    if (existing) return appendChatDraft(existing.id, text);
+    if (route.view !== "new") go({ view: "new", project: project.id });
+    setSeed({ key: Date.now(), text, appendTo: "new-" + project.id });
   }
   const projectOrder = listOptions("projects", data.preferences);
   const chatOrder = listOptions("chats", data.preferences);
@@ -908,7 +948,7 @@ export function App() {
       if (!target) return;
       if (target.archived) { setToast("Restore this chat before adding a draft."); return; }
       go({ view: "chat", id: chatId });
-      setSeed({ key: Date.now(), text, appendTo: chatId });
+      appendChatDraft(chatId, text);
     }}>
     <div
       className={
@@ -1232,7 +1272,7 @@ export function App() {
               <Empty icon={CircleAlert} title="Could not open chat">
                 {detailError.message}
               </Empty>
-            ) : detail?.id === route.id && detail ? (
+            ) : hasTranscript ? (
               <Transcript key={"transcript-" + detail.id} detail={detail} data={data} decision={route.decision} message={route.message} run={route.run} check={route.check} changed={actions.sync} report={setToast}
                 onQuote={chat && !chat.archived ? text => setSeed({key: Date.now(), text, appendTo: chat.id}) : undefined}
                 emptySetup={detail.suggestion_id ? <>
@@ -1240,10 +1280,13 @@ export function App() {
                   <SuggestionSources sources={detail.suggestion_sources || []} data={data} go={go} scope={detail.project_id}/>
                 </> : undefined} />
             ) : (
-              <div className="empty-line">Opening chat…</div>
+              <div className="chat-opening" role="status">
+                <LoaderCircle className="spin" size={16} aria-hidden="true" />
+                Opening chat…
+              </div>
             )}
             {chat && !chat.archived && <div className="terminal-notice" ref={setTerminalNotice}/>}
-            {route.view === "chat" && chat?.archived ? <div className="archived-chat-bar"><span>Archived chat</span>
+            {(route.view === "new" || hasTranscript) && (chat?.archived ? <div className="archived-chat-bar"><span>Archived chat</span>
               <ArchiveAction chat={chat} complete={()=>restoreChat(chat.id)}/></div> : <Composer
               footerRef={setComposerFooter}
               signInNotice={disabledAgent || allAgentsDisabled ? <p className="compose-session-notice">
@@ -1255,6 +1298,7 @@ export function App() {
                 && !detail.native_import.can_resume && !detail.runs.length}
               key={composerScope}
               scope={composerScope}
+              openingFocus={openingFocus}
               providers={data.providers.filter(p=>!p.custom || !p.project_id || p.project_id===activeProjectId)}
               provider={selectedProvider}
               defaults={defaults}
@@ -1306,7 +1350,6 @@ export function App() {
               initialContext={suggestionDraft?.suggestion_sources?.filter(source => source.kind === "chat" &&
                 visibleChats.some(c => c.id === source.id && c.id !== suggestionDraft.id && c.project_id === suggestionDraft.project_id)).map(source => source.id)}
               busy={sending}
-              loadingChat={route.view === "chat" && detail?.id !== route.id}
               promptHistory={route.view === "chat" && detail?.id === route.id && data.preferences.next_prompt_suggestions !== false
                 && !disabledAgent && !allAgentsDisabled && !reconnect
                 && !data.approvals.some(item => item.chat_id === route.id && actionableApproval(item))
@@ -1315,7 +1358,7 @@ export function App() {
               related={visibleChats.filter((c) => c.id !== chat?.id)}
               projects={data.projects}
               projectId={activeProjectId || null}
-            />}
+            />)}
             {route.view === "new" && (
               <div className="starters">
                 {project ? (
@@ -1482,8 +1525,9 @@ export function App() {
           openProject={newProject} openSettings={() => settings()} close={() => setDialog("")} />
       )}
       {manageChat && <ChatActionDialog {...manageChat} close={()=>setManageChat(null)} complete={async()=>{
-        if (manageChat.action !== "rename" && chat?.id === manageChat.chat.id)
-          go(manageChat.action === "archive" ? {view:"archive"} : {view:"new",project:chat.project_id ?? undefined});
+        const current = routeFromHash();
+        if (manageChat.action !== "rename" && current.view === "chat" && current.id === manageChat.chat.id)
+          go(manageChat.action === "archive" ? {view:"archive"} : {view:"new",project:manageChat.chat.project_id ?? undefined});
         await sync();
         setToast({rename:"Chat renamed",archive:"Chat archived",delete:"Chat deleted"}[manageChat.action]);
       }}/>}

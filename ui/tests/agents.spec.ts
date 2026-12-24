@@ -764,6 +764,77 @@ test("appearance previews, saves and restores the three fonts on a real host", a
   await expect(page.locator("html")).toHaveCSS("font-size","13px");
 });
 
+test("settings section icons and labels line up in narrow workspaces", async ({page,workspace},info) => {
+  await page.setViewportSize({width:664,height:830});
+  await page.goto(workspace.url+"#/settings");
+  const nav = page.getByRole("navigation",{name:"Settings sections"});
+  const browser = nav.getByRole("button",{name:"Computer & browser"});
+  await browser.click();
+  await expect(browser).toHaveAttribute("aria-current","page");
+  await page.screenshot({path:info.outputPath("settings-narrow.png")});
+  async function measure() {
+    return nav.locator(":scope > button").evaluateAll(buttons => buttons.map(button => {
+      const icon = button.querySelector("svg")!;
+      const range = document.createRange();
+      range.setStartAfter(icon);
+      range.setEnd(button,button.childNodes.length);
+      const lines = Array.from(range.getClientRects());
+      return {icon:icon.getBoundingClientRect().left, labels:lines.map(line=>line.left),
+        overflow:button.scrollWidth > button.clientWidth + 1};
+    }));
+  }
+  const normal = await measure();
+  expect(normal.every(row=>row.labels.length === 1 && !row.overflow)).toBe(true);
+  await nav.getByRole("button",{name:"Appearance"}).click();
+  await page.getByRole("combobox",{name:"Interface font size"}).selectOption("20");
+  await page.getByRole("button",{name:"Apply fonts"}).click();
+  await expect(page.locator("html")).toHaveCSS("font-size","20px");
+  await browser.click();
+  const large = await measure();
+  const navWidth = await nav.evaluate(el => el.clientWidth / el.parentElement!.clientWidth);
+  expect(navWidth).toBeLessThan(0.34);
+  for (const rows of [normal,large]) {
+    expect(rows.every(row=>!row.overflow && row.icon === rows[0].icon)).toBe(true);
+    expect(rows.flatMap(row=>row.labels).every(x=>Math.abs(x-rows[0].labels[0]) < 1)).toBe(true);
+  }
+  await page.screenshot({path:info.outputPath("settings-large-text.png")});
+  await page.setViewportSize({width:390,height:844});
+  await expect(browser).toBeHidden();
+  await expect(nav.getByRole("combobox",{name:"Settings section"})).toHaveValue("Computer & browser");
+});
+
+test("recent responses aligns Retry with the error and reloads the feed", async ({page,workspace},info) => {
+  await page.setViewportSize({width:664,height:760});
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Retry policy"});
+  const message = "Recent responses are temporarily unavailable. Please try again.";
+  let offline = true;
+  await page.route("**/api/responses/recent",route=>offline
+    ? route.fulfill({status:503,json:{detail:message}})
+    : route.fulfill({json:[{id:"answer",chat_id:chat.id,preview:"All tests passed.",at:stamp}]}));
+  await page.reload();
+  await page.getByRole("button",{name:"Recent responses",exact:true}).click();
+  const panel = page.getByRole("dialog",{name:"Recent responses"});
+  const alert = panel.getByRole("alert");
+  await expect(alert).toContainText(message);
+  await panel.screenshot({path:info.outputPath("retry.png")});
+  const boxes = await alert.evaluate(el => {
+    function bounds(node: Node) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const {left,top,bottom} = range.getBoundingClientRect();
+      return {left,top,bottom};
+    }
+    return {message:bounds(el.firstChild!),retry:bounds(el.querySelector("button")!)};
+  });
+  expect(Math.abs(boxes.message.left-boxes.retry.left)).toBeLessThan(1);
+  expect(boxes.retry.top).toBeGreaterThan(boxes.message.bottom);
+  offline = false;
+  await alert.getByRole("button",{name:"Retry"}).click();
+  await expect(alert).toHaveCount(0);
+  await expect(panel.getByText("All tests passed.")).toBeVisible();
+});
+
 test("the response bell opens the exact reply in a project or one-off chat", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   const folder = join(workspace.dir,"Catalog");
@@ -1460,6 +1531,22 @@ test("SerpApi settings preserve the working connection after an invalid key and 
   await expect(card.getByRole("button", {name:"Connect SerpApi"})).toBeVisible();
 });
 
+test("automatic review revisions do not offer unsupported retry", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Review correction"});
+  const runs = [run({id:"writer", chat_id:chat.id, provider:"codex"}),
+    run({id:"revision", chat_id:chat.id, provider:"codex", status:"failed", auto_review:true,
+      title:"Resolve independent review", review_parent_id:"writer", summary:"Writer stopped"})];
+  await overlay(page, state => {state.runs = runs;});
+  await page.route("**/api/chats/"+chat.id, route=>route.fulfill({json:{...chat, runs, messages:[]}}));
+  await page.route("**/api/runs/*/events?*", route=>route.fulfill({json:[]}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const failed = page.locator('.run[data-run-state="failed"]');
+  await failed.locator(".run-toggle").click();
+  await expect(failed.getByText("Writer stopped",{exact:true})).toBeVisible();
+  await expect(failed.getByRole("button",{name:"Retry turn"})).toHaveCount(0);
+});
+
 test("agent settings list the host's agents and save writer, reviewer and project choices", async ({
   page,
   workspace,
@@ -1528,6 +1615,14 @@ test("agent settings list the host's agents and save writer, reviewer and projec
     {name:"Quality",provider:"claude",model:"fixture-sonnet",automatic:true}]});
   await expect(page.locator(".settings-row",{hasText:"Quality"})).toContainText("Automatic");
   await expect.poll(async()=>(await hostState(page)).preferences.reviewer_profiles[0].name).toBe("Quality");
+  const feedback = page.getByLabel("Send feedback to the original writer");
+  const rounds = page.getByLabel("Maximum review rounds");
+  await expect(feedback).not.toBeChecked();
+  await feedback.click();
+  await expect(feedback).toBeChecked();
+  await expect(rounds).toHaveValue("3");
+  await rounds.selectOption("2");
+  await expect.poll(async () => (await hostState(page)).preferences.review_loop).toEqual({enabled:true, limit:2});
   await mkdir(join(workspace.dir, "First project"));
   const project = await post(page, "/api/projects", {
     path: join(workspace.dir, "First project"),
@@ -1551,6 +1646,12 @@ test("agent settings list the host's agents and save writer, reviewer and projec
   await projectAgent.selectOption("claude");
   expect((await request).postDataJSON()).toEqual({ provider: "claude", model: null, effort: null });
   await expect(page.getByText("Using workspace reviewers",{exact:true})).toBeVisible();
+  await expect(rounds).toHaveValue("2");
+  await feedback.click();
+  await expect(feedback).not.toBeChecked();
+  await expect(rounds).toHaveCount(0);
+  await page.getByRole("button", {name:"Use workspace feedback settings"}).click();
+  await expect(rounds).toHaveValue("2");
   await page.getByRole("button",{name:"Add reviewer"}).click();
   await page.getByLabel("Reviewer name").fill("Second opinion");
   await page.getByLabel("Review agent").selectOption("codex");
@@ -2268,6 +2369,26 @@ test("Settings search omits controls unavailable on a managed desktop", async ({
     await search.fill(title);
     await expect(page.getByText("No matching settings")).toBeVisible();
   }
+});
+
+test("release notes keep linked screenshots actionable without a chat", async ({page,workspace}) => {
+  await page.addInitScript(() => {
+    const url = "https://example.org/screenshot.png";
+    Object.assign(window, {chaathansDesktop: {
+      platform:"linux", pickFolder:async () => null, openInEditor:async () => {},
+      getUpdateState:async () => ({
+        version:"1.4.0", availableVersion:"1.5.0", status:"available", automatic:true,
+        lastChecked:null, message:"An update is available.", progress:null,
+        notes:"[![Screenshot](" + url + ")](" + url + ")",
+      }),
+    }});
+  });
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:/^Settings/}).click();
+  await section(page, "Updates").click();
+  const notes = page.locator(".record", {hasText:"Release notes"});
+  await expect(notes.getByRole("button", {name:"Screenshot"})).toBeVisible();
+  await expect(notes.locator("img")).toHaveCount(0);
 });
 
 test("the desktop updater shows controls for its state and is polled only while visible", async ({
@@ -7826,7 +7947,10 @@ test("slash commands choose a completed run for peer review and keep attached fi
   await expect(dialog).toHaveCount(0);
   const attached={name:"note.txt",mimeType:"text/plain",buffer:Buffer.from("Example.\n")};
   await page.getByLabel("Choose files to attach").setInputFiles(attached);
+  await expect(page.getByText("note.txt",{exact:true})).toBeVisible();
+  await message.click();
   await message.fill("/status");
+  await expect(message).toBeFocused();
   await expect(page.getByRole("option",{name:/status.*Codex/})).toBeVisible();
   await message.press("Enter");
   await expect(page.getByRole("alert").filter({hasText:"Remove attachments"})).toBeVisible();
@@ -7869,6 +7993,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const permission=page.getByRole("dialog",{name:"Chat permissions"});
     await permission.getByRole("radio",{name:"Ask"}).check();
     await permission.getByRole("button",{name:"Apply"}).click();
+    await expect(permission).toBeHidden();
+    await message.click();
     await expect(list.getByRole("option",{name:/current-mode/})).toBeVisible();
     const older=page.waitForResponse(r=>r.url().includes("/codex/commands"));
     release();await older;
@@ -7877,6 +8003,8 @@ test("slash commands keep host actions usable when discovery fails and discard l
     const agents=page.getByRole("dialog",{name:"Choose agent and model"});
     await agents.getByRole("button",{name:"Claude",exact:true}).click();
     await agents.getByRole("button",{name:"Use selection"}).click();
+    await expect(agents).toBeHidden();
+    await message.click();
     await expect(page.getByText("Reconnect Claude to check its commands.")).toBeVisible();
     await expect(list.getByRole("option",{name:/current-mode/})).toHaveCount(0);
     await list.getByRole("option",{name:/watch.*Chaathans/}).click();
@@ -8167,18 +8295,48 @@ test("a completed handoff downloads its file from the originating chat", async (
   const body = "Reviewed local change\n";
   await writeFile(join(folder, "PR draft.md"), body);
   await overlay(page, () => {});
-  const message = {id:"handoff", role:"assistant", content:"[PR draft](task-files/review/PR%20draft.md)", created_at:stamp};
+  await writeFile(join(folder, "PR#1.md"), "Literal number sign");
+  const message = {id:"handoff", role:"assistant",
+    content:"[PR draft](task-files/review/PR%20draft.md#testing) and [Numbered file](task-files/review/PR%231.md)", created_at:stamp};
   await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, messages:[message], runs:[]}}));
   await page.goto(origin(page) + "/#/chat?id=" + chat.id);
   const link = page.getByRole("link", {name:"PR draft"});
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("download", "PR draft.md");
+  const numbered = page.getByRole("link", {name:"Numbered file"});
+  await expect(numbered).toHaveAttribute("download", "PR#1.md");
+  const file = await page.request.get(new URL((await numbered.getAttribute("href"))!, page.url()).href);
+  expect(await file.text()).toBe("Literal number sign");
   const [download] = await Promise.all([page.waitForEvent("download", {timeout:8000}), link.click()]);
   expect(download.suggestedFilename()).toBe("PR draft.md");
   const stream = await download.createReadStream();
   const chunks: Buffer[] = [];
   for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
   expect(Buffer.concat(chunks).toString()).toBe(body);
+});
+
+test("earlier reviewer images use the reviewing run's project", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Project images"});
+  const writer = run({id:"writer",chat_id:chat.id,final_message_id:"answer"});
+  const peer = run({id:"review",chat_id:chat.id,project_id:"sample",origin:"review",reviewer_name:"Reviewer",
+    review_of:writer.id,review_outcome:"assessed",final_message_id:"report"});
+  const runs = [writer,peer];
+  const messages = [
+    {id:"answer",role:"assistant",run_id:writer.id,content:"See chart.",created_at:stamp},
+    {id:"early",role:"assistant",run_id:peer.id,content:"![Result](figure.png)",created_at:stamp},
+    {id:"report",role:"assistant",run_id:peer.id,content:"Reviewed.",created_at:stamp},
+  ];
+  await overlay(page,s=>{s.runs=runs;});
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await page.route("**/api/projects/sample/screenshot?path=figure.png", route =>
+    route.fulfill({body:Buffer.from(png,"base64"),contentType:"image/png"}));
+  await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,runs,messages}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const review = page.locator(".review-report");
+  await review.getByRole("button",{name:"View",exact:true}).click();
+  await review.getByText("Earlier reviewer messages").click();
+  await expect(review.getByRole("button",{name:"Preview Result"})).toBeVisible();
 });
 
 test("a watch result keeps two reviewer reports folded and opens either review alongside the writer", async ({page, workspace}, info) => {
@@ -8307,6 +8465,7 @@ test("compact mode right-aligns PR badges and reveals project actions on hover a
   await page.goto(origin(page)+"/#/chat?id="+chat.id);
   await page.reload();
   const sidebar = page.getByLabel("Workspace navigation",{exact:true});
+  await expect(page.getByRole("button",{name:"Close tab for Juniper SDK"})).toBeVisible();
   const row = sidebar.getByRole("button",{name:"Retry policy",exact:true});
   const pr = row.getByRole("img",{name:"Merged pull request #50"});
   await expect(pr).toBeVisible();

@@ -66,6 +66,7 @@
   }
   & .sidebar .side-group:first-child .side-row:nth-child(3) { grid-column: 1/-1; }
   & .sidebar .side-group:first-child .side-row:hover { background: var(--hover); }
+  & .sidebar .side-group:first-child .side-row[aria-current=page] { background: var(--selected); }
   & .sidebar .side-group:first-child kbd, & .workbar .crumb-project > svg { display: none; }
   & .sidebar .chat-signal svg:not(.lucide-circle) { width: 14px; height: 14px; }
   & .sidebar .chat-tree-row > :is(.chat-pr-mark, .chat-signal) {
@@ -76,7 +77,6 @@
   & .workbar .surface-launcher .surface-primary:is(.surface-sidechat,[aria-label="Open project diff"]) { display: none; }
   & .surface-launcher { background: none; border-color: transparent; }
   & .surface-launcher .surface-menu-trigger { border: none; }
-  & .workspace-heading:has(.crumb-project) .open-projects:has(.open-project:only-child:not([data-pinned])[data-selected=true]) { display: none; }
   & .chat-view .transcript { gap: 12px; padding-block-end: 10px; }
   & .message.assistant .response-actions { margin-block-start: 3px; }
   & .response-actions .chat-action { height: 24px; min-height: 24px; }
@@ -99,9 +99,9 @@
   }
   @media (pointer: coarse), (hover: none) {
     & .sidebar { --row-height: 44px; }
-    & .sidebar .project-group { --folder-toggle-width: 40px; }
-    & .sidebar :is(.project-row .icon,.side-heading > .icon,.disclosure) { min-height: 40px; width: 40px; }
+    & .sidebar .project-group { --folder-toggle-width: 44px; }
+    & .sidebar :is(.project-row .icon,.side-heading > .icon,.disclosure) { min-height: 44px; width: 44px; }
     & .sidebar .project-group .thread { padding-inline-start: 36px; }
-    & .response-actions .chat-action { height: 40px; }
+    & .response-actions .chat-action { height: 44px; }
   }
 }

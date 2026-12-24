@@ -353,6 +353,20 @@ html {
   padding-inline: 0;
   margin-inline: auto;
 }
+.chat-opening {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-opening { animation: show-chat-opening 120ms 150ms backwards; }
+}
+@keyframes show-chat-opening {
+  from { opacity: 0; }
+}
 .chat-view .transcript-scroll {
   /* Keep absolutely positioned transcript labels inside the scrollable pane. */
   position: relative;
@@ -936,11 +950,12 @@ pre.source,
 }
 .settings-layout {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
   gap: 24px;
   margin-top: 24px;
 }
 .settings-nav {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-self: start;
@@ -948,6 +963,9 @@ pre.source,
 }
 .settings-nav button {
   justify-content: flex-start;
+  text-align: start;
+  overflow-wrap: anywhere;
+  line-height: max(20px, 1.25em);
 }
 .settings-main h2 {
   margin-bottom: 9px;
@@ -1295,7 +1313,6 @@ pre.source,
     --sidebar-width: 222px;
   }
   .settings-layout {
-    grid-template-columns: 120px minmax(0, 1fr);
     gap: 14px;
   }
 }

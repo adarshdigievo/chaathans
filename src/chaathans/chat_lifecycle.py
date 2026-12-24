@@ -107,8 +107,35 @@ def archive_block(store, chat_id):
     return None
 
 
-def pause_schedules(store, chat_id, project_id):
+def check_move(store, chat, changes, *, moving_run=None):
+    """Apply the same scope checks to a sidebar move and a chat-requested move."""
+    from . import goals, native_history
+
+    destination = changes["project_id"]
+    project = store.get("project", destination) if destination else None
+    identifier = chat["id"]
+    if any(r["status"] in ACTIVE and r["id"] != moving_run for r in store.items("run", chat_id=identifier)):
+        raise Problem(409, "Wait for the active turn before changing this chat's project.")
+    if destination != chat.get("project_id"):
+        if goals.open_goal(store, identifier):
+            raise Problem(409, "Finish or cancel this chat's goal before moving it.")
+        if goals.has_work(store, "tonight", identifier, {"scheduled", "queued"}):
+            raise Problem(409, "Finish or cancel this chat's Tonight plan before moving it.")
+    if source := chat.get("native_import"):
+        if source.get("scope_project_id") and destination != source["scope_project_id"]:
+            raise Problem(403, "This registered adapter's chat belongs to its trusted project.")
+        changes["native_import"] = native_history.mapped_import(
+            {**source, "destination": "project" if project else "standalone"}, project
+        )
+
+
+def pause_schedules(store, chat_id, project_id, *, keep_chat_schedules=False):
     for watch in store.items("watch", chat_id=chat_id):
+        # A new, private project for a standalone chat has no unrelated project sources.
+        if (keep_chat_schedules and watch.get("kind") == "schedule" and not watch.get("project_id")
+                and not watch.get("notebook_target") and not watch.get("cue_sources")):
+            store.update("watch", watch["id"], project_id=project_id)
+            continue
         changes = {"enabled": False, "last_status": "paused", "project_id": project_id}
         if watch.get("project_id") != project_id and (target := watch.get("notebook_target")):
             notebook = store.get("extension", target["extension_id"])
@@ -139,6 +166,12 @@ def remove(store, chat_id, confirmation, *, archive_first=False):
         ids = json.dumps([chat_id, *(child[1] for child in children)])
         suggestions.forget_chat(store, chat_id, ids)
         detach_side_chats(store, chat_id)
+        # Deleting the creator revokes future exports. Keep the project and its files.
+        store.db.execute(
+            """UPDATE objects SET data=json_remove(data,'$.task_chat_id')
+               WHERE kind='project' AND json_extract(data,'$.task_chat_id')=?""",
+            (chat_id,),
+        )
         # Typed source references include selected-message citations, historical check
         # inputs, project/global rules, review packets, view cards and schedule results.
         # Refuse the entire operation when another durable object still needs a source.

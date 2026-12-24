@@ -1,6 +1,7 @@
 import { ArrowUp, ExternalLink, MessagesSquare, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Transcript } from "./Chat";
+import { DraftRestoreProblem, Transcript } from "./Chat";
+import { useDraftFiles } from "./chatFiles";
 import { draftStorage } from "./draftStorage";
 import { activeRun, api, pollSnapshot, type Chat, type ChatDetail, type Run, type Snapshot, type State } from "./types";
 import "./side-chat.css";
@@ -64,12 +65,13 @@ export function SideChat({parent, data, refresh, openChat, request}: SideChatPro
       : detail.messages.length || detail.runs.length ? <Transcript detail={detail} data={data} changed={changed}/>
       : <div className="side-chat-empty"><MessagesSquare aria-hidden="true"/><p>Ask a separate question about this work.</p>
         <span className="meta">Your first question includes recent messages from the main chat.</span></div>}
-    {detail && detail.id === childId && !detail.archived && <SideComposer key={detail.id} id={detail.id} running={running} changed={changed} focusRequest={request}/>}
+    {detail && detail.id === childId && !detail.archived && <SideComposer key={detail.id} id={detail.id} openChat={openChat} running={running} changed={changed} focusRequest={request}/>}
     {detail?.archived && <p className="side-chat-error">This side chat has been archived.</p>}
   </section>;
 }
 
-function SideComposer({id, running, changed, focusRequest}: {id: string; running?: Run; changed: () => void; focusRequest?:SideChatRequest}) {
+function SideComposer({id, running, changed, focusRequest, openChat}: {id: string; openChat:(id:string)=>void; running?: Run; changed: () => void; focusRequest?:SideChatRequest}) {
+  const draft = useDraftFiles(id);
   const key = "chaathans.draft." + id;
   const [text, setText] = useState(() => { try { return draftStorage.getItem(key) || ""; } catch { return ""; } });
   const [pending, setPending] = useState(false);
@@ -83,8 +85,9 @@ function SideComposer({id, running, changed, focusRequest}: {id: string; running
     setText(value);
     try { if (value) draftStorage.setItem(key, value); else draftStorage.removeItem(key); } catch { /* The draft remains in the input. */ }
   }
+  const canSend = draft.ready && !draft.files.length && !!text.trim() && !pending;
   async function submit() {
-    if (busy.current || !text.trim()) return;
+    if (busy.current || !canSend) return;
     busy.current = true; setPending(true); setError("");
     try {
       await api("/chats/" + id + "/messages", "POST", {content:text, mode:running ? "queue" : "send"});
@@ -106,6 +109,11 @@ function SideComposer({id, running, changed, focusRequest}: {id: string; running
   const sendLabel = running ? "Queue side message" : "Send side message";
   return <form className="side-chat-compose" onSubmit={e => {e.preventDefault(); void submit();}}>
     {error && <p className="side-chat-error" role="alert">{error}</p>}
+    <DraftRestoreProblem draft={draft} text={text} update={edit}/>
+    {draft.files.length > 0 && <p className="side-draft-files" role="status">
+      {draft.files.length === 1 ? draft.files[0].file.name : draft.files.length + " files"} attached.{" "}
+      <button type="button" className="text-button" onClick={() => openChat(id)}>Open in main view to send</button>
+    </p>}
     <div className="composer">
       <textarea ref={field} rows={2} value={text} aria-label="Side message" placeholder="Message side chat…" onChange={e => edit(e.target.value)}
         onKeyDown={e => {
@@ -117,7 +125,7 @@ function SideComposer({id, running, changed, focusRequest}: {id: string; running
       <div className="side-chat-actions">
         {running && <button type="button" className="icon" title="Stop side turn" aria-label="Stop side turn" disabled={pending}
           onClick={() => void stop()}><Square size={14} fill="currentColor" aria-hidden="true"/></button>}
-        <button type="submit" className="send" disabled={pending || !text.trim()} title={sendLabel} aria-label={sendLabel}><ArrowUp size={16} aria-hidden="true"/></button>
+        <button type="submit" className="send" disabled={!canSend} title={sendLabel} aria-label={sendLabel}><ArrowUp size={16} aria-hidden="true"/></button>
       </div>
     </div>
   </form>;

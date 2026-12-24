@@ -14,7 +14,13 @@ from .pr_checks import bounded, redacted
 
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 REVISION = re.compile(r"[0-9a-f]{40}")
+PROJECT_FIELDS = {
+    "create_project": {"project_name", "move_chat", "folders"},
+    "move_chat": {"project_name"},
+    "save_folders": {"folders"},
+}
 FIELDS = {
+    **PROJECT_FIELDS,
     "info": set(),
     "checkout": {"repository", "revision"},
     "command": {"command", "timeout_seconds", "capture_output", "cwd"},
@@ -312,7 +318,7 @@ async def verify(directory, area, args, connections, emit):
         await worker.close()
 
 
-async def execute(store, chat, args, *, online, connections, emit):
+async def execute(store, chat, args, *, online, connections, emit, project_action=None):
     check_args(args)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", chat):
         raise ValueError("Invalid chat workspace.")
@@ -322,6 +328,10 @@ async def execute(store, chat, args, *, online, connections, emit):
         raise ValueError("The managed task directory is unavailable.")
     area.mkdir(parents=True, exist_ok=True, mode=0o700)
     action = args["action"]
+    if action in PROJECT_FIELDS:
+        if not project_action:
+            raise ValueError("Project actions are unavailable for this task.")
+        return await project_action(args, area)
     if action == "info":
         return {
             "path": str(area),

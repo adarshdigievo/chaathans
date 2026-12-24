@@ -117,6 +117,7 @@
   overflow-wrap: anywhere;
 }
 .transcript-notice > svg { flex: none; width: 1em; height: 1em; align-self: start; margin-block-start: .22em; }
+.transcript-notice > .markdown { min-width: 0; }
 .transcript-notice strong { color: var(--text); font-weight: 500; }
 .user-decision > div { min-width: 0; }
 .user-decision summary { cursor: pointer; }

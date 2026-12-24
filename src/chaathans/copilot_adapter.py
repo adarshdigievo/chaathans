@@ -297,7 +297,7 @@ def private_launch(cli, directory, project, background, extensions):
                          (not background and extensions.get("search_project_chats"), "search_project_chats")):
         if active:
             workspace_tools.append(tool)
-    if extensions.get("pr_tests"):
+    if extensions.get("pr_tests") or extensions.get("pr_files"):
         workspace_tools.append("read_pr_file")
     for server in internal:
         if workspace_tools:
@@ -384,6 +384,7 @@ def configure_extensions(argv, env, setup, directory, extensions):
                 continue
             # The native CLI can match the server; an ACP prompt may expose only a bare tool name.
             for marker, tool in (("chat-title-capable", "set_chat_title"),
+                                 ("chat-title-listed", "set_chat_title"),
                                  ("visual-capable", "show_visual"),
                                  ("chat-search-capable", "search_project_chats"),
                                  ("checkout-capable", "inspect_checkout"), ("task-capable", "task_workspace")):
