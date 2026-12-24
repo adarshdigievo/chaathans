@@ -6767,8 +6767,10 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
     const tabsFit = () => tabs.getByRole("tab").evaluateAll(buttons => buttons.length === 7 && buttons.every(tab => {
       const strip = tab.parentElement!.getBoundingClientRect();
       const item = tab.getBoundingClientRect();
+      const target = tab.closest("dialog") ? 44 : 32;
       return item.top === buttons[0].getBoundingClientRect().top && item.left >= strip.left &&
-        item.right <= strip.right && item.width >= 32 && !!tab.getAttribute("aria-label") && !tab.textContent;
+        item.right <= strip.right && item.width >= target && item.height >= target &&
+        !!tab.getAttribute("aria-label") && !tab.textContent;
     }));
     await expect(page.getByRole("separator", {name:"Inspector width"})).toHaveAttribute("aria-valuenow","420");
     await tabs.getByRole("tab",{name:"Output"}).focus();
@@ -6786,7 +6788,14 @@ test("the run inspector groups agent-reported reasoning and reuses one event log
       await expect(page.getByRole("dialog",{name:"Inspector"})).toBeVisible();
       await expect.poll(tabsFit).toBe(true);
     }
+    // At narrower widths, keyboard navigation must reveal off-screen tabs.
+    await page.setViewportSize({width:280,height:740});
     await lastTab.focus();
+    await page.keyboard.press("Home");
+    await expect(tabs.getByRole("tab",{name:"Changes"})).toBeInViewport({ratio:1});
+    await page.keyboard.press("End");
+    await expect(lastTab).toBeInViewport({ratio:1});
+    await page.setViewportSize({width:360,height:740});
     await page.keyboard.press("Home");
     await expect(tabs.getByRole("tab",{name:"Changes"})).toBeFocused();
     await page.keyboard.press("ArrowLeft");
