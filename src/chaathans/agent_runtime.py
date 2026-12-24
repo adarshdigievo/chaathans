@@ -1492,13 +1492,12 @@ class Session:
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
-                self.provider_error = None
+                self.pending_retry_error = None
                 self.copilot_retrying = False
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
                 await self.flush_retry_prefix()
-                failure = self.provider_error or self.pending_retry_error
-                if failure and result.get("stopReason") == "end_turn":
-                    raise AgentError(failure)
+                if self.pending_retry_error and result.get("stopReason") == "end_turn":
+                    raise AgentError(str(self.pending_retry_error))
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
@@ -1512,8 +1511,10 @@ class Session:
         if self.retry_prefix:
             text, self.retry_prefix = self.retry_prefix, ""
             if text.startswith("Error: Execution failed: "):
-                self.provider_error = "Copilot could not complete the request. Retry this turn."
-            else:
+                from .copilot_adapter import ResponseFailure
+                self.pending_retry_error = ResponseFailure()
+                self.after_progress = False
+            elif text.strip():
                 await self.append_message_chunk(text, None, False)
 
     async def append_message_chunk(self, text, message_id, continuing_message):
@@ -1546,7 +1547,8 @@ class Session:
                 if named or not parts or self.after_progress or self.pending_retry_error:
                     self.copilot_retrying = False
                 self.pending_retry_error = None
-            self.after_progress = False
+            if self.pending_retry_error is None:
+                self.after_progress = False
         parts.append(text)
         await self.emit({**event, "text": text})
 
@@ -1619,6 +1621,12 @@ class Session:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
+                if not named and self.pending_retry_error and not self.after_progress:
+                    # Untagged text may still be the provider's private error detail.
+                    # Only a new message ID, tool or thought can start another answer.
+                    self.pending_retry_error.consume(text)
+                    self.record_progress()
+                    return
                 if self.retry_prefix:
                     text, self.retry_prefix = self.retry_prefix + text, ""
                 # A pending failure keeps late fragments with their old message.
@@ -1634,6 +1642,10 @@ class Session:
                     if not named and self.text and not self.after_progress and self.pending_retry_error is None:
                         self.text.append(text)
                         await self.emit({"type": "delta", "text": text, "new_message": False})
+                    elif not named:
+                        # Retain indentation for an answer without treating a
+                        # whitespace-only fragment as recovery.
+                        self.retry_prefix = text
                     return
                 if named and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that
@@ -1657,12 +1669,15 @@ class Session:
                     execution_failure = text.startswith("Error: Execution failed: ")
                     if error and (self.copilot_retrying or execution_failure):
                         self.pending_retry_error = error
+                        self.after_progress = False
                         return
-                    if self.copilot_retrying and copilot_adapter.retry_failure_prefix(text):
+                    if ("Error: Execution failed: ".startswith(text)
+                            or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
                         return
                     if execution_failure:
-                        self.provider_error = "Copilot could not complete the request. Retry this turn."
+                        self.pending_retry_error = copilot_adapter.ResponseFailure()
+                        self.after_progress = False
                         return
                     continuing = self.text and not self.after_progress
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):

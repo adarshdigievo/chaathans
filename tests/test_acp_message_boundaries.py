@@ -174,6 +174,7 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
 @pytest.mark.parametrize("case", [
     "cancelled", "tool", "thought", "late_before", "late_after", "blank_before", "blank_after",
     "current_before", "current_after", "current_after_tool", "current_after_thought", "recovery",
+    "prior_thought", "late_then_answer", "new_id",
 ])
 def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -199,7 +200,13 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
             await chunk("  ", "empty")
         if case == "late_before":
             await chunk("!", "a")
+        if case == "prior_thought":
+            await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
         await chunk("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+        if case == "prior_thought":
+            await chunk(" more private detail")
+        if case == "new_id":
+            await chunk("Clean answer", "c")
         if case == "current_after":
             await chunk("!", "b")
         if case == "blank_after":
@@ -208,20 +215,21 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
             await chunk("!", "a")
         if case in {"tool", "current_after_tool"}:
             await update("tool_call", toolCallId="tool", title="Read file", kind="read")
-        if case in {"thought", "current_after_thought"}:
+        if case in {"thought", "current_after_thought", "late_then_answer"}:
             await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
-        if case in {"current_after_tool", "current_after_thought"}:
+        if case in {"current_after_tool", "current_after_thought", "late_then_answer"}:
             await chunk("!", "b")
             assert events[-1].get("new_message") is False
-        if case in {"tool", "thought", "recovery"}:
+        if case in {"tool", "thought", "recovery", "late_then_answer"}:
             await chunk("Clean answer")
         return {"stopReason": "cancelled" if case == "cancelled" else "end_turn"}
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case.startswith(("late", "blank", "current")):
+    if case.startswith(("blank", "current")) or case in {"late_before", "late_after", "recovery", "prior_thought"}:
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
+        assert not any("Clean answer" in event.get("text", "") for event in events)
         if case.startswith("late"):
             assert "".join(session.message_texts["a"]) == "First!"
     elif case == "cancelled":
@@ -312,6 +320,10 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     ("Error: Execution failed: Failed to get response from the AI model; retried 5 times ",
      "(total retry wait time: 2 seconds) Last error: 502 private"),
     ("Error: Failed to get response from the AI model; retried 5 times ", None, "Last error: 502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times Last error: 5", "0", None, "2 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times Last error: 502", " ", "private"),
+    ("Error: Failed to get response from the AI model; retried 5 times Last error: 502 pri", "vate"),
+    ("    ", "indented answer"),
     ("Error: ", "this is ordinary prose"),
     ("E",),
 ])
@@ -337,7 +349,7 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if "private" in parts[-1]:
+    if "private" in "".join(part for part in parts if part):
         with pytest.raises(AgentError, match="HTTP 502.*5 retries"):
             asyncio.run(session.request_prompt([]))
         assert [event["type"] for event in events] == (["notice", "usage"] if None in parts else ["notice"])
@@ -351,6 +363,7 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
 @pytest.mark.parametrize("mode", [
     "exhausted", "wrapped", "wrapped_alone", "recovered", "quoted", "untagged", "split",
     "retry_quote", "blank", "fallback", "tagged", "wrapped_blank", "wrapped_tagged_blank",
+    "wrapped_detail", "wrapped_status", "wrapped_prefix",
 ])
 def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -369,6 +382,12 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         chunks = (retry, error if mode != "recovered" else "Reviewed successfully.")
         if mode == "wrapped_alone":
             chunks = (error,)
+        if mode == "wrapped_detail":
+            chunks = (error, " private")
+        if mode == "wrapped_status":
+            chunks = (error.split("502")[0] + "50", "2 Bad Gateway", " private")
+        if mode == "wrapped_prefix":
+            chunks = (error[:10], error[10:], " private")
         if mode in {"wrapped_blank", "wrapped_tagged_blank"}:
             chunks = (error, "\n")
         if mode == "retry_quote":
@@ -376,7 +395,7 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         if mode == "blank":
             chunks = (retry, " \n", error, "\n")
         if mode == "fallback":
-            chunks = ("Error: Execution failed: private-provider-detail",)
+            chunks = ("Error: Execution failed: private-provider-detail", " private")
         if mode == "tagged":
             chunks = (retry, error, "Reviewed successfully.")
         if mode in {"untagged", "split"}:

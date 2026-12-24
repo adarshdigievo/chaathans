@@ -45,6 +45,32 @@ def retry_failure_prefix(text):
     return False
 
 
+class ResponseFailure:
+    """Keep only local metadata, even if the provider detail spans many chunks."""
+
+    def __init__(self, retries=None):
+        self.retries = retries
+        self.code = ""
+        self.reading_code = retries is not None
+
+    def consume(self, text):
+        if not self.reading_code:
+            return
+        prefix = self.code + text[:4]
+        if re.fullmatch(r"[45][0-9]{0,2}", prefix):
+            self.code = prefix
+        else:
+            match = re.match(r"([45][0-9]{2})\b", prefix)
+            self.code = match[1] if match else ""
+            self.reading_code = False
+
+    def __str__(self):
+        if self.retries is None:
+            return "Copilot could not complete the request. Retry this turn."
+        status = f" (HTTP {self.code})" if len(self.code) == 3 else ""
+        return f"Copilot could not get a model response{status} after {self.retries} retries. Retry this turn."
+
+
 def response_failure(text):
     """Copilot can send a terminal provider error as text and then signal end_turn."""
     match = re.fullmatch(
@@ -52,9 +78,9 @@ def response_failure(text):
         r"(?: \(total retry wait time: [\d.]+ seconds?\))? Last error: (.+)", text.strip(), re.S,
     )
     if match:
-        code = re.match(r"([45]\d{2})\b", match[2])
-        status = f" (HTTP {code[1]})" if code else ""
-        return f"Copilot could not get a model response{status} after {match[1]} retries. Retry this turn."
+        error = ResponseFailure(match[1])
+        error.consume(match[2])
+        return error
 
 
 async def github_reachable():
