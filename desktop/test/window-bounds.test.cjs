@@ -101,6 +101,9 @@ test('closing the workspace cancels pending updates and removes display listener
   assert.deepEqual(window.bounds, external);
   assert.equal(screen.listenerCount('display-removed'), 0);
   assert.equal(screen.listenerCount('display-metrics-changed'), 0);
+  for (const event of ['will-move', 'moved', 'will-resize', 'resized', 'show', 'restore', 'unmaximize', 'leave-full-screen']) {
+    assert.equal(window.listenerCount(event), 0);
+  }
 });
 
 test('the normal minimum follows the available work area and is restored', t => {
@@ -118,19 +121,15 @@ test('the normal minimum follows the available work area and is restored', t => 
   assert.deepEqual(window.bounds, { ...small, width: 400, height: 420 });
 });
 
-for (const event of ['will-move', 'will-resize']) {
-  test(event + ' cancels a pending fit without disabling later display changes', t => {
-    const { window, screen, settle } = fixture(t, laptop);
-    window.emit('show');
-    window.emit(event);
-    window.bounds = { ...laptop, x: 80 };
-    settle();
-    assert.deepEqual(window.changes, []);
-    screen.emit('display-removed');
-    settle();
-    assert.deepEqual(window.changes, [laptop]);
-  });
-}
+test('restoring a window recovers a fit after an interrupted gesture', t => {
+  const { window, screen, settle } = fixture(t, laptop);
+  window.emit('will-resize');
+  window.bounds = external;
+  screen.emit('display-removed');
+  window.emit('restore');
+  settle();
+  assert.deepEqual(window.changes, [laptop]);
+});
 
 test('moving off a tiny display restores the minimum without another screen event', t => {
   const small = { x: -380, y: 40, width: 380, height: 390 };
@@ -145,6 +144,38 @@ test('moving off a tiny display restores the minimum without another screen even
 });
 
 for (const [before, after] of [['will-move', 'moved'], ['will-resize', 'resized']]) {
+  test(before + ' cancels a pending fit without disabling later display changes', t => {
+    const { window, screen, settle } = fixture(t, laptop);
+    window.emit('show');
+    window.emit(before);
+    window.bounds = { ...laptop, x: 80 };
+    settle();
+    assert.deepEqual(window.changes, []);
+    window.emit(after);
+    settle();
+    assert.deepEqual(window.changes, []);
+    screen.emit('display-removed');
+    settle();
+    assert.deepEqual(window.changes, [laptop]);
+  });
+
+  test('a display change during ' + before + ' waits for the updated frame', t => {
+    const { window, screen, settle } = fixture(t, external, external);
+    window.emit(before);
+    screen.displays = [{ id: 2, workArea: laptop, bounds: laptop }];
+    window.bounds = { ...laptop, width: external.width };
+    screen.emit('display-removed');
+    screen.emit('display-metrics-changed');
+    // Resizing from the left can also change the origin.
+    if (before === 'will-resize') window.emit('moved');
+    settle();
+    assert.deepEqual(window.changes, []);
+    window.bounds = { ...laptop, width: external.width, height: 640 };
+    window.emit(after);
+    settle();
+    assert.deepEqual(window.changes, [{ ...laptop, height: 640 }]);
+  });
+
   test(after + ' resumes an interrupted display fit but leaves subsequent drags alone', t => {
     const { window, screen, settle } = fixture(t, external, external);
     screen.displays = [{ id: 2, workArea: laptop, bounds: laptop }];

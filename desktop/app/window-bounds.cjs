@@ -36,9 +36,11 @@ function watchWindowBounds(window, screen) {
   // macOS may relocate the window after the display notification and leave
   // it as wide as the disconnected monitor. Read the final frame once.
   let timer;
+  let moving = false;
+  let resizing = false;
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(fit, 200);
+    if (!moving && !resizing) timer = setTimeout(fit, 200);
   }
   function displayChanged() {
     displayPending = true;
@@ -50,20 +52,32 @@ function watchWindowBounds(window, screen) {
     if (displayPending || (reducedDisplay !== undefined &&
         screen.getDisplayMatching(window.getBounds()).id !== reducedDisplay)) schedule();
   }
-  const cancel = () => clearTimeout(timer);
-  window.on('will-move', cancel);
-  window.on('will-resize', cancel);
-  window.on('moved', resume);
-  window.on('resized', resume);
+  // On macOS moved aliases move. Debounce successive frames, but don't
+  // mistake an origin change during a resize for the end of that resize.
+  function willMove() { moving = true; clearTimeout(timer); }
+  function willResize() { resizing = true; clearTimeout(timer); }
+  function moved() { moving = false; resume(); }
+  function resized() { resizing = false; resume(); }
+  function restored() {
+    // Hiding or minimising the window can interrupt the native gesture.
+    moving = resizing = false;
+    schedule();
+  }
+  window.on('will-move', willMove);
+  window.on('will-resize', willResize);
+  window.on('moved', moved);
+  window.on('resized', resized);
   screen.on('display-removed', displayChanged);
   screen.on('display-metrics-changed', displayChanged);
-  for (const event of ['show', 'restore', 'unmaximize', 'leave-full-screen']) window.on(event, schedule);
+  const restoreEvents = ['show', 'restore', 'unmaximize', 'leave-full-screen'];
+  for (const event of restoreEvents) window.on(event, restored);
   window.once('closed', () => {
-    cancel();
-    window.off('will-move', cancel);
-    window.off('will-resize', cancel);
-    window.off('moved', resume);
-    window.off('resized', resume);
+    clearTimeout(timer);
+    for (const event of restoreEvents) window.off(event, restored);
+    window.off('will-move', willMove);
+    window.off('will-resize', willResize);
+    window.off('moved', moved);
+    window.off('resized', resized);
     screen.off('display-removed', displayChanged);
     screen.off('display-metrics-changed', displayChanged);
   });
