@@ -72,6 +72,16 @@ def retry_failure_prefix(text):
     return False
 
 
+def diagnostic_start(text, retrying):
+    """A held fragment of prose must not mask a fresh provider frame."""
+    part = text.lstrip()
+    return bool(part) and (
+        RETRY_NOTICE.startswith(part) or is_notice(text)
+        or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
+        or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
+    )
+
+
 def truncated_retry_failure(text):
     return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried [0-9]+ times?(\s|$)",
                     text.lstrip())

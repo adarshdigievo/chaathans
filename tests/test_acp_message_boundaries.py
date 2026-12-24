@@ -286,7 +286,7 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
             with pytest.raises(AgentError, match="HTTP 502"):
                 await session.request_prompt([])
             if first:
-                assert events.pop(0)["text"] == first
+                assert events.pop(1 if chunks[0] == notice else 0)["text"] == first
             assert events == [{"type": "notice", "text": notice}]
             assert "".join(session.text) == (first or "")
 
@@ -301,6 +301,9 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
         for first in ("I", "E"):
             await attempt((first, notice, failure), first=first)
             await attempt((first, *notice, failure), first=first)
+        for fragment in ("I", "E", "Error: ", "Info: "):
+            for suffix in ((failure,), tuple(failure)):
+                await attempt((notice, fragment, *suffix), first=fragment)
 
     asyncio.run(run())
 
@@ -338,7 +341,8 @@ def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path
 
 @pytest.mark.parametrize("case", [
     "indent", "no_space", "retry_boundary", "continuation_space", "quoted_prefix", "quoted_line",
-    "same_message", "manual", "same_message_failure",
+    "same_message", "manual", "same_message_failure", "tagged_error", "split_tagged_error",
+    "late_indentation", "tagged_indentation", "untagged_error",
 ])
 def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -355,13 +359,36 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
         }})
 
     async def request(*args, **kwargs):
-        if case in {"quoted_prefix", "quoted_line"}:
-            await chunk("Here is the log:\n")
-            if case == "quoted_line":
-                await chunk("Error: Execution failed: command not found")
+        if case in {"tagged_error", "split_tagged_error", "untagged_error"}:
+            await chunk("Working on it", None if case == "untagged_error" else "a")
+            if case != "split_tagged_error":
+                await chunk("Error: Execution failed: private")
             else:
-                await chunk("Error: Execution failed:")
-                await chunk(" command not found")
+                await chunk("Error: Execution ")
+                await chunk("failed: private")
+        elif case in {"late_indentation", "tagged_indentation"}:
+            await chunk("First", "a")
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Thinking"},
+            }})
+            await chunk("Info: Request failed due to a transient API error. Retrying...")
+            if case == "late_indentation":
+                await chunk("    ")
+                await chunk("E")
+                await chunk("!", "a")
+                await chunk("xample")
+            else:
+                await chunk("    ", "c")
+                await chunk("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+                await chunk("Example", "c")
+        elif case in {"quoted_prefix", "quoted_line"}:
+            # The answer frame distinguishes a quote from a terminal error.
+            await chunk("Here is the log:\n", "quote")
+            if case == "quoted_line":
+                await chunk("Error: Execution failed: command not found", "quote")
+            else:
+                await chunk("Error: Execution failed:", "quote")
+                await chunk(" command not found", "quote")
         elif case in {"same_message", "manual", "same_message_failure"}:
             await chunk("First ", "a")
             await chunk("Info: Request failed due to a transient API error. Retrying...")
@@ -389,6 +416,12 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case in {"tagged_error", "split_tagged_error", "untagged_error"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Working on it"
+        assert not any("private" in event.get("text", "") for event in events)
+        return
     if case == "same_message_failure":
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
@@ -408,6 +441,8 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
         assert "".join(e["text"] for e in events if e["type"] == "delta") == "First Everything passed."
     elif case == "manual":
         assert "".join(session.text).endswith("retried manually and it worked.")
+    elif case in {"tagged_indentation", "late_indentation"}:
+        assert "".join(session.text) == "    Example"
     else:
         assert "".join(session.text).endswith("example is an example.")
 

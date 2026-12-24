@@ -1515,27 +1515,27 @@ class Session:
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
         start = 0
+        indent = self.retry_indents.pop(None, "") if text else ""
         for offset, message_id, delta in self.retry_deltas:
             if text and offset > start:
-                await self.append_message_chunk(text[start:offset], None, False)
+                await self.append_message_chunk(indent + text[start:offset], None, False)
+                indent = ""
             await self.append_message_chunk(delta, message_id, True)
             start = offset
         self.retry_deltas.clear()
         if text[start:]:
-            await self.append_message_chunk(self.retry_indents.pop(None, "") + text[start:], None, False)
+            await self.append_message_chunk(indent + text[start:], None, False)
 
     def mark_response_failure(self, error):
         self.pending_retry_error = error
-        self.retry_indents.clear()
+        self.retry_indents.pop(None, None)
         self.after_progress = False
 
     async def flush_retry_prefix(self):
         if self.retry_prefix:
             text, self.retry_prefix = self.retry_prefix, ""
             from . import copilot_adapter
-            if ((text.startswith("Error: Execution failed: ")
-                 and (self.copilot_retrying or not self.text or self.after_progress))
-                    or copilot_adapter.truncated_retry_failure(text)):
+            if text.startswith("Error: Execution failed: ") or copilot_adapter.truncated_retry_failure(text):
                 self.mark_response_failure(copilot_adapter.ResponseFailure())
                 await self.replay_retry_chunks()
             else:
@@ -1664,13 +1664,20 @@ class Session:
                 if self.retry_prefix and not named:
                     from . import copilot_adapter
                     combined = self.retry_prefix + text
-                    notice = copilot_adapter.RETRY_NOTICE
-                    # A short answer (even "I") can itself resemble the start
-                    # of a notice. Reconsider a fresh prefix at this boundary.
-                    if ((notice.startswith(text) or text.strip() == notice)
-                            and not notice.startswith(combined.lstrip())
-                            and not copilot_adapter.retry_failure_prefix(combined)):
-                        await self.flush_retry_prefix()
+                    retrying = self.copilot_retrying
+                    if not copilot_adapter.diagnostic_start(combined, retrying):
+                        # A trailing "I" or "E" can be ordinary prose just
+                        # before a new notice or error, even a split one.
+                        for split in range(len(self.retry_prefix), 0, -1):
+                            if split < len(self.retry_prefix) and combined[split] not in "EI":
+                                continue
+                            if copilot_adapter.diagnostic_start(combined[split:], retrying):
+                                self.retry_prefix, text = combined[:split], combined[split:]
+                                await self.flush_retry_prefix()
+                                self.copilot_retrying = retrying
+                                break
+                        else:
+                            text, self.retry_prefix = combined, ""
                     else:
                         text, self.retry_prefix = combined, ""
                 # A pending failure keeps late fragments with their old message.
@@ -1724,10 +1731,10 @@ class Session:
                             or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
                         return
-                    # In ongoing prose a generic wrapper may be a quoted log.
-                    # A structured retry failure above is unambiguous.
+                    # Explicit untagged execution errors stay private even
+                    # after partial output. Tagged quotations bypass this path.
                     continuing = self.text and not self.after_progress
-                    if execution_failure and (self.copilot_retrying or not continuing):
+                    if execution_failure:
                         self.mark_response_failure(copilot_adapter.ResponseFailure())
                         await self.replay_retry_chunks()
                         return
