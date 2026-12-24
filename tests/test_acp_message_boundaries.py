@@ -342,7 +342,7 @@ def test_copilot_retry_keeps_an_untagged_space_without_losing_the_retry(tmp_path
 @pytest.mark.parametrize("case", [
     "indent", "no_space", "retry_boundary", "continuation_space", "quoted_prefix", "quoted_line",
     "same_message", "manual", "same_message_failure", "tagged_error", "split_tagged_error",
-    "late_indentation", "tagged_indentation", "untagged_error",
+    "late_indentation", "tagged_indentation", "untagged_error", "reused_after_thought", "reused_after_tool",
 ])
 def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -359,7 +359,17 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
         }})
 
     async def request(*args, **kwargs):
-        if case in {"tagged_error", "split_tagged_error", "untagged_error"}:
+        if case in {"reused_after_thought", "reused_after_tool"}:
+            await chunk("First", "a")
+            boundary = ({"sessionUpdate": "tool_call", "toolCallId": "tool", "title": "Read", "kind": "read"}
+                        if case == "reused_after_tool" else
+                        {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Thinking"}})
+            await session.notify("session/update", {"sessionId": session.id, "update": boundary})
+            await chunk("Info: Request failed due to a transient API error. ")
+            await chunk("    ", "a")
+            await chunk("Second", "a")
+            await chunk("Retrying...")
+        elif case in {"tagged_error", "split_tagged_error", "untagged_error"}:
             await chunk("Working on it", None if case == "untagged_error" else "a")
             if case != "split_tagged_error":
                 await chunk("Error: Execution failed: private")
@@ -443,6 +453,9 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
         assert "".join(session.text).endswith("retried manually and it worked.")
     elif case in {"tagged_indentation", "late_indentation"}:
         assert "".join(session.text) == "    Example"
+    elif case in {"reused_after_thought", "reused_after_tool"}:
+        assert "".join(session.text) == "    Second"
+        assert any(event.get("new_message") is True for event in events if event["type"] == "delta")
     else:
         assert "".join(session.text).endswith("example is an example.")
 

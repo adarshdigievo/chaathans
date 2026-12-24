@@ -1511,6 +1511,13 @@ class Session:
             self.retry_indents.clear()
             self.retry_deltas.clear()
 
+    def continues_message(self, message_id):
+        # A pending failure keeps late fragments with their old message. A
+        # retry notice alone does not erase a tool or thought boundary.
+        return message_id in self.message_texts and (
+            not self.after_progress or message_id != self.current_message_id or self.pending_retry_error is not None
+        )
+
     async def replay_retry_chunks(self, text=""):
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
@@ -1520,7 +1527,11 @@ class Session:
             if text and offset > start:
                 await self.append_message_chunk(indent + text[start:offset], None, False)
                 indent = ""
-            await self.append_message_chunk(delta, message_id, True)
+            continuing = self.continues_message(message_id)
+            if not continuing and not delta.strip():
+                self.retry_indents[message_id] = self.retry_indents.get(message_id, "") + delta
+            else:
+                await self.append_message_chunk(self.retry_indents.pop(message_id, "") + delta, message_id, continuing)
             start = offset
         self.retry_deltas.clear()
         if text[start:]:
@@ -1682,11 +1693,7 @@ class Session:
                             text, self.retry_prefix = combined, ""
                     else:
                         text, self.retry_prefix = combined, ""
-                # A pending failure keeps late fragments with their old message.
-                # A retry notice alone does not erase a tool or thought boundary.
-                same_block = (not self.after_progress or message_id != self.current_message_id
-                              or self.pending_retry_error is not None or bool(self.retry_prefix))
-                continuing_message = named and message_id in self.message_texts and same_block
+                continuing_message = named and self.continues_message(message_id)
                 if ((self.copilot_retrying or self.pending_retry_error is not None)
                         and not text.strip() and not continuing_message):
                     self.record_progress()
@@ -1741,9 +1748,9 @@ class Session:
                         await self.replay_retry_chunks()
                         return
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
+                        await self.replay_retry_chunks()
                         if text.strip() == copilot_adapter.RETRY_NOTICE:
                             self.copilot_retrying = True
-                        await self.replay_retry_chunks()
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
                     await self.replay_retry_chunks(text)
