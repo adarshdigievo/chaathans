@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="site.css">
     <!-- js: panel controls work. folds: the phone menu can close. room: show the 3D scene. Each one is removed if its script fails. -->
     <script>document.documentElement.className = "js folds room";</script>
-    <script defer src="menu.js" onerror="document.documentElement.classList.remove('folds')"></script>
+    <script defer src="menu.js" onerror="document.documentElement.classList.remove('folds', 'room')"></script>
     <script defer src="vendor/three.js"></script>
     <script defer src="office.js"></script>
     <script defer src="site.js" onerror="document.documentElement.classList.remove('js', 'room')"></script>

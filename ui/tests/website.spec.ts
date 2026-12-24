@@ -274,11 +274,16 @@ test("header focus follows the visible controls across the menu breakpoint", asy
 
 for (const file of ["menu.js", "site.js", "office.js", "three.js"]) {
   test(`both pages stay usable when only ${file} fails`, async ({ page }) => {
+    if (file === "menu.js") await officeLayout(page);
     await page.route("**/" + file, (route) => route.abort());
     for (const path of ["", "name/index.html"]) {
       await page.setViewportSize({ width: 320, height: 600 });
       await page.goto(base + path);
       await expect(menuButton(page)).toBeVisible({ visible: file !== "menu.js" });
+      if (!path) {
+        await expect(page.locator("#c")).toBeHidden();
+        await expect(page.locator(".hero")).toHaveCSS("background-image", /office-phone[.]jpg/);
+      }
       for (const width of [320, 280]) {
         await page.setViewportSize({ width, height: 600 });
         await expect(bar(page).getByRole("link", { name: "Chaathans" })).toBeInViewport();
