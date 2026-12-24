@@ -303,3 +303,25 @@ def test_codex_permissions_follow_the_existing_chat_checkout(repo, tmp_path):
         assert http.patch(path, json=grant).status_code == 409
         assert http.post(path + "/messages", json={"content": "Read fixture", "permission_mode": "full"}).status_code == 409
         assert len(runtime.calls) == 1
+
+
+def test_codex_permission_change_on_move_uses_destination_not_old_worktree(repo, tmp_path):
+    from test_chat_permission_modes import Agents
+
+    with client(tmp_path / "store", Agents()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        other = tmp_path / "other"
+        other.mkdir()
+        target = post(http, "/projects", {"path": str(other)})
+        http.patch("/api/projects/" + target["id"], json={"file_edits": "native"}).raise_for_status()
+        for destination in (None, target["id"]):
+            chat = post(http, "/chats", {"project_id": project["id"], "provider": "codex"})
+            path = "/api/chats/" + chat["id"]
+            change = {"project_id": destination, "permission_mode": "full", "permission_provider": "codex"}
+            response = http.patch(path, json=change)
+            response.raise_for_status()
+            assert response.json()["project_id"] == destination and not response.json().get("worktree")
+        (other / ".codex").mkdir()
+        (other / ".codex" / "config.toml").write_text("")
+        chat = post(http, "/chats", {"project_id": project["id"], "provider": "codex"})
+        assert http.patch("/api/chats/" + chat["id"], json=change).status_code == 409

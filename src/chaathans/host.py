@@ -385,7 +385,9 @@ class Host:
             provider = orchestration.bind_model_defaults(defaults, await self.providers()).get("provider")
         if changes.get("permission_provider") and changes["permission_provider"] != provider:
             raise Problem(409, "The selected agent changed. Open chat permissions again.")
-        if mode == "full" and provider == "codex" and chat.get("worktree"):
+        # A move drops the old binding. Validate the destination in that case.
+        if (mode == "full" and provider == "codex" and chat.get("worktree")
+                and current.get("project_id") == chat.get("project_id")):
             from . import chat_worktrees
 
             project = await chat_worktrees.for_chat(self.store, project, chat["id"])
