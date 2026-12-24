@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { watchWindowBounds } = require('../app/window-bounds.cjs');
+const { watchWindowBounds, readDragButton } = require('../app/window-bounds.cjs');
 
 const laptop = { x: 0, y: 33, width: 1512, height: 949 };
 const external = { x: -1920, y: 24, width: 1920, height: 1056 };
@@ -27,7 +27,8 @@ function fixture(t, bounds, workArea = laptop) {
     getDisplayMatching(rect) { assert.deepEqual(rect, window.bounds); return this.displays[0]; },
     getAllDisplays() { return this.displays; },
   });
-  watchWindowBounds(window, screen);
+  window.readButton = done => done(false);
+  watchWindowBounds(window, screen, done => window.readButton(done));
   return { window, screen, settle: () => t.mock.timers.runAll() };
 }
 
@@ -121,6 +122,39 @@ test('the normal minimum follows the available work area and is restored', t => 
   assert.deepEqual(window.bounds, { ...small, width: 400, height: 420 });
 });
 
+test('restoring waits for the final relocation frame after a display change while minimized', t => {
+  const { window, screen, settle } = fixture(t, external, external);
+  window.normal = false;
+  screen.displays = [{ id: 2, workArea: laptop, bounds: laptop }];
+  screen.emit('display-removed');
+  settle();
+  window.normal = true;
+  window.emit('restore');
+  t.mock.timers.tick(190);
+  window.bounds = { ...laptop, x: 90 };
+  window.emit('moved');
+  t.mock.timers.tick(30);
+  assert.deepEqual(window.changes, []);
+  window.bounds = { ...laptop, width: external.width, height: 650 };
+  window.emit('moved');
+  t.mock.timers.tick(199);
+  assert.deepEqual(window.changes, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(window.changes, [{ ...laptop, height: 650 }]);
+});
+
+test('a manual drag stays put until the next show fits the workspace again', t => {
+  const { window, settle } = fixture(t, laptop);
+  window.emit('will-move');
+  window.bounds = { ...laptop, x: 90 };
+  window.emit('moved');
+  settle();
+  assert.deepEqual(window.changes, []);
+  window.emit('show');
+  settle();
+  assert.deepEqual(window.changes, [laptop]);
+});
+
 test('restoring a window recovers a fit after an interrupted gesture', t => {
   const { window, screen, settle } = fixture(t, laptop);
   window.emit('will-resize');
@@ -194,6 +228,84 @@ for (const [before, after] of [['will-move', 'moved'], ['will-resize', 'resized'
     assert.equal(window.bounds.x, 120);
   });
 }
+
+test('a drag paused across a display change waits for release and uses the final frame', t => {
+  const { window, screen } = fixture(t, laptop);
+  let held = true;
+  window.readButton = done => done(held);
+  window.emit('will-move');
+  window.bounds = { ...laptop, x: 80 };
+  screen.emit('display-removed');
+  window.emit('moved');
+  t.mock.timers.tick(250);
+  assert.deepEqual(window.changes, []);
+  window.bounds = { ...laptop, x: 40, height: 600 };
+  window.emit('moved');
+  t.mock.timers.tick(250);
+  assert.deepEqual(window.changes, []);
+  held = false;
+  t.mock.timers.tick(1000);
+  assert.deepEqual(window.changes, [{ ...laptop, height: 600 }]);
+});
+
+test('a transient button read failure retries without assuming release', t => {
+  const { window, screen } = fixture(t, laptop);
+  let count = 0;
+  window.readButton = done => done(++count === 1 ? undefined : false);
+  window.emit('will-move');
+  window.bounds = { ...laptop, x: 90 };
+  screen.emit('display-removed');
+  window.emit('moved');
+  t.mock.timers.tick(250);
+  assert.deepEqual(window.changes, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(window.changes, [laptop]);
+});
+
+test('a late button result cannot move a closed window', t => {
+  const { window, screen, settle } = fixture(t, laptop);
+  let reply;
+  window.readButton = done => { reply = done; };
+  window.emit('will-move');
+  window.bounds = external;
+  screen.emit('display-removed');
+  window.emit('moved');
+  settle();
+  window.emit('closed');
+  reply(false);
+  assert.deepEqual(window.changes, []);
+});
+
+test('moving off a small display restores only the minimum and preserves the chosen position', t => {
+  const small = { x: -380, y: 40, width: 380, height: 390 };
+  const { window, screen, settle } = fixture(t, small, small);
+  screen.displays.unshift({ id: 2, workArea: laptop, bounds: laptop });
+  window.emit('will-move');
+  window.bounds = { ...small, x: 1400 };
+  window.emit('moved');
+  settle();
+  assert.deepEqual(window.minimum, [400, 420]);
+  assert.deepEqual(window.bounds, { x: 1400, y: 40, width: 400, height: 420 });
+});
+
+test('a spanning window regains the normal minimum and retries a display fit off the seam', t => {
+  const small = { x: -380, y: 40, width: 380, height: 390 };
+  const { window, screen, settle } = fixture(t, small, small);
+  screen.displays.unshift({ id: 2, workArea: laptop, bounds: laptop });
+  window.bounds = { ...laptop, x: -30, width: 1760 };
+  screen.emit('display-metrics-changed');
+  settle();
+  assert.deepEqual(window.changes, []);
+  assert.deepEqual(window.minimum, [400, 420]);
+  window.bounds = { ...window.bounds, x: 10 };
+  window.emit('moved');
+  settle();
+  assert.deepEqual(window.changes, [laptop]);
+});
+
+test('AppKit reports the current drag button state', { skip: process.platform !== 'darwin' }, async () => {
+  assert.equal(typeof await new Promise(readDragButton), 'boolean');
+});
 
 test('a reduced minimum does not snap ordinary drags on the same display', t => {
   const small = { x: 0, y: 24, width: 380, height: 390 };
