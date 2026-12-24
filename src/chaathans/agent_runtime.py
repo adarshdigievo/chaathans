@@ -1747,10 +1747,16 @@ class Session:
         tool_id = call.get("toolCallId")
         prior = self.tool_calls.get(tool_id, {})
 
+        # notify() replaces these fields as complete JSON values. Ignore
+        # progress-only updates, but never approve changed permission evidence.
+        evidence = {key: prior.get(key) for key in ("title", "kind", "name", "rawInput", "content")}
+        owner = self.ask
+
         def still_allowed():
-            # Incoming updates continue while a URL check or owner prompt awaits.
-            return (self.emit is not None and self.id == params.get("sessionId")
-                    and not self.permissions_widened and not self.tool_calls.get(tool_id, {}).get("redacted"))
+            current = self.tool_calls.get(tool_id, {})
+            return (self.emit is not None and self.id == params.get("sessionId") and self.ask is owner
+                    and not self.permissions_widened and not current.get("redacted")
+                    and all(current.get(key) == value for key, value in evidence.items()))
 
         if isinstance(params, RedactedTool) or prior.get("redacted"):
             return denied
@@ -2267,6 +2273,14 @@ class Session:
             raise AgentError("The agent changed its permission mode. Reconnect the chat before sending this command.")
         return [{"type": "text", "text": text}]
 
+    def public_permission(self):
+        if not self.expected_permission or self.reported_permission != self.expected_permission:
+            return {}
+        value = self.reported_permission
+        for secret in getattr(self.conn, "credentials", ()):
+            value = redact_credential(value, secret)
+        return {"native_permission": value, "native_manual": self.provider == "claude" and self.reported_permission == "default"}
+
     def public_options(self):
         # The transport preserves selectors for permission and model checks.
         # Scrub the copy that goes into events and persisted run history.
@@ -2439,8 +2453,7 @@ class Session:
                 "agent": self.hello.get("agentInfo", {}),
                 "continuation": continuation,
                 "workspace_tools": self.profile,
-                **({"native_permission": self.reported_permission}
-                   if self.expected_permission and self.reported_permission == self.expected_permission else {}),
+                **self.public_permission(),
                 "credential_source": self.credential_source,
             }
         )

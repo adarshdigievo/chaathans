@@ -1310,6 +1310,27 @@ def test_public_options_preserve_schema_but_scrub_nested_payloads(tmp_path, cred
     assert session.options[0]["options"][0]["name"] == credential
 
 
+def test_confirmed_manual_permission_is_private_to_the_session(native, monkeypatch):
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("default",))
+    sessions = []
+
+    async def emit(event):
+        if event["type"] == "session":
+            sessions.append(event)
+
+    async def run():
+        try:
+            await runtime.run_agent(**{**native, "provider": "claude"}, prompt="hello",
+                                    extensions={"native_owner_tools": True, "permission_mode": "ask"}, emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    event, = sessions
+    assert event["native_permission"] == "[redacted]"
+    assert event["native_manual"] is True
+
+
 @pytest.mark.parametrize("credential", ["model", "ode"])
 def test_model_selector_is_private_to_the_session(native, monkeypatch, credential):
     root = native["session_dir"]

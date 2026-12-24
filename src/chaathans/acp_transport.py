@@ -169,10 +169,12 @@ def redact_credential(value, secret, *, options=None, config_option=False, choic
                      or (choice and key in ("value", "name", "description", "group")))
             routing = (session and key == "sessionId") or (permission and key in ("optionId", "kind"))
             name = key if option_list or field or routing else key.replace(secret, "[redacted]")
-            selector = key in ("id", "category") and item in ("mode", "model")
+            selector = (key in ("id", "category") and item in ("mode", "model")) or (key == "id" and item == "allow_all")
+            copilot_mode = (config_option and key == "currentValue" and value.get("id") == "allow_all"
+                            and item in ("on", "off"))
             mode = (config_option and key == "currentValue" and value.get("id") == "mode") or (mode_choice and key == "value")
             decision = permission and key == "kind" and item in ("allow_once", "reject_once", "allow_always", "reject_always")
-            if not public and ((config_option and selector) or (mode and item in PERMISSION_MODES) or decision):
+            if not public and ((config_option and selector) or copilot_mode or (mode and item in PERMISSION_MODES) or decision):
                 result[name] = item
             else:
                 result[name] = redact_credential(item, secret, options=options)
@@ -211,19 +213,20 @@ class Connection:
         self.credentials = tuple(dict.fromkeys((*self.credentials, *previous.credentials)))
         return previous._wire_session
 
-    async def send(self, message):
+    async def send(self, message, *, permission_prompt=None):
         # A provider may issue an ID containing a configured secret. Only the
         # active connection can translate its display value back to the wire ID.
         params = message.get("params")
         if (self.session_id_redacted and isinstance(params, dict)
                 and params.get("sessionId") == self._local_session):
             message = {**message, "params": {**params, "sessionId": self._wire_session}}
-        wire = (
-            json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False).encode()
-            + b"\n"
-        )
         async with self.lock:
-            self.process.stdin.write(wire)
+            # A prompt can end while a decision awaits the owner, a URL check
+            # or the write lock. A later prompt may reuse the very same session.
+            if permission_prompt is not None and (permission_prompt is not self._prompt_response or permission_prompt.done()):
+                message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
+            wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
+            self.process.stdin.write(wire.encode() + b"\n")
             await self.process.stdin.drain()
 
     @property
@@ -264,10 +267,14 @@ class Connection:
             if self._prompt_response is result:
                 self._prompt_response = None
 
-    async def serve(self, message):
+    async def serve(self, message, permission_prompt=None):
         try:
             try:
-                result = await self.handle(message["method"], message.get("params", {}))
+                if (message["method"] == "session/request_permission"
+                        and (permission_prompt is not self._prompt_response or not self.prompt_open)):
+                    result = {"outcome": {"outcome": "cancelled"}}
+                else:
+                    result = await self.handle(message["method"], message.get("params", {}))
             except asyncio.CancelledError as exc:
                 if exc.args != (FORM_WITHDRAWN,):
                     raise
@@ -276,7 +283,7 @@ class Connection:
                 identifier = message["id"]
                 if type(identifier) in (int, str) and self.elicitations.get(identifier) is asyncio.current_task():
                     self.elicitations.pop(identifier)
-            await self.send({"id": message["id"], "result": result})
+            await self.send({"id": message["id"], "result": result}, permission_prompt=permission_prompt)
         except (KeyError, ValueError):
             await self.send(
                 {
@@ -348,7 +355,8 @@ class Connection:
                     self._local_session = msg["result"]["sessionId"]
                 if "method" in msg:
                     if "id" in msg:
-                        task = asyncio.create_task(self.serve(msg))
+                        prompt = self._prompt_response if msg["method"] == "session/request_permission" else None
+                        task = asyncio.create_task(self.serve(msg, prompt))
                         self.serving.add(task)
                         task.add_done_callback(self.serving.discard)
                         if msg["method"] == "elicitation/create" and type(msg["id"]) in (int, str):

@@ -61,6 +61,7 @@ def test_exact_session_routing_does_not_redact_permission_identity_or_expose_pro
         assert conn.session_id_redacted
         await conn.send({"method": "session/cancel", "params": {"sessionId": local_id}})
         assert sent[-1]["params"]["sessionId"] == raw
+        conn._prompt_response = asyncio.get_running_loop().create_future()
         for i, (sid, title) in enumerate([(raw, "read"), (public, "read"), (raw, "fixture")]):
             params = {"sessionId": sid, "toolCall": {"title": title},
                       "options": [{"optionId": "ok", "kind": "allow_once"}]}
@@ -77,7 +78,50 @@ def test_exact_session_routing_does_not_redact_permission_identity_or_expose_pro
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["redacted", "permission", "unrelated"])
+@pytest.mark.parametrize("when", ["active", "waiting", "writing", "idle"])
+def test_permission_result_is_bound_to_the_original_prompt(when):
+    async def run():
+        stream = asyncio.StreamReader()
+        started, finish, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        replies = []
+
+        def write(data):
+            replies.append(json.loads(data))
+            sent.set()
+
+        async def handle(_method, _params):
+            started.set()
+            await finish.wait()
+            return {"outcome": {"outcome": "selected", "optionId": "ok"}}
+
+        stdin = SimpleNamespace(write=write, drain=AsyncMock())
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), AsyncMock(), handle)
+        loop = asyncio.get_running_loop()
+        if when != "idle":
+            conn._prompt_response = loop.create_future()
+        stream.feed_data(b'{"jsonrpc":"2.0","method":"session/request_permission","id":10,"params":{}}\n')
+        if when != "idle":
+            await asyncio.wait_for(started.wait(), 2)
+        if when == "writing":
+            await conn.lock.acquire()
+            finish.set()
+            await asyncio.sleep(0)
+        if when in {"waiting", "writing"}:
+            conn._prompt_response.set_result({})
+            conn._prompt_response = loop.create_future()
+        if when == "writing":
+            conn.lock.release()
+        finish.set()
+        await asyncio.wait_for(sent.wait(), 2)
+        stream.feed_eof()
+        await conn.reader
+        assert replies[0]["result"]["outcome"]["outcome"] == ("selected" if when == "active" else "cancelled")
+        assert started.is_set() == (when != "idle")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["redacted", "permission", "unrelated", "changed_input", "status"])
 def test_scheduled_fetch_rechecks_approval_after_public_url_check(tmp_path, monkeypatch, change):
     from chaathans import copilot_adapter
 
@@ -91,9 +135,19 @@ def test_scheduled_fetch_rechecks_approval_after_public_url_check(tmp_path, monk
         session.expected_permission = session.reported_permission = "off"
         loop = asyncio.get_running_loop()
 
+        session.tool_calls["t"] = {"rawInput": {"url": "https://example.invalid/"}}
+
         async def update():
-            if change == "permission":
-                session.reported_permission = "allow_all"
+            if change in {"changed_input", "status"}:
+                extra = {"rawInput": {"url": "https://example.invalid/other"}} if change == "changed_input" else {}
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress", **extra,
+                }})
+            elif change == "permission":
+                message = {"method": "session/update", "params": {"sessionId": "s", "update": {
+                    "sessionUpdate": "config_option_update", "configOptions": [{"id": "allow_all", "currentValue": "on"}],
+                }}}
+                await session.notify("session/update", redact_payload(message, "params", None, "all"))
             else:
                 tool_id = "t" if change == "redacted" else "other"
                 await session.notify("session/update", {"sessionId": "s", "update": RedactedTool(
@@ -104,16 +158,15 @@ def test_scheduled_fetch_rechecks_approval_after_public_url_check(tmp_path, monk
             return True
 
         monkeypatch.setattr(copilot_adapter, "public_fetch", check)
-        request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "kind": "fetch",
-                                                   "rawInput": {"url": "https://example.invalid/"}},
+        request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "kind": "fetch"},
                    "options": [{"optionId": "ok", "kind": "allow_once"}]}
         result = await session.handle_request("session/request_permission", request)
-        assert result["outcome"]["outcome"] == ("selected" if change == "unrelated" else "cancelled")
+        assert result["outcome"]["outcome"] == ("selected" if change in {"unrelated", "status"} else "cancelled")
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("changed_id", ["t", "other"])
+@pytest.mark.parametrize("changed_id", ["t", "other", "input"])
 def test_redaction_during_owner_approval_rechecks_the_same_call(tmp_path, changed_id):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
@@ -121,17 +174,24 @@ def test_redaction_during_owner_approval_rechecks_the_same_call(tmp_path, change
         session.work = session.project
         session.emit = AsyncMock()
 
+        session.tool_calls["t"] = {"rawInput": {"path": "before"}}
+
         async def approve(_form):
+            if changed_id == "input":
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "t", "rawInput": {"path": "after"},
+                }})
+                return {"option": "ok"}
             await session.notify("session/update", {"sessionId": "s", "update": RedactedTool(
                 sessionUpdate="tool_call_update", toolCallId=changed_id, title="Read [redacted]")})
             return {"option": "ok"}
 
         session.ask = AsyncMock(side_effect=approve)
-        request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "Inspect", "rawInput": {}},
+        request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "Inspect"},
                    "options": [{"optionId": "ok", "kind": "allow_once"}]}
         result = await session.handle_request("session/request_permission", request)
         session.ask.assert_awaited_once()
-        assert result["outcome"]["outcome"] == ("cancelled" if changed_id == "t" else "selected")
+        assert result["outcome"]["outcome"] == ("selected" if changed_id == "other" else "cancelled")
 
     asyncio.run(run())
 
