@@ -1,0 +1,84 @@
+/* Shared by the homepage and the story page: fonts, colours, buttons and the top bar. */
+@font-face { font-family: "Baloo Chettan 2"; src: url(assets/baloo-chettan-2-latin.woff2) format("woff2"); font-weight: 400 800; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212; }
+@font-face { font-family: "Baloo Chettan 2"; src: url(assets/baloo-chettan-2-malayalam.woff2) format("woff2"); font-weight: 400 800; font-display: swap; unicode-range: U+0D00-0D7F, U+200C-200D, U+25CC; }
+@font-face { font-family: "Geist Mono"; src: url(assets/geist-mono-latin.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+
+:root {
+  --ink: #22304a;
+  --mut: #59657c;
+  --line: #dfe5ee;
+  --soft: #edf1f6;
+  --teal: #167366;
+  --red: #d63a26;
+  --sun: #ffc233;
+  --mono: "Geist Mono", ui-monospace, monospace;
+  --pad: clamp(18px, 4.4vw, 70px);
+  --bar: 58px;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { font: 500 18px/1.38 "Baloo Chettan 2", ui-rounded, system-ui, sans-serif; color: var(--ink); background: #c9efe3; overflow-x: clip; }
+a { color: inherit; }
+button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 4px solid #2453ff; outline-offset: 3px; border-radius: 12px; }
+.i { width: 1.15em; height: 1.15em; flex: none; vertical-align: -0.2em; }
+[hidden] { display: none !important; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 52px; padding: 7px 24px 5px; border-radius: 18px; background: var(--red); color: #fff; font-weight: 700; font-size: 20px; text-decoration: none; box-shadow: inset 0 -5px 0 #0003; transition: transform 0.12s, box-shadow 0.12s; }
+.btn:active { transform: translateY(3px); box-shadow: inset 0 -1px 0 #0003; }
+.btn.w { background: #fff; color: var(--ink); box-shadow: inset 0 -5px 0 #22304a1f; }
+.btn.g { background: var(--soft); color: var(--ink); box-shadow: inset 0 -5px 0 #22304a17; }
+.btn:disabled { opacity: 0.55; cursor: default; }
+@media (hover: hover) { .btn:hover { transform: translateY(-2px); } .btn:active { transform: translateY(3px); } }
+
+/* top bar */
+.bar { position: absolute; z-index: 5; top: 0; left: 0; right: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 26px; padding: 18px var(--pad); font-weight: 700; transition: color 0.4s; }
+.bar a { display: flex; align-items: center; gap: 9px; text-decoration: none; min-height: 44px; }
+.bar .home { margin-right: auto; font-size: 26px; font-weight: 800; letter-spacing: -0.01em; }
+.bar .home .i { width: 36px; height: 36px; color: var(--teal); }
+.bar nav { display: flex; flex-wrap: wrap; gap: 0 26px; }
+.menu-btn, .shade { display: none; }
+.motion-btn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 16px; }
+.motion-btn::before { content: ""; width: 0; height: 0; border: solid transparent; border-width: 9px 0 9px 15px; border-left-color: currentColor; }
+.motion .motion-btn::before { width: 6px; height: 17px; border: solid currentColor; border-width: 0 5px; }
+.motion-btn:active { background: #8090a533; }
+@media (hover: hover) { .bar nav a:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; } }
+
+/* On phones the bar stays on screen and its links fold behind a button.
+   .folds is set in the page head and removed if menu.js fails, so the links are never lost. */
+@media (max-width: 860px), (max-height: 520px) {
+  .bar { position: static; background: #fff; color: var(--ink); padding: 8px 16px; }
+  .bar .home { font-size: 22px; }
+  .bar .home .i { width: 32px; height: 32px; }
+  .bar nav { gap: 0 20px; }
+  html:not(.folds) .bar nav .i { display: none; }
+  .folds .bar { position: fixed; top: 10px; left: 10px; right: 10px; display: block; padding: 0; border-radius: 22px; box-shadow: 0 10px 30px -10px #1a2a4a80, 0 0 0 1px #22304a0d; }
+  .folds .bar .home { height: var(--bar); width: max-content; padding: 2px 14px 0 12px; border-radius: 22px; }
+  .shade { display: block; position: fixed; z-index: 4; inset: 0; background: #1a2a4a73; opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0.25s; }
+  .shade.on { opacity: 1; visibility: visible; }
+  .folds .motion-btn { position: absolute; top: 7px; right: 54px; }
+  .folds .menu-btn { display: grid; place-items: center; position: absolute; top: 5px; right: 6px; width: 48px; height: 48px; border-radius: 16px; }
+  .folds .menu-btn:active { background: var(--soft); }
+  .menu-btn .i { width: 26px; height: 26px; grid-area: 1/1; transition: transform 0.25s, opacity 0.2s; }
+  .menu-btn .i + .i, .open .menu-btn .i:first-child { opacity: 0; transform: rotate(-90deg); }
+  .open .menu-btn .i + .i { opacity: 1; transform: none; }
+  .folds .bar nav { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 0.28s cubic-bezier(0.3, 1.1, 0.4, 1), visibility 0.28s; }
+  .folds .bar.open nav { grid-template-rows: 1fr; visibility: visible; }
+  .folds .bar nav ul { min-height: 0; overflow: hidden; display: grid; padding: 0 10px; }
+  .folds .bar nav li:last-child { padding-bottom: 10px; }
+  .folds .bar nav a { min-height: 56px; padding: 3px 10px 0; gap: 14px; font-size: 20px; border-top: 2px solid var(--line); }
+  .folds .bar nav a .i { width: 24px; height: 24px; color: var(--teal); }
+  .folds .bar nav a:active { background: var(--soft); }
+  .folds .bar nav a:focus-visible { outline-offset: -4px; }
+}
+@media (max-width: 310px) {
+  .folds .bar .home { padding-inline: 10px 4px; font-size: 20px; gap: 6px; }
+}
+.bar ul { list-style: none; padding: 0; display: contents; }
+
+.skip { position: fixed; z-index: 9; top: 8px; left: 8px; background: var(--ink); color: #fff; padding: 12px 18px 9px; border-radius: 14px; font-weight: 700; transform: translateY(-200%); }
+.skip:focus { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  html { scroll-behavior: auto; }
+}

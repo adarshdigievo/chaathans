@@ -1,0 +1,46 @@
+// The parts of three.js that office.js uses. To rebuild three.js in this folder after a change:
+//   npm install three@0.170.0 esbuild@0.25.12
+//   npx esbuild three.entry.js --bundle --minify --format=iife --global-name=THREE --legal-comments=inline --outfile=three.js
+export {
+  BoxGeometry,
+  CanvasTexture,
+  CapsuleGeometry,
+  CatmullRomCurve3,
+  CircleGeometry,
+  Color,
+  ConeGeometry,
+  CylinderGeometry,
+  DirectionalLight,
+  DoubleSide,
+  Euler,
+  ExtrudeGeometry,
+  Group,
+  HemisphereLight,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  MeshPhysicalMaterial,
+  MeshStandardMaterial,
+  NeutralToneMapping,
+  OctahedronGeometry,
+  PCFSoftShadowMap,
+  PMREMGenerator,
+  PerspectiveCamera,
+  PlaneGeometry,
+  PointLight,
+  Quaternion,
+  Raycaster,
+  SRGBColorSpace,
+  Scene,
+  ShadowMaterial,
+  Shape,
+  SphereGeometry,
+  TorusGeometry,
+  TubeGeometry,
+  Vector3,
+  WebGLRenderer,
+} from "three";
+export { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+export { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+export { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
