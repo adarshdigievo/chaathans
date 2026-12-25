@@ -262,7 +262,15 @@ class ProviderAvailability(Input):
     enabled: bool
 
 
+class AutoArchive(Input):
+    inactive: bool = Field(default=False, strict=True)
+    inactive_days: int = Field(default=14, strict=True, ge=1, le=3650)
+    merged: bool = Field(default=False, strict=True)
+    merged_days: int = Field(default=14, strict=True, ge=1, le=3650)
+
+
 class Preferences(Input):
+    auto_archive: AutoArchive = Field(default_factory=AutoArchive)
     review_loop: ReviewLoop | None = None
     chat_image_previews: bool | None = None
     dynamic_chat_ui: bool = Field(default=False, strict=True)
@@ -292,6 +300,8 @@ class Preferences(Input):
     unlimited_concurrent_experiments: bool = Field(default=False, strict=True)
     background_daily_limit: int | None = Field(default=None, ge=0, le=1000)
     theme: Literal["system", "light", "dark", "custom"] | None = None
+    color_palette: Literal["classic", "slate", "iris", "tide"] = "classic"
+    interface_density: Literal["full", "compact"] = "full"
     show_top_tabs: bool = True
     sidebar_recent_chats: bool = Field(default=False, strict=True)
     sidebar_chats_first: bool = Field(default=False, strict=True)

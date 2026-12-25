@@ -34,8 +34,6 @@ export function ArchivedChats({chats, projects, removedProjects = [], open, rest
 }) {
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<Chat|null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const archived = chats.filter(chat => chat.archived);
@@ -54,29 +52,63 @@ export function ArchivedChats({chats, projects, removedProjects = [], open, rest
         <div className="actions">
         <ArchiveAction chat={chat} blocked={removedProjects.some(p=>p.id===chat.project_id) ? "Reopen the project folder to restore this chat." : undefined} label={"Restore " + chat.title + " · " + scope(chat)} complete={()=>restored(chat.id)}/>
         <button className="secondary" type="button" aria-label={"Delete "+chat.title+" · "+scope(chat)} onClick={()=>{
-          setError(""); setConfirm(chat);
+          setConfirm(chat);
         }}><Trash2 aria-hidden="true"/>Delete…</button></div>
       </div>)}
       {!visible.length && <p role="status" className="meta">No archived chats match this search.</p>}
     </> : <Empty icon={Archive} title="No archived chats">Archive a conversation from Chat settings.</Empty>}
-    {confirm && <Dialog title="Delete archived chat?" onClose={()=>{if(!busy)setConfirm(null);}}>
-      <p>Permanently delete <strong>{confirm.title}</strong> and its messages, runs, attachments and chat-only rules from Chaathans?</p>
-      <p className="meta">Project files, replay snapshots and existing backups stay on disk. Chats with linked history or approved action receipts must be kept.</p>
-      {error && <p role="alert" className="inline-error">{error}</p>}
-      <div className="actions">
-        <button data-dialog-focus type="button" className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Keep chat</button>
-        <button type="button" className="danger" disabled={busy} onClick={async ()=>{
-          const id=confirm.id;
-          setBusy(true); setError("");
-          try {
-            await api("/chats/"+id+"?confirm="+encodeURIComponent(id), "DELETE");
-            await copyDraftFiles(id,[]);
-            try { for(const prefix of ["chaathans.draft.","chaathans.draft-context.","chaathans.draft-model.","chaathans.draft-file-keys.","chaathans.suggestion-seen."])draftStorage.removeItem(prefix+id); } catch {}
-            setConfirm(null); await deleted(); heading.current?.focus();
-          } catch(e) { setError(asText(e)); }
-          finally { setBusy(false); }
-        }}>Delete permanently</button>
-      </div>
-    </Dialog>}
+    {confirm && <ChatActionDialog chat={confirm} action="delete" close={()=>setConfirm(null)}
+      complete={async()=>{ await deleted(); heading.current?.focus(); }}/>}
   </div>;
+}
+
+export type ChatAction = "rename" | "archive" | "delete";
+
+export function ChatActionDialog({chat,action,close,complete}: {
+  chat: Chat; action: ChatAction; close:()=>void; complete:()=>Promise<void>;
+}) {
+  const [title,setTitle] = useState(chat.title);
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState("");
+  const deleting = action === "delete";
+  const rename = action === "rename";
+  const label = deleting ? (chat.archived ? "Delete archived chat?" : "Delete chat?") : rename ? "Rename chat" : "Archive chat?";
+  async function confirm() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    const id = chat.id;
+    const path = "/chats/"+encodeURIComponent(id);
+    try {
+      if (deleting) {
+        await api(path+"?confirm="+encodeURIComponent(id)+(chat.archived ? "" : "&archive_first=true"), "DELETE");
+        try {
+          await copyDraftFiles(id,[]);
+          for (const prefix of ["chaathans.draft.","chaathans.draft-context.","chaathans.draft-model.","chaathans.draft-file-keys.","chaathans.suggestion-seen."])
+            draftStorage.removeItem(prefix+id);
+        } catch { /* Browser or desktop draft storage may be unavailable. */ }
+      } else await api(path,"PATCH",rename ? {title:title.trim()} : {archived:true});
+      close();
+      await complete();
+    } catch(e) { setError(asText(e)); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title={label} onClose={()=>{if (!busy) close();}}>
+    <form onSubmit={e=>{e.preventDefault(); void confirm();}}>
+      {rename ? <label className="field">Chat title
+        <input data-dialog-focus required value={title} maxLength={240} onChange={e=>setTitle(e.target.value)}
+          onFocus={e=>e.target.select()}/>
+      </label> : deleting ? <>
+        <p>Permanently delete <strong>{chat.title}</strong> and its messages, runs, attachments and chat-only rules from Chaathans?</p>
+        <p className="meta">Project files, replay snapshots and existing backups stay on disk. Chats with linked history or approved action receipts must be kept.</p>
+      </> : <p>Move <strong>{chat.title}</strong> to Archived chats and pause its schedules? You can restore it there.</p>}
+      {error && <p role="alert" className="inline-error">{error}</p>}
+      <div className="dialog-actions">
+        <button data-dialog-focus={!rename || undefined} type="button" className="secondary" disabled={busy} onClick={close}>{deleting ? "Keep chat" : "Cancel"}</button>
+        <button type="submit" className={deleting ? "danger" : "primary"} disabled={busy || (rename && !title.trim())}>
+          {deleting ? chat.archived ? "Delete permanently" : "Archive and delete" : rename ? "Save changes" : "Archive chat"}
+        </button>
+      </div>
+    </form>
+  </Dialog>;
 }

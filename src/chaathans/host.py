@@ -5,6 +5,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 import uuid
@@ -35,7 +36,8 @@ from .native_date_repair import mark_unknown_message_time
 from .model_catalogs import Catalogs, advertised_model
 from .visual_attachments import deliver_due, reminder_notice
 from .role_watches import RoleWatches
-from . import github_task_status
+from . import auto_archive, github_task_status
+from .models import AutoArchive
 from .watches import Watches
 from .workspace_commands import plan_command
 from . import transcript
@@ -77,12 +79,15 @@ DEFAULTS = {
     "dynamic_chat_ui": False,
     "browser_profile": "private",
     "availability": "available",
+    "auto_archive": AutoArchive().model_dump(),
     "availability_until": None,
     "evening_reminder_enabled": False,
     "evening_reminder_time": "20:00",
     "evening_reminder_timezone": "UTC",
     "initiative": "medium",
     "theme": "system",
+    "color_palette": "classic",
+    "interface_density": "full",
     "show_top_tabs": True,
     "sidebar_recent_chats": False,
     "sidebar_chats_first": False,
@@ -172,6 +177,8 @@ class Host:
         self.command_catalogs = chat_commands.CommandCatalogs(self)
         self.role_watches = RoleWatches()
         self.github_status_task = None
+        self.archive_task = None
+        self.next_archive_check = 0
         self.next_status_refresh = 0
         self.review_check_task = None
         self.next_check_refresh = 0
@@ -658,6 +665,9 @@ class Host:
             for identifier in selected:
                 self.store.get("project", identifier)
             changes = {**changes, "suggestion_project_ids": selected}
+        previous_archive = prefs["auto_archive"]
+        if "auto_archive" in changes:
+            changes = {**changes, "auto_archive": {**previous_archive, **changes["auto_archive"]}}
         available = prefs["availability"]
         prefs.update(appearance_patch(prefs, changes))
         if not prefs["suggest_rules"]:
@@ -667,6 +677,13 @@ class Host:
         # An approved UI proposal saves the preference and its decision together.
         with contextlib.nullcontext() if self.store.db.in_transaction else self.store.transaction():
             self.store.set_setting("preferences", prefs)
+            if "auto_archive" in changes:
+                # Only a newly enabled or changed rule needs a day for preview.
+                current = prefs["auto_archive"]
+                for rule in ("inactive", "merged"):
+                    if current[rule] and (not previous_archive[rule] or
+                                          current[rule + "_days"] != previous_archive[rule + "_days"]):
+                        self.store.set_setting("archive-checked-" + rule, now())
             if reviewers.SETTINGS.intersection(changes):
                 self.refresh_github_reviews()
             if changes.get("desktop_notifications") is False:
@@ -827,6 +844,8 @@ class Host:
             tasks.append(self.agent_updates.task)
         if self.github_status_task:
             tasks.append(self.github_status_task)
+        if self.archive_task:
+            tasks.append(self.archive_task)
         if self.review_check_task:
             tasks.append(self.review_check_task)
         if self.dispatch:
@@ -884,6 +903,9 @@ class Host:
             if loop_time >= self.next_status_refresh and (not self.github_status_task or self.github_status_task.done()):
                 self.next_status_refresh = loop_time + 60
                 self.github_status_task = asyncio.create_task(self.refresh_task_status(stamp))
+            if loop_time >= self.next_archive_check and (not self.archive_task or self.archive_task.done()):
+                self.next_archive_check = loop_time + 60
+                self.archive_task = asyncio.create_task(self.check_archive(stamp))
             if loop_time >= self.next_check_refresh and (not self.review_check_task or self.review_check_task.done()):
                 self.next_check_refresh = loop_time + 60
                 self.review_check_task = asyncio.create_task(self.refresh_review_checks(stamp))
@@ -1021,6 +1043,12 @@ class Host:
                             task.cancel()
             except Exception:
                 logging.getLogger("chaathans").exception("Could not refresh %s", check.__module__)
+
+    async def check_archive(self, stamp):
+        try:
+            await auto_archive.daily(self.store, stamp)
+        except Exception:
+            logging.getLogger("chaathans").exception("Could not check archive eligibility")
 
     async def refresh_review_checks(self, stamp):
         from . import pr_verification

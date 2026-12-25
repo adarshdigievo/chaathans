@@ -1,0 +1,113 @@
+/* Keep the original palette and legacy extensions unchanged on Classic. */
+:root:is([data-palette=slate], [data-palette=iris], [data-palette=tide], [data-palette=custom]) {
+  --selected: var(--select);
+  --accent-wash: var(--select);
+  & [data-pr-state=merged] { --pr-ink: var(--merged); }
+  & .chat-signal[data-state=unread] svg { color: var(--unread); }
+  & .chat-signal[data-state=running] { color: var(--active); }
+  & .chat-signal[data-state=reviewable] { color: var(--merged); }
+  & .chat-signal[data-state=waiting] svg {
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--warning) 12%, transparent);
+    stroke-width: 2.1;
+  }
+  & .tag.approval-status[data-status=rejected],
+  & .tag.approval-status[data-status=rejected] svg { color: var(--decline); }
+  & .tag.approval-status[data-status=ready],
+  & .chat-run-status:has([data-state=waiting]),
+  & .attention-nav:has(.attention) .side-heading span { color: var(--warning); }
+  & .diff-view [data-line=addition] { color: var(--plus); background: var(--plusbg); }
+  & .diff-view [data-line=deletion] { color: var(--minus); background: var(--minusbg); }
+  & .issue-diff-counts .added { color: var(--plus); }
+  & .issue-diff-counts .removed { color: var(--minus); }
+  & .diff-view [data-line=hunk] { color: var(--accent); background: var(--hunk); }
+  & .diff-view .diff-gutter { opacity: 1; color: var(--muted); }
+  & .diff-view :is([data-line=addition], [data-line=deletion]) .diff-gutter {
+    color: inherit;
+    border-color: color-mix(in srgb, currentColor 22%, transparent);
+  }
+  & :is(input,textarea)::placeholder { color: var(--muted); opacity: 1; }
+  & .message.user { background: var(--bubble); border-color: transparent; }
+  & .sidebar .side-row[aria-current=page] { box-shadow: none; color: var(--text); }
+  & .chat-view .composer { border-color: var(--panel-edge); box-shadow: 0 2px 6px #00000007; }
+  & .chat-view .composer:has(textarea:focus-visible) { outline: 2px solid var(--focus); }
+}
+:root:is([data-palette=slate], [data-palette=iris], [data-palette=tide]) .primary.approve-action:not(:disabled) {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.palette-preview { flex-wrap: wrap; }
+.palette-preview :is(.palette-selection, .palette-message) {
+  display: block;
+  padding: 5px 9px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.palette-preview .palette-message { margin-inline-start: auto; border-radius: 12px; }
+
+:root[data-density=compact] {
+  & .sidebar { --row-height: 27px; }
+  & .side-scroll { padding: 10px 8px 12px; }
+  & .side-group + .side-group { margin-top: 9px; }
+  & .sidebar .side-row { padding-block: 3px; }
+  & .side-heading { padding: 0 8px; }
+  & .sidebar .side-row:not(.thread,.attention) > svg { color: var(--muted); width: 15px; }
+  & .sidebar .project-group { --folder-toggle-width: 28px; }
+  & .sidebar .project-group .disclosure svg { width: 14px; }
+  & .project-row .disclosure svg:first-child { display: none; }
+  & .sidebar .project-row .project-link { min-height: var(--folder-toggle-width); font-weight: 600; padding-inline-start: 2px; }
+  & .project-row > .icon { color: var(--muted); }
+  & .side-footer { padding: 6px 8px 8px; }
+  & .sidebar .project-group .thread { padding-inline-start: calc(var(--folder-toggle-width) + 2px); }
+  & .sidebar .side-row[aria-current] { box-shadow: none; }
+  & .sidebar .side-group:first-child { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px; }
+  & .sidebar .side-group:first-child .side-row {
+    padding-inline: 3px;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    margin: 0;
+  }
+  & .sidebar .side-group:first-child .side-row:nth-child(3) { grid-column: 1/-1; }
+  & .sidebar .side-group:first-child .side-row:hover { background: var(--hover); }
+  & .sidebar .side-group:first-child .side-row[aria-current=page] { background: var(--selected); }
+  & .sidebar .side-group:first-child kbd, & .workbar .crumb-project > svg { display: none; }
+  & .sidebar .chat-signal svg:not(.lucide-circle) { width: 14px; height: 14px; }
+  & .sidebar .chat-tree-row > :is(.chat-pr-mark, .chat-signal) {
+    order: 1;
+    justify-content: center;
+    min-width: 14px;
+  }
+  & .workbar .surface-launcher .surface-primary:is(.surface-sidechat,[aria-label="Open project diff"]) { display: none; }
+  & .surface-launcher { background: none; border-color: transparent; }
+  & .surface-launcher .surface-menu-trigger { border: none; }
+  & .chat-view .transcript { gap: 12px; padding-block-end: 10px; }
+  & .message.assistant .response-actions { margin-block-start: 3px; }
+  & .response-actions .chat-action { height: 24px; min-height: 24px; }
+  & .chat-view .composer textarea { min-height: 38px; }
+  & .chat-view .composer { padding: 10px 12px; }
+
+  @media (hover: hover) and (pointer: fine) {
+    & :is(.ordered-list-heading .side-heading, .project-row):not(:hover,:focus-within) > .icon:not([aria-pressed=true],[aria-expanded=true]),
+    & .side-row:not(:hover,:focus-within) kbd,
+    & .open-projects:not(:hover,:focus-within) .close-project-tab,
+    & .message.assistant:not(:hover,:focus-within) .response-actions,
+    & .message:not(:hover,:focus-within) .byline time { opacity: 0; pointer-events: none; }
+    /* Hidden ages must not reserve a column after the status icons. */
+    & .chat-tree-row:not(:hover,:focus-within) .chat-tree-age,
+    & .recent-pr-group:not(:hover,:focus-within) .chat-tree-age { display: none; }
+    & .sidebar .project-row:hover { background: var(--hover); border-radius: 6px; }
+    & .sidebar .project-row .project-link:hover { background: none; }
+    & .project-row:is(:hover,:focus-within) .disclosure svg:first-child { display: block; }
+    & .project-row:is(:hover,:focus-within) .disclosure svg:last-child { display: none; }
+  }
+  @media (pointer: coarse), (hover: none) {
+    & .sidebar { --row-height: 44px; }
+    & .sidebar .project-group { --folder-toggle-width: 44px; }
+    & .sidebar :is(.project-row .icon,.side-heading > .icon,.disclosure) { min-height: 44px; width: 44px; }
+    & .sidebar .project-group .thread { padding-inline-start: 36px; }
+    & .response-actions .chat-action { height: 44px; }
+  }
+}

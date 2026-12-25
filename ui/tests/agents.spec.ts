@@ -1776,6 +1776,12 @@ test("an existing PR edit shows its target and the checkout where Apply saved it
   await expect(settings).toContainText("Finish or stop this chat’s active work");
   await expect(settings.getByRole("button",{name:"Review approval",exact:true})).toHaveCount(0);
   writer.status = "completed";
+  approval.status = "preparing";
+  await page.reload();
+  await page.getByRole("button",{name:"Chat settings",exact:true}).click();
+  await expect(settings.getByRole("button",{name:"Archive chat"})).toBeDisabled();
+  await expect(settings).toContainText("Resolve the pending approval");
+  approval.status = "pending";
   await page.reload();
   await page.getByRole("button",{name:"Chat settings",exact:true}).click();
   await expect(settings).toContainText("Resolve the pending approval");
@@ -6511,7 +6517,7 @@ test("a running chat shows elapsed time, reasoning and distinct tool calls befor
   const progress = timeline.getByRole("list", {name:"Run progress"});
   const working = timeline.getByText(/Working for .*s/);
   const header = page.locator(".workspace-heading");
-  const pin = page.getByRole("region", {name:"Pinned", exact:true}).getByRole("button", {name:chat.title});
+  const pin = page.getByRole("region", {name:"Pinned", exact:true}).getByRole("button", {name:chat.title, exact:true});
   await expect(pin).toHaveAccessibleDescription("In progress");
   await expect(pin.locator(".live-run-mark")).toBeVisible();
   await expect(header.getByRole("status").filter({hasText:"Working"})).toBeVisible();
@@ -8412,4 +8418,195 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   await expect(original.getByText("The release landed on Tuesday.",{exact:true})).toBeHidden();
   await expect(page.locator('[data-message-id="corrected-result"] + .result-reviews')).toHaveCount(1);
   await expect(reports.locator(".review-report")).toHaveCount(2);
+});
+
+test("history dots reach every turn across a slow 250-turn import and stay bounded", async ({page,workspace}, info) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Release review"});
+  const messages = Array.from({length:500},(_,i) => ({
+    id:"archived-"+i, role:i%2 ? "assistant":"user", imported:true, created_at:stamp,
+    content:i%2 ? "Review completed.\n\n```ts\nconst attempt = "+i+";\n```" : "Check release "+(1+i/2),
+  }));
+  const detail = {...chat, messages, runs:[], native_import:{provider:"codex",session_id:"hundreds",can_resume:true}};
+  let first = true;
+  await page.route("**/api/chats/"+chat.id, async route => {
+    if (first) {
+      first = false;
+      await new Promise(resolve => setTimeout(resolve,900));
+    }
+    await route.fulfill({json:detail});
+  });
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const nav = page.getByRole("navigation",{name:"Chat history"});
+  const dots = nav.locator(".history-dot");
+  const transcript = page.getByRole("region",{name:"Chat transcript"});
+  const message = (n:number) => transcript.locator('[data-message-id="archived-'+n+'"]');
+  await expect(message(499)).toBeInViewport();
+  expect(await dots.count()).toBeLessThan(32);
+  const frameSize = await page.addStyleTag({content:".transcript-scroll { flex:none!important; height:536px!important; }"});
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(536);
+  const targetHeight = await page.evaluate(() => matchMedia("(pointer:coarse), (hover:none)").matches ? 44 : 32);
+  expect(await dots.first().evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(targetHeight);
+  await dots.nth(2).focus();
+  await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:156px!important; }"; });
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(156);
+  await expect(dots.nth(1)).toBeFocused();
+  await dots.last().focus();
+  await expect(nav.getByRole("tooltip")).toContainText("Turn 250 of 250");
+  await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:536px!important; }"; });
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(536);
+  await expect(dots.last()).toBeFocused();
+  await expect(nav.getByRole("tooltip")).toContainText("Turn 250 of 250");
+  await dots.nth(2).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu",{name:"Choose a turn"})).toBeVisible();
+  // The former trigger disappears when a shorter viewport regroups these turns.
+  await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:156px!important; }"; });
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(156);
+  await expect(page.getByRole("menu",{name:"Choose a turn"})).toBeHidden();
+  await expect(dots.nth(1)).toBeFocused();
+  await frameSize.evaluate(el => el.remove());
+  await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBeGreaterThan(156);
+  // A swipe beginning on a dot must pan the transcript, including on touch screens.
+  if (page.context().browser()?.browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", {enabled:true});
+    try {
+      const box = (await nav.boundingBox())!;
+      const before = await transcript.evaluate(el => el.scrollTop);
+      const touch = (type:"touchStart"|"touchMove"|"touchEnd", offset:number) =>
+        cdp.send("Input.dispatchTouchEvent", {type, touchPoints:type === "touchEnd" ? [] :
+          [{x:box.x+box.width/2, y:box.y+box.height/3+offset}]});
+      await touch("touchStart",0);
+      for (const dy of [25,50,80,110]) await touch("touchMove",dy);
+      await touch("touchEnd",110);
+      await expect.poll(()=>transcript.evaluate(el=>el.scrollTop)).toBeLessThan(before-20);
+    } finally {
+      await cdp.detach();
+    }
+  }
+  await expect(message(0)).toHaveCount(0);
+  await dots.first().hover();
+  await expect(nav.getByRole("tooltip")).toContainText("Check release 1");
+  await nav.getByRole("tooltip").hover();
+  await expect(nav.getByRole("tooltip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nav.getByRole("tooltip")).toHaveCount(0);
+  await dots.first().click();
+  await expect(message(0)).toBeFocused();
+  await expect(message(0)).toBeInViewport();
+  await expect(dots.first()).toHaveAttribute("aria-current","location");
+  await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
+  await dots.first().focus();
+  await expect(nav.getByRole("tooltip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nav.getByRole("tooltip")).toHaveCount(0);
+  await expect(dots.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(dots.nth(1)).toBeFocused();
+  await page.keyboard.press("Enter");
+  const choices = page.getByRole("menu",{name:"Choose a turn"});
+  await expect(choices).toBeVisible();
+  await expect(choices.locator('[role="menuitem"]:not([tabindex="-1"])')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dots.nth(1)).toBeFocused();
+  const labels = await dots.evaluateAll(buttons=>buttons.map(b=>b.getAttribute("aria-label")!));
+  const target = labels.findIndex(label=>{
+    const range = label.match(/^Turns (\d+)–(\d+) of 250/);
+    return range && Number(range[1]) <= 124 && Number(range[2]) >= 124;
+  });
+  expect(target).toBeGreaterThan(0);
+  await dots.nth(target).click();
+  await expect(choices).toBeVisible();
+  await page.screenshot({path:info.outputPath("history-turns.png")});
+  await choices.getByRole("menuitem").filter({hasText:"Check release 124"}).click();
+  await expect(message(246)).toBeFocused();
+  await expect(message(246)).toBeInViewport();
+  await page.setViewportSize({width:890,height:580});
+  await expect(message(246)).toBeInViewport();
+  await page.screenshot({path:info.outputPath("long-history.png")});
+  await dots.first().focus();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(transcript).toBeFocused();
+  await dots.first().focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(message(498)).toBeInViewport();
+  await expect(message(498)).toBeFocused();
+  const beforeLast = dots.nth(-2);
+  const grouped = await beforeLast.getAttribute("aria-haspopup") === "menu";
+  await beforeLast.click();
+  if (grouped) await choices.getByRole("menuitem").filter({hasText:"Check release 249"}).click();
+  await expect(message(496)).toBeFocused();
+  await expect(dots.nth(-2)).toHaveAttribute("aria-current","location");
+  await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
+  await expect(transcript.getByRole("button",{name:"Show newer messages"})).toHaveCount(0);
+  // The next chat poll brings in older prompts ahead of the focused turn.
+  await dots.last().focus();
+  messages.unshift({...messages[0], id:"earlier-prompt", content:"Earlier question"});
+  await expect(dots.last()).toHaveAttribute("aria-label", /^Turn 251 of 251/, {timeout:12000});
+  await expect(dots.last()).toBeFocused();
+  await expect(nav.getByRole("tooltip")).toContainText("Check release 250");
+});
+
+test("compact mode right-aligns PR badges and reveals project actions on hover and focus", async ({page,workspace}, info) => {
+  await page.goto(workspace.url);
+  const folder = join(workspace.dir,"Juniper SDK");
+  await mkdir(folder);
+  const project = await post(page,"/api/projects",{path:folder});
+  const chat = await post(page,"/api/chats",{project_id:project.id,title:"Retry policy"});
+  await page.route("**/api/chats/"+chat.id+"/pull-request", r=>r.fulfill({json:{chat_linked:true,
+    pull_request:{state:"merged",number:50,title:"Retry policy",url:"https://github.com/juniper/sdk/pull/50"}}}));
+  await page.getByRole("button",{name:/^Settings/}).click();
+  const density = page.getByRole("group",{name:"Interface density"});
+  await expect(density.getByRole("button",{name:"Full"})).toHaveAttribute("aria-pressed","true");
+  await density.getByRole("button",{name:"Compact"}).click();
+  await expect(page.locator("html")).toHaveAttribute("data-density","compact");
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  await page.reload();
+  const sidebar = page.getByLabel("Workspace navigation",{exact:true});
+  await expect(page.getByRole("button",{name:"Close tab for Juniper SDK"})).toBeVisible();
+  const row = sidebar.getByRole("button",{name:"Retry policy",exact:true});
+  const pr = row.getByRole("img",{name:"Merged pull request #50"});
+  await expect(pr).toBeVisible();
+  const projectRow = sidebar.getByRole("button",{name:"Juniper SDK",exact:true});
+  const add = sidebar.getByRole("button",{name:"New chat in Juniper SDK"});
+  for (const action of [sidebar.locator(".project-row .disclosure"), projectRow, add]) {
+    const box = await action.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(28);
+    expect(box?.height).toBeGreaterThanOrEqual(28);
+  }
+  await page.mouse.move(760,400);
+  await expect(add).toHaveCSS("opacity","0");
+  await expect(row.locator(".chat-tree-age")).toBeHidden();
+  const gap = () => pr.evaluate(el=>el.closest("button")!.getBoundingClientRect().right-el.getBoundingClientRect().right);
+  expect(await gap()).toBeLessThanOrEqual(12);
+  await page.screenshot({path:info.outputPath("compact.png")});
+  await row.hover();
+  const actions = sidebar.getByRole("button",{name:"Chat actions for Retry policy",exact:true});
+  await expect(actions).toHaveCSS("opacity","1");
+  await expect.poll(async () => (await actions.boundingBox())!.x -
+    (await pr.evaluate(el=>el.getBoundingClientRect().right))).toBeGreaterThanOrEqual(0);
+  await actions.click();
+  await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+  await page.screenshot({path:info.outputPath("compact-actions.png")});
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"More toolbar actions"}).click();
+  await expect(page.getByRole("dialog",{name:"More toolbar actions"}).getByRole("button",{name:"Chat settings"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await projectRow.hover();
+  await expect(add).toHaveCSS("opacity","1");
+  await page.mouse.move(760,400);
+  await projectRow.focus();
+  await expect(add).toHaveCSS("opacity","1");
+  await sidebar.getByRole("button",{name:"More",exact:true}).click();
+  await expect(page.getByRole("menuitem",{name:"Watches"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await sidebar.locator(".sidebar-list-title").hover();
+  await sidebar.getByRole("button",{name:"Recent chats",exact:true}).click();
+  await expect(sidebar.getByRole("region",{name:"Recent chats"})).toBeVisible();
+  const recent = sidebar.getByRole("img",{name:"Merged pull request #50"});
+  await expect(recent).toBeVisible();
+  expect(await recent.evaluate(el=>el.closest("button")!.getBoundingClientRect().right-el.getBoundingClientRect().right)).toBeLessThanOrEqual(12);
 });

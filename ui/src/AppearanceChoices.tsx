@@ -2,6 +2,8 @@ import { useEffect, useId, useState } from "react";
 import { Check } from "lucide-react";
 import { defaultTypography, fontStack } from "./typography";
 import type { Preferences, Typography } from "./types";
+import { builtins } from "./palettes";
+import { customTokens } from "./theme";
 import "./appearance-choices.css";
 
 type Save = (value: Partial<Preferences>) => Promise<void>;
@@ -68,17 +70,42 @@ function DisplaySwitch({label, hint, checked, busy, change}: {
 export function AppearanceChoices({preferences, save, busy = false}: {preferences: Preferences; save: Save; busy?: boolean}) {
   const modes = ["system", "light", "dark", ...(preferences.custom_theme ? ["custom"] : [])] as Preferences["theme"][];
   const type = preferences.typography ?? defaultTypography;
+  const custom = preferences.custom_theme && customTokens(preferences.custom_theme);
+  const density = preferences.interface_density ?? "full";
   return <div className="appearance-choices">
     <fieldset><legend>Color mode</legend>
       <div className="appearance-grid">
         {modes.map(mode => <button type="button" key={mode} className="theme-choice" aria-pressed={preferences.theme === mode}
           disabled={busy} onClick={() => void save({theme: mode})}>
           <span aria-hidden="true" className={"theme-art " + mode} style={mode === "custom" && preferences.custom_theme
-            ? {backgroundColor: preferences.custom_theme.background} : undefined}><i/><b/><b/><b/></span>
+            ? {backgroundColor: custom?.["--bg"]} : undefined}><i/><b/><b/><b/></span>
           <span>{mode === "custom" ? preferences.custom_theme?.name : mode[0].toUpperCase() + mode.slice(1)}
             {preferences.theme === mode && <Check size={14} aria-hidden="true"/>}</span>
         </button>)}
       </div>
+    </fieldset>
+    <fieldset><legend>Color palette</legend>
+      <div className="palette-choices">
+        {(["classic","slate","iris","tide"] as const).map(id => {
+          const selected = preferences.theme !== "custom" && (preferences.color_palette ?? "classic") === id;
+          const colors = id === "classic"
+            ? ["light-dark(#315acb,#88a8ff)", "light-dark(#86540b,#e3b269)", "light-dark(#0b7643,#5ccb89)", "light-dark(#ba2b28,#f9786c)"]
+            : (["--accent","--warning","--plus","--minus"] as const).map(key =>
+              "light-dark("+builtins[id].light[key]+","+builtins[id].dark[key]+")");
+          return <button type="button" key={id} aria-pressed={selected} disabled={busy}
+            onClick={() => void save({color_palette:id, ...(preferences.theme === "custom" && {theme:preferences.custom_theme?.mode ?? "system"})})}>
+            <span aria-hidden="true">{colors.map(color => <i key={color} style={{backgroundColor:color}}/>)}</span>
+            {id[0].toUpperCase() + id.slice(1)}{selected && <Check size={14} aria-hidden="true"/>}
+          </button>;
+        })}
+      </div>
+    </fieldset>
+    <fieldset><legend>Interface density</legend>
+      <div className="density-choices">
+        {(["full","compact"] as const).map(id => <button type="button" key={id} aria-pressed={density === id}
+          disabled={busy} onClick={() => void save({interface_density:id})}>{id === "full" ? "Full" : "Compact"}</button>)}
+      </div>
+      <small className="meta">Compact reveals extra actions on hover or keyboard focus.</small>
     </fieldset>
     <DisplaySwitch label="Show top tabs" hint="Switch between open projects and pinned chats above the workspace."
       checked={preferences.show_top_tabs !== false} busy={busy} change={value => save({show_top_tabs:value})}/>

@@ -164,6 +164,12 @@ def resolve(store, sensor, reason, stamp, *, closed_pr=False, replacement=None, 
         SELECT 1 FROM github_task_sources WHERE json_extract(data,'$.chat_id')=?
         AND json_extract(data,'$.github_resolved') IS NULL LIMIT 1
     """, (chat_id,)).fetchone()
+    if store.setting("preferences", {}).get("auto_archive", {}).get("merged") and any(
+        r.get("provider") == "github-inbox" and r.get("remote_kind") != "issue" for r in runs
+    ):
+        # Resolution may mean closure without merge, a new head, or just a review.
+        # Leave the whole history to the retention check, including legacy deliveries.
+        return
     if not other_open and not chat_lifecycle.owner_engaged(store, chat):
         store.update("chat", chat_id, archived=True, archived_at=stamp, archive_reason=reason)
 

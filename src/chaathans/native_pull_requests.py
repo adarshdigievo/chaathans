@@ -38,7 +38,7 @@ def _copilot_workspace_pr(db, session, saved):
         # Copilot records the PR this workspace produced separately from the one it opened.
         for repository, number, url in (row[:3], row[3:]):
             if number is not None:
-                return _reference(repository, number, url)
+                return _reference(repository, number, url) or (False if saved is False else None)
     # A workspace with multiple repositories may only carry per-repository links.
     # There is no single chat badge when two repositories have different PRs.
     rows = db.execute("""
@@ -48,21 +48,30 @@ def _copilot_workspace_pr(db, session, saved):
           AND (created_pr_number IS NOT NULL OR source_pr_number IS NOT NULL)
         LIMIT 2
     """, workspace).fetchall()
-    return _reference(*rows[0]) if len(rows) == 1 else None
+    if not rows:
+        return None
+    reference = _reference(*rows[0]) if len(rows) == 1 else None
+    return reference or (False if saved is False else None)
 
 
-def imported_pull_request(source):
-    """Use Copilot's current workspace link, retaining the imported identity if the workspace is gone."""
+def copilot_database():
+    root = Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot").expanduser()
+    return root / "data.db"
+
+
+def imported_pull_request(source, *, require_current=False):
+    """Badge reads may use a saved link. Retention must distinguish unknown (False) from unlinked (None)."""
     if not isinstance(source, dict) or source.get("provider") != "copilot":
         return None
     record = source.get("pull_request")
     saved = _reference(record.get("repository"), record.get("number")) if isinstance(record, dict) else None
+    if require_current:
+        saved = False
     session = source.get("session_id")
     try:
         if not isinstance(session, str) or str(UUID(session)) != session:
             return saved
-        root = Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot").expanduser()
-        path = root / "data.db"
+        path = copilot_database()
         if path.is_symlink() or not path.is_file():
             return saved
         with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:

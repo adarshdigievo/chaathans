@@ -1,4 +1,4 @@
-import { Folder, MessageSquare, PanelTop, Pin } from "lucide-react";
+import { Ellipsis, Folder, MessageSquare, PanelTop, Pin } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { type Project, type Route, type State } from "./types";
 import { ChatPullRequestIcon, type usePullRequests } from "./PullRequestLink";
@@ -11,7 +11,7 @@ export type MenuAnchor = {trigger:HTMLElement;x:number;y:number};
 export type PinMenuTarget<Item = PinItem> = MenuAnchor & {item:Item};
 type OpenMenu = (target:PinMenuTarget)=>void;
 
-export function ItemContextRow<Item extends {kind:string;id:string}>({item,open,...props}: ComponentPropsWithoutRef<"div"> & {item:Item;open:(target:PinMenuTarget<Item>)=>void}) {
+export function ItemContextRow<Item extends {kind:string;id:string;name?:string}>({item,open,...props}: ComponentPropsWithoutRef<"div"> & {item:Item;open:(target:PinMenuTarget<Item>)=>void}) {
   const press = useRef<{timer:number;pointerId:number;x:number;y:number} | null>(null);
   const held = useRef(false);
   function cancelPress() {
@@ -64,7 +64,12 @@ export function ItemContextRow<Item extends {kind:string;id:string}>({item,open,
     onClickCapture={event=>{
       if (held.current && event.detail !== 0) { event.preventDefault(); event.stopPropagation(); }
     }}
-  />;
+  >
+    {props.children}
+    {item.kind === "chat" && props.className === "sidebar-pin-row" &&
+      <button className="chat-more" type="button" aria-haspopup="menu" aria-label={"Chat actions for "+item.name}
+        onClick={e => show(e.currentTarget.parentElement!,e.currentTarget)}><Ellipsis aria-hidden="true"/></button>}
+  </div>;
 }
 
 export function SidebarPins({data,hiddenProjects,route,go,open,chatPullRequest,signalFor}: {data:State;hiddenProjects:Project[];route:Route;go:(route:Route)=>void;open:OpenMenu;chatPullRequest:ReturnType<typeof usePullRequests>["forChat"];signalFor:ReturnType<typeof chatSignals>}) {
