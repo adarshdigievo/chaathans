@@ -14,6 +14,116 @@ from pathlib import Path
 from . import acp_workspace
 from .acp_transport import AgentError
 
+RETRY_NOTICE = "Info: Request failed due to a transient API error. Retrying..."
+
+
+def is_notice(text):
+    return text.startswith((
+        "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
+        "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
+        "Info: Response was interrupted due to a server error.",
+    )) or text.strip() == RETRY_NOTICE
+
+
+def is_skill_warning(text):
+    return bool(re.fullmatch(
+        r"Warning: [\d,]+ of [\d,]+ skills exceeded the [\d,]+-character skill prompt budget "
+        r"and were partially or completely redacted\. Set SKILL_CHAR_BUDGET to adjust "
+        r"\(too many skills can degrade model performance\)\.", text.strip(),
+    ))
+
+
+def retry_failure_prefix(text):
+    """Hold only a possible split diagnostic header, never the provider's detail."""
+    if len(text) > 256:
+        return False
+    part = text.lstrip()
+    for start in ("Error: ", "Error: Execution failed: "):
+        prefix = start + "Failed to get response from the AI model; retried "
+        if prefix.startswith(part):
+            return True
+        if part.startswith(prefix) and "Last error: " not in part.rstrip():
+            # The provider always reports a numeric count. Ordinary answers
+            # such as "retried manually" must not become terminal failures.
+            count = re.match(r"[0-9]+", part[len(prefix):])
+            if count:
+                tail = part[len(prefix) + count.end():]
+                if " times".startswith(tail):
+                    return True
+                unit = re.match(r" times? ", tail)
+                if not unit:
+                    return False
+                tail = tail[unit.end():]
+                if tail.startswith("("):
+                    wait = "(total retry wait time: "
+                    if wait.startswith(tail):
+                        return True
+                    duration = re.match(r"\(total retry wait time: [\d.]+", tail)
+                    if not duration:
+                        return False
+                    tail = tail[duration.end():]
+                    if " second) ".startswith(tail) or " seconds) ".startswith(tail):
+                        return True
+                    unit = re.match(r" seconds?\) ", tail)
+                    if not unit:
+                        return False
+                    tail = tail[unit.end():]
+                return "Last error: ".startswith(tail)
+    return False
+
+
+def diagnostic_start(text, retrying):
+    """A held fragment of prose must not mask a fresh provider frame."""
+    part = text.lstrip()
+    return bool(part) and (
+        RETRY_NOTICE.startswith(part) or is_notice(text)
+        or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
+        or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
+    )
+
+
+def truncated_retry_failure(text):
+    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried [0-9]+ times?(\s|$)",
+                    text.lstrip())
+
+
+class ResponseFailure:
+    """Keep only local metadata, even if the provider detail spans many chunks."""
+
+    def __init__(self, retries=None):
+        self.retries = retries
+        self.code = ""
+        self.reading_code = retries is not None
+
+    def consume(self, text):
+        if not self.reading_code:
+            return
+        prefix = self.code + text[:4]
+        if re.fullmatch(r"[45][0-9]{0,2}", prefix):
+            self.code = prefix
+        else:
+            match = re.match(r"([45][0-9]{2})\b", prefix)
+            self.code = match[1] if match else ""
+            self.reading_code = False
+
+    def __str__(self):
+        if self.retries is None:
+            return "Copilot could not complete the request. Retry this turn."
+        status = f" (HTTP {self.code})" if len(self.code) == 3 else ""
+        return f"Copilot could not get a model response{status} after {self.retries} retries. Retry this turn."
+
+
+def response_failure(text):
+    """Copilot can send a terminal provider error as text and then signal end_turn."""
+    match = re.fullmatch(
+        r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (\d+) times?"
+        r"(?: \(total retry wait time: [\d.]+ seconds?\))? Last error: (.+)", text.lstrip(), re.S,
+    )
+    if match:
+        error = ResponseFailure(match[1])
+        error.consume(match[2])
+        return error
+
 
 async def github_reachable():
     """Copilot can report ACP auth_required when its account lookup is offline."""
@@ -202,6 +312,9 @@ def launch(cli, directory, project, *, native_tools=False, read_only=False, revi
     directory = Path(directory)
     argv, env = _launcher(cli, directory, project)
     if native_tools:
+        # Owner chats combine Copilot's native catalog and enabled workspace skills.
+        budget = os.environ.get("SKILL_CHAR_BUDGET", "")
+        env["SKILL_CHAR_BUDGET"] = budget if re.fullmatch(r"[0-9]+", budget) else "32000"
         return argv, env, {"cwd": str(project), "mcpServers": []}
     if public_search:
         work = directory / "workspace"

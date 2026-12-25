@@ -1069,6 +1069,12 @@ class Session:
         self.expected_permission = self.reported_permission = None
         self.claude_auto_offered = False
         self.claude_checked_model = None
+        self.copilot_retrying = False
+        self.pending_retry_error = None
+        self.retry_prefix = ""
+        self.retry_indents = {}
+        self.retry_answer_id = None
+        self.retry_deltas = []
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1495,15 +1501,104 @@ class Session:
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
-                self.provider_error = None
+                self.pending_retry_error = None
+                self.copilot_retrying = False
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
-                if self.provider_error:
-                    raise AgentError(self.provider_error)
+                await self.flush_retry_prefix()
+                if self.pending_retry_error and result.get("stopReason") == "end_turn":
+                    raise AgentError(str(self.pending_retry_error))
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
         finally:
             self.prompt_deadline = None
+            self.pending_retry_error = None
+            self.copilot_retrying = False
+            self.retry_prefix = ""
+            self.retry_indents.clear()
+            self.retry_answer_id = None
+            self.retry_deltas.clear()
+
+    def continues_message(self, message_id):
+        # A pending failure keeps late fragments with their old message. A
+        # retry notice alone does not erase a tool or thought boundary.
+        return message_id in self.message_texts and (
+            not self.after_progress or message_id != self.current_message_id or self.pending_retry_error is not None
+        )
+
+    async def replay_retry_chunks(self, text=""):
+        # Same-message deltas can interleave an untagged prefix. Keep them in
+        # arrival order if it is prose, or emit only the deltas for a diagnostic.
+        start = 0
+        indent = self.retry_indents.pop(None, "") if text else ""
+        for offset, message_id, delta in self.retry_deltas:
+            if text and offset > start:
+                await self.append_message_chunk(indent + text[start:offset], None, False)
+                indent = ""
+            continuing = self.continues_message(message_id)
+            if not continuing and not delta.strip():
+                self.retry_indents[message_id] = self.retry_indents.get(message_id, "") + delta
+            else:
+                await self.append_message_chunk(self.retry_indents.pop(message_id, "") + delta, message_id, continuing)
+            start = offset
+        self.retry_deltas.clear()
+        if text[start:]:
+            await self.append_message_chunk(indent + text[start:], None, False)
+
+    def mark_response_failure(self, error):
+        self.pending_retry_error = error
+        self.retry_answer_id = None
+        self.retry_indents.pop(None, None)
+        self.after_progress = False
+
+    async def flush_retry_prefix(self):
+        if self.retry_prefix:
+            text, self.retry_prefix = self.retry_prefix, ""
+            from . import copilot_adapter
+            if text.startswith("Error: Execution failed: ") or copilot_adapter.truncated_retry_failure(text):
+                self.mark_response_failure(copilot_adapter.ResponseFailure())
+                await self.replay_retry_chunks()
+            else:
+                await self.replay_retry_chunks(text)
+
+    async def append_message_chunk(self, text, message_id, continuing_message):
+        # An answer may tag only its indentation. Classify subsequent untagged
+        # diagnostics before attaching any actual prose to the new ID.
+        if not message_id and self.retry_answer_id is not None:
+            message_id = self.retry_answer_id
+            text = self.retry_indents.pop(message_id, "") + text
+        named = isinstance(message_id, str) and bool(message_id)
+        event = {"type": "delta"}
+        if named:
+            event["message_id"] = message_id
+        if continuing_message:
+            # A late delta belongs to its original message, even after the final answer starts.
+            event["new_message"] = False
+            parts = self.message_texts[message_id]
+        else:
+            distinct = (self.after_progress or self.pending_retry_error is not None
+                        or (named and self.current_message_id is not None))
+            if self.text and distinct:
+                event["new_message"] = True
+                self.text = []
+                self.current_message_id = None
+            elif named:
+                event["new_message"] = False
+            parts = self.text
+            if named:
+                self.current_message_id = message_id
+                self.message_texts[message_id] = parts
+        if parts is self.text:
+            # Late deltas for a known ID belong to its existing answer.
+            if not continuing_message:
+                # A retry can stream a partial answer before failing. Keep
+                # recognizing its terminal diagnostics until the prompt ends.
+                self.retry_answer_id = None
+                self.pending_retry_error = None
+            if self.pending_retry_error is None:
+                self.after_progress = False
+        parts.append(text)
+        await self.emit({**event, "text": text})
 
     async def notify(self, method, params):
         if method != "session/update":
@@ -1565,13 +1660,75 @@ class Session:
             return
         if not self.emit:
             return
+        # Plan, usage and late tool updates can arrive between two fragments
+        # of the same diagnostic. Only an actual boundary ends that stream.
+        if self.retry_prefix and (
+            (kind == "tool_call" and update.get("toolCallId") not in self.tool_activity)
+            or (kind == "agent_thought_chunk" and isinstance(update.get("content"), dict)
+                and update["content"].get("type") == "text" and update["content"].get("text"))
+        ):
+            await self.flush_retry_prefix()
         if kind == "agent_message_chunk":
             block = update.get("content", {})
             if block.get("type") == "text" and (text := block.get("text")):
                 if self.conn is not None and not self.conn.prompt_open:
                     return
                 message_id = update.get("messageId")
-                if isinstance(message_id, str) and message_id and message_id not in self.message_texts:
+                named = isinstance(message_id, str) and bool(message_id)
+                if (not named and self.pending_retry_error and not self.after_progress
+                        and self.retry_answer_id is None):
+                    # Untagged text may still be the provider's private error detail.
+                    # Only a new message ID, tool or thought can start another answer.
+                    self.pending_retry_error.consume(text)
+                    self.record_progress()
+                    return
+                if self.retry_prefix and named and message_id == self.current_message_id:
+                    self.retry_deltas.append((len(self.retry_prefix), message_id, text))
+                    self.record_progress()
+                    return
+                if self.retry_prefix and not named:
+                    from . import copilot_adapter
+                    combined = self.retry_prefix + text
+                    retrying = self.copilot_retrying
+                    if not copilot_adapter.diagnostic_start(combined, retrying):
+                        # A trailing "I" or "E" can be ordinary prose just
+                        # before a new notice or error, even a split one.
+                        for split in range(len(self.retry_prefix), 0, -1):
+                            if split < len(self.retry_prefix) and combined[split] not in "EI":
+                                continue
+                            if copilot_adapter.diagnostic_start(combined[split:], retrying):
+                                # The previous header no longer matches. A
+                                # tentative suffix is not an answer boundary.
+                                self.retry_prefix, text = "", combined[split:]
+                                await self.replay_retry_chunks(combined[:split])
+                                self.copilot_retrying = retrying
+                                break
+                        else:
+                            text, self.retry_prefix = combined, ""
+                    else:
+                        text, self.retry_prefix = combined, ""
+                continuing_message = named and self.continues_message(message_id)
+                if ((self.copilot_retrying or self.pending_retry_error is not None)
+                        and not text.strip() and not continuing_message):
+                    self.record_progress()
+                    # Spaces can continue untagged prose without constituting
+                    # a successful response to the retry.
+                    if not named and self.text and not self.after_progress and self.pending_retry_error is None:
+                        self.text.append(text)
+                        await self.emit({"type": "delta", "text": text, "new_message": False})
+                    else:
+                        # Indentation belongs to this answer alone and must not
+                        # be prepended to provider notices during classification.
+                        if named and self.pending_retry_error and message_id not in self.message_texts:
+                            if message_id in self.prior_message_ids and self.has_new_message_id:
+                                return
+                            self.retry_answer_id = message_id
+                            if message_id not in self.prior_message_ids:
+                                self.has_new_message_id = True
+                        key = message_id if named else self.retry_answer_id
+                        self.retry_indents[key] = self.retry_indents.get(key, "") + text
+                    return
+                if named and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that
                     # prefix, but never revive an old reply after a fresh ID appeared.
                     if message_id in self.prior_message_ids:
@@ -1579,55 +1736,60 @@ class Session:
                             return
                     else:
                         self.has_new_message_id = True
+                    await self.flush_retry_prefix()
                 self.record_progress()
                 if self.provider == "codex" and not self.text and codex_setup_notice(text):
                     await self.emit({"type": "notice", "text": text.strip()})
                     return
-                if self.provider == "copilot" and not message_id and text.startswith("Error: Execution failed: "):
-                    self.provider_error = safe_message(text.strip())
+                if self.provider == "copilot" and not message_id:
+                    from . import copilot_adapter
+                    # A later answer can supersede a retry error. Only retain
+                    # the local summary, never the untagged provider payload.
+                    error = copilot_adapter.response_failure(text)
+                    # Execution failures were already explicit provider diagnostics
+                    # before retry notices were added. They need no preceding notice.
+                    execution_failure = text.startswith("Error: Execution failed: ")
+                    if error and (self.copilot_retrying or execution_failure):
+                        self.mark_response_failure(error)
+                        await self.replay_retry_chunks()
+                        return
+                    part = text.lstrip()
+                    if ("Error: Execution failed: ".startswith(text)
+                            or (part and len(part) < len(copilot_adapter.RETRY_NOTICE)
+                                and copilot_adapter.RETRY_NOTICE.startswith(part))
+                            or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
+                        self.retry_prefix = text
+                        return
+                    # Explicit untagged execution errors stay private even
+                    # after partial output. Tagged quotations bypass this path.
+                    continuing = self.text and not self.after_progress
+                    if execution_failure:
+                        self.mark_response_failure(copilot_adapter.ResponseFailure())
+                        await self.replay_retry_chunks()
+                        return
+                    if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
+                        await self.replay_retry_chunks()
+                        if text.strip() == copilot_adapter.RETRY_NOTICE:
+                            self.copilot_retrying = True
+                        await self.emit({"type": "notice", "text": text.strip()})
+                        return
+                    await self.replay_retry_chunks(text)
                     return
-                if self.provider == "copilot" and not message_id and text.startswith((
-                    "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
-                    "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
-                    "Info: Response was interrupted due to a server error.",
-                )):
-                    await self.emit({"type": "notice", "text": text.strip()})
-                    return
-                event = {"type": "delta"}
-                named = isinstance(message_id, str) and bool(message_id)
-                if named:
-                    event["message_id"] = message_id
-                same_block = not self.after_progress or message_id != self.current_message_id
-                if named and message_id in self.message_texts and same_block:
-                    # A late delta belongs to its original message, even after the final answer starts.
-                    parts = self.message_texts[message_id]
-                else:
-                    distinct = self.after_progress or (named and self.current_message_id is not None)
-                    if self.text and distinct:
-                        event["new_message"] = True
-                        self.text = []
-                        self.current_message_id = None
-                    elif named:
-                        event["new_message"] = False
-                    parts = self.text
-                    if named:
-                        self.current_message_id = message_id
-                        self.message_texts[message_id] = parts
-                if parts is self.text:
-                    self.after_progress = False
-                parts.append(text)
-                await self.emit({**event, "text": text})
+                indent = self.retry_indents.pop(message_id if named else None, "")
+                await self.append_message_chunk(indent + text, message_id, continuing_message)
         elif kind == "agent_thought_chunk":
             block = update.get("content")
             if isinstance(block, dict) and block.get("type") == "text":
                 text = block.get("text")
                 if isinstance(text, str) and text:
                     self.after_progress = True
+                    self.retry_answer_id = None
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
+                self.retry_answer_id = None
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):

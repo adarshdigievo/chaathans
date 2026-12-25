@@ -46,7 +46,7 @@ def test_private_native_profile_stages_selected_source_only(tmp_path, monkeypatc
     (work / ".credentials").write_text("private")
     private = tmp_path / "session"
     private.mkdir()
-    argv, env, setup = copilot.launch("/usr/bin/copilot", private, work)
+    argv, env, setup = copilot.launch(sys.executable, private, work)
     cwd = Path(setup["cwd"])
     assert "GITHUB_TOKEN" not in env and "COPILOT_ALLOW_ALL" not in env
     assert (
@@ -224,7 +224,7 @@ def test_owner_chat_uses_native_tools_and_installs_only_enabled_extensions(tmp_p
     sdk.write_text("{}")
     monkeypatch.setenv("SERVICE_TOKEN", "service-token-for-fixture")
     monkeypatch.setenv("COPILOT_ALLOW_ALL", "true")
-    native, env, setup = copilot.launch("/usr/bin/copilot", state, work, native_tools=True)
+    native, env, setup = copilot.launch(sys.executable, state, work, native_tools=True)
     copilot.configure_extensions(native, env, setup, state, {
         "search_project_chats": True,
         "skills": [{"name": "audit", "instructions": "Review the project.", "description": "Review the project."}],
@@ -248,6 +248,25 @@ def test_owner_chat_uses_native_tools_and_installs_only_enabled_extensions(tmp_p
     assert "SERVICE_TOKEN" not in env and "COPILOT_ALLOW_ALL" not in env
     assert "service-token-for-fixture" not in env.values()
     assert (state / "workspace-proposals/chat-search-capable").is_file()
+
+
+@pytest.mark.parametrize("budget", [None, "24000", "0000024000", "bad-value"])
+def test_skill_budget_is_configurable_only_for_owner_chat(tmp_path, monkeypatch, budget):
+    monkeypatch.setattr(copilot, "selected_account", lambda: {"host": "github.com", "login": "owner"})
+    if budget is None:
+        monkeypatch.delenv("SKILL_CHAR_BUDGET", raising=False)
+    else:
+        monkeypatch.setenv("SKILL_CHAR_BUDGET", budget)
+    state, project = tmp_path / "session", tmp_path / "project"
+    state.mkdir()
+    project.mkdir()
+    _, owner, _ = copilot.launch(sys.executable, state, project, native_tools=True)
+    _, restricted, _ = copilot.launch(sys.executable, state, project)
+    if budget in ("24000", "0000024000"):
+        assert owner["SKILL_CHAR_BUDGET"] == budget
+    else:
+        assert int(owner["SKILL_CHAR_BUDGET"]) > 15000
+    assert "SKILL_CHAR_BUDGET" not in restricted
 
 
 @pytest.mark.parametrize(("title", "search", "git"), [
