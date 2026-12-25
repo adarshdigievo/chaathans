@@ -26,7 +26,8 @@ from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
-    AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentStartupOffline, Connection, process_group, safe_message,
+    AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
+    Connection, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -827,7 +828,6 @@ def prepare(
                     "permissionMode": "bypassPermissions" if permission_mode == "full" else "default",
                     "settingSources": [],
                     "strictMcpConfig": True,
-                    "mcpServersDelivery": "initialize",
                     "allowDangerouslySkipPermissions": permission_mode == "full",
                     "extraArgs": {"restricted": None, "disable-slash-commands": None},
                     "promptSuggestions": False,
@@ -835,6 +835,11 @@ def prepare(
             }
         }
         opts = setup["_meta"]["claudeCode"]["options"]
+        # Let the adapter support older installed CLIs for the workspace server.
+        # External servers and scheduled search can carry credentials, so their
+        # configuration must always travel over stdin, never on the command line.
+        if external or research_server:
+            opts["mcpServersDelivery"] = "initialize"
         if native_owner_tools:
             # The ACP adapter selects Claude Code's installed tool preset when
             # tools is omitted. User settings retain native allow and deny rules.
@@ -1112,7 +1117,7 @@ class Session:
         return self.provider == "codex" and self.reported_permission not in {"read-only", "agent-read-only"}
 
     async def open(self, resume_id, emit, *, custom_launch=None, imported_session_id=None, registry_agent=None, auth_method=None,
-                   require_existing=False):
+                   require_existing=False, _reopen_from=None):
         configure_copilot = False
         if custom_launch or registry_agent:
             info = {"available": True}
@@ -1326,6 +1331,10 @@ class Session:
                     saved = resume_id = fork["id"]
                 except AgentError:
                     saved = None
+            if (require_existing and saved == "" and _reopen_from is not None
+                    and _reopen_from.directory == self.directory and _reopen_from.work == self.work
+                    and _reopen_from.id == resume_id and _reopen_from.conn.session_id_redacted is True):
+                saved = resume_id = self.conn.reopen_id(_reopen_from.conn)
             if saved == resume_id:
                 created, continuation = await self.restore_session(resume_id, setup, caps, emit)
             if require_existing and created is None:
@@ -1358,6 +1367,8 @@ class Session:
                     "session/set_config_option",
                     {"sessionId": self.id, "configId": "mode", "value": mode},
                 )
+            except (AgentAuthenticationRequired, AgentConnectionFailed, AgentUpdateRequired, AgentDisconnected):
+                raise
             except AgentError as exc:
                 if mode != "bypassPermissions":
                     raise
@@ -1407,7 +1418,9 @@ class Session:
         if self.provider == "codex":
             self.efforts_by_model = model_catalogs.codex_efforts(self.options, created.get("models"))
         temp = record.with_suffix(".tmp")
-        temp.write_text(self.id)
+        # A scrubbed alias is local to this connection. Neither the alias nor
+        # the original secret-bearing ID is a safe on-disk resume target.
+        temp.write_text("" if getattr(self.conn, "session_id_redacted", False) is True else self.id)
         temp.replace(record)
         return continuation
 
@@ -1440,18 +1453,18 @@ class Session:
                 if exc.code != -32601:  # Only an unimplemented method can fall back to load.
                     raise
             else:
-                self.id = session_id
+                self.id = self.conn.local_session_id if getattr(self.conn, "session_id_redacted", False) is True else session_id
                 return state, "resumed"
         if caps["load_session"]:
             try:
                 # Leave self.id unset while load replays old messages.
                 state = await self.session_request("session/load", params, timeout=90)
-            except (AgentAuthenticationRequired, AgentConnectionFailed):
+            except (AgentAuthenticationRequired, AgentConnectionFailed, AgentUpdateRequired, AgentDisconnected):
                 raise
             except AgentError as exc:
                 await emit({"type": "notice", "text": f"Native history could not be loaded. {exc}"})
             else:
-                self.id = session_id
+                self.id = self.conn.local_session_id if getattr(self.conn, "session_id_redacted", False) is True else session_id
                 return state, "loaded"
         return None, "handoff"
 
@@ -1548,7 +1561,7 @@ class Session:
                 current = update.get("currentModeId")
             elif kind == "config_option_update":
                 option_id = "allow_all" if self.provider == "copilot" else "mode"
-                current = next((o.get("currentValue") for o in update.get("configOptions", [])
+                current = next((o.get("currentValue") for o in (update.get("configOptions") or [])
                                 if isinstance(o, dict) and o.get("id") == option_id), None)
             if isinstance(current, str):
                 self.reported_permission = current
@@ -1561,7 +1574,7 @@ class Session:
         if kind == "config_option_update":
             self.options = self.session_options(update.get("configOptions"), previous=self.options)
             if self.emit:
-                await self.emit({"type": "config_options", "options": self.options})
+                await self.emit({"type": "config_options", "options": self.public_options()})
             return
         if not self.emit:
             return
@@ -1626,6 +1639,8 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
+            if isinstance(update, RedactedTool):
+                self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
@@ -1637,12 +1652,12 @@ class Session:
                 )
                 if native_name := (update.get("_meta") or {}).get("claudeCode", {}).get("toolName"):
                     details["name"] = native_name
-                if self.provider == "codex" and update.get("content"):
-                    # Keep the complete set for a private patch decision; an additional
-                    # terminal or unrecognized item must prevent an unattended grant.
-                    details["content"] = update["content"]
-                    if diffs := [c for c in update["content"] if isinstance(c, dict) and c.get("type") == "diff"]:
-                        details["diffs"] = diffs
+                if self.provider == "codex" and "content" in update:
+                    # A replacement without a diff withdraws the prior preview.
+                    # A status-only update omits content and keeps it intact.
+                    content = update["content"] if isinstance(update["content"], list) else []
+                    details["content"] = content
+                    details["diffs"] = [c for c in content if isinstance(c, dict) and c.get("type") == "diff"]
             from .browser_evidence import tool_images
 
             event, evidence = observe_tool(update, self.id, self.terminals)
@@ -1727,12 +1742,35 @@ class Session:
         if len({o["optionId"] for o in options}) != len(options):
             return denied
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
-        grant_once = {"outcome": {"outcome": "selected", "optionId": once}} if once else denied
-        if self.worker:
-            return grant_once
         call = params.get("toolCall", {})
         tool_id = call.get("toolCallId")
         prior = self.tool_calls.get(tool_id, {})
+
+        # notify() replaces these fields as complete JSON values. Ignore
+        # progress-only updates, but never approve changed permission evidence.
+        fields = ("title", "kind", "name", "rawInput", "content")
+
+        def snapshot(value):
+            # JSON distinguishes booleans from numbers even when Python's == does not.
+            return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+        evidence = {key: {snapshot(prior.get(key))} for key in fields}
+        for key in fields:
+            if key in call:
+                evidence[key].add(snapshot(call[key]))
+        owner = self.ask
+
+        def still_allowed():
+            current = self.tool_calls.get(tool_id, {})
+            return (self.emit is not None and self.id == params.get("sessionId") and self.ask is owner
+                    and not self.permissions_widened and not current.get("redacted")
+                    and all(snapshot(current.get(key)) in evidence[key] for key in fields))
+
+        if isinstance(params, RedactedTool) or prior.get("redacted"):
+            return denied
+        grant_once = PermissionGrant(once, still_allowed) if once else denied
+        if self.worker:
+            return grant_once
         if self.review or self.background:
             for server in self.extensions.get("mcp_servers", []):
                 for tool in server.get("enabled_tools", []):
@@ -1861,7 +1899,7 @@ class Session:
             if (self.provider == "copilot" and self.extensions.get("scheduled_research") is True and private
                     and not self.maintainer_experiment and kind == "fetch" and tool_id
                     and await asyncio.to_thread(copilot_adapter.public_fetch, raw)):
-                return grant_once
+                return grant_once if still_allowed() else denied
             scheduled_search = (self.extensions.get("scheduled_research") is True
                                 and bool(self.extensions.get("scheduled_serpapi"))
                                 and not self.planning and not self.maintainer_experiment
@@ -1998,11 +2036,13 @@ class Session:
             },
         }
         async with self.question_lock:
+            if not still_allowed():
+                return denied
             answer = await self.ask_owner(form)
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
-            {"outcome": {"outcome": "selected", "optionId": choice}}
-            if choice in ids
+            PermissionGrant(choice, still_allowed)
+            if choice in ids and still_allowed()
             else denied
         )
 
@@ -2256,6 +2296,22 @@ class Session:
             raise AgentError("The agent changed its permission mode. Reconnect the chat before sending this command.")
         return [{"type": "text", "text": text}]
 
+    def public_permission(self):
+        if not self.expected_permission or self.reported_permission != self.expected_permission:
+            return {}
+        value = self.reported_permission
+        for secret in getattr(self.conn, "credentials", ()):
+            value = redact_credential(value, secret)
+        return {"native_permission": value, "native_manual": self.provider == "claude" and self.reported_permission == "default"}
+
+    def public_options(self):
+        # The transport preserves selectors for permission and model checks.
+        # Scrub the copy that goes into events and persisted run history.
+        options = self.options
+        for secret in getattr(self.conn, "credentials", ()):
+            options = redact_credential(options, secret, options=options, public=True)
+        return options
+
     def session_options(self, config, models=None, *, previous=(), modes=None):
         options = config_options(config, models, previous=previous)
         if self.provider == "claude":
@@ -2413,15 +2469,14 @@ class Session:
                 "session_id": self.id,
                 "provider": self.provider,
                 "steering": self.steering,
-                "options": self.options,
+                "options": self.public_options(),
                 **({"execution_environment": "isolated_linux"} if self.worker else {}),
                 **({"worker_directory": str(self.directory)} if self.work == self.directory / "workspace" else {}),
                 **({"requested_effort": effort, "applied_effort": applied_effort} if effort_changed else {}),
                 "agent": self.hello.get("agentInfo", {}),
                 "continuation": continuation,
                 "workspace_tools": self.profile,
-                **({"native_permission": self.reported_permission}
-                   if self.expected_permission and self.reported_permission == self.expected_permission else {}),
+                **self.public_permission(),
                 "credential_source": self.credential_source,
             }
         )
@@ -2715,13 +2770,42 @@ async def discover_options(provider, model="", review=False):
         await probe.close()
 
 
+@contextlib.asynccontextmanager
+async def connection_directory():
+    temp = tempfile.TemporaryDirectory(prefix="chaathans-connection-")
+    cancelled = None
+    try:
+        yield Path(temp.name).resolve()
+    except asyncio.CancelledError as exc:
+        cancelled = exc
+    finally:
+        # On Windows an exiting CLI child can briefly hold the working directory.
+        # Retry only cleanup, without opening another session or repeating sign-in.
+        for delay in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                temp.cleanup()
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) != 32:
+                    if cancelled is not None:
+                        raise cancelled from exc
+                    raise
+                try:
+                    await asyncio.sleep(delay)
+                except asyncio.CancelledError as exc:
+                    # TemporaryDirectory may already have detached its finalizer.
+                    # Finish the bounded retry before propagating cancellation.
+                    cancelled = exc
+        if cancelled is not None:
+            raise cancelled
+
+
 async def inspect_connection(provider, registered=None, *, registry_agent=None, auth_method=None):
     """Open a new ACP session without sending a turn or loading project content."""
     async def discard(_event):
         pass
 
-    with tempfile.TemporaryDirectory(prefix="chaathans-connection-") as temp:
-        scratch = Path(temp).resolve()
+    async with connection_directory() as scratch:
         project = scratch / "empty"
         project.mkdir(mode=0o700)
         session = Session(provider, project, scratch, False, False, {"command_preview": True})
@@ -3007,14 +3091,15 @@ async def run_agent(
                             and bool(session.extensions.get("dynamic_chat_ui")) != visual):
                         caps = session.capabilities()
                         if caps["resume_session"] or caps["load_session"]:
-                            previous_id = session.id
+                            previous = session
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
                                 async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
-                                    continuation = await session.open(previous_id, emit, require_existing=True, **reconnect)
+                                    continuation = await session.open(previous.id, emit, require_existing=True,
+                                                                      _reopen_from=previous, **reconnect)
                             except TimeoutError as exc:
                                 raise AgentError("The agent timed out updating chat visuals. Retry this turn.") from exc
                             SESSIONS[directory] = session
@@ -3033,15 +3118,16 @@ async def run_agent(
                         has_history = continuation not in ("new", "handoff")
                         caps = session.capabilities()
                         if not has_history or caps["resume_session"] or caps["load_session"]:
-                            previous_id = session.id
+                            previous = session
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
                                 async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
-                                    refreshed = await session.open(previous_id if has_history else None, emit,
-                                                                   require_existing=has_history, **reconnect)
+                                    refreshed = await session.open(previous.id if has_history else None, emit,
+                                                                   require_existing=has_history, _reopen_from=previous,
+                                                                   **reconnect)
                             except TimeoutError as exc:
                                 raise AgentError(f"The agent timed out refreshing the available models for '{model}'. Retry this turn.") from exc
                             if has_history:

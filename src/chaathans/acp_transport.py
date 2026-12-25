@@ -27,6 +27,10 @@ class AgentError(RuntimeError):
         self.code = code
 
 
+class AgentUpdateRequired(AgentError):
+    """The installed CLI cannot support the requested secure startup."""
+
+
 class AgentDisconnected(AgentError):
     def __init__(self):
         super().__init__("The adapter disconnected. Check that its CLI can start, then retry.")
@@ -58,8 +62,14 @@ def connection_error(error):
     if not isinstance(error, dict):
         return None
     data = error.get("data")
-    if error.get("code") == -32603 and isinstance(data, dict) and data.get("category") == "connection":
-        return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+    if error.get("code") == -32603 and isinstance(data, dict):
+        if data.get("category") == "connection":
+            return AgentConnectionFailed("The agent could not connect. Check your network connection and retry.")
+        # The adapter wraps SDK startup failures as "Internal error". Never
+        # forward raw details, which can contain private configuration.
+        details = data.get("details")
+        if isinstance(details, str) and "too old to read MCP servers" in details:
+            return AgentUpdateRequired("Update Claude Code to load MCP servers securely, then retry.", code=-32603)
     return AgentAuthenticationRequired.from_error(error)
 
 
@@ -67,16 +77,116 @@ def safe_message(value):
     return SECRET.sub("[redacted]", str(value))[:1000]
 
 
-def redact_credential(value, secret):
+# Fixed ACP permission identifiers are compared locally. Free-form mode labels,
+# tool inputs, model names and custom mode IDs still go through redaction.
+PERMISSION_MODES = ("default", "auto", "acceptEdits", "bypassPermissions", "plan", "dontAsk",
+                    "agent-full-access", "read-only", "agent-read-only", "permission-profile:chaathans-workspace")
+
+
+class PermissionGrant(dict):
+    """Keep a local validity check alongside a JSON-serializable ACP reply."""
+
+    def __init__(self, option, still_allowed):
+        super().__init__(outcome={"outcome": "selected", "optionId": option})
+        self.still_allowed = still_allowed
+
+
+class RedactedTool(dict):
+    """The adapter has different permission inputs. Never authorize this call."""
+
+
+def redact_payload(message, field, request_method, secret):
+    """Decode permission notifications before scrubbing their user-controlled values."""
+    payload = message[field]
+    options = None
+    if isinstance(payload, dict) and field == "result" and request_method in (
+        "session/new", "session/load", "session/resume", "session/set_config_option",
+    ):
+        options = payload.get("configOptions")
+    if (field == "params" and message.get("method") == "session/request_permission"
+            and isinstance(payload, dict) and isinstance(payload.get("options"), list)):
+        # Keep the protocol key separate from an identically named tool input.
+        clean = redact_credential({k: v for k, v in payload.items() if k != "options"}, secret, session=True)
+        clean["options"] = [redact_credential(entry, secret, permission=True) for entry in payload["options"]]
+        # Keep the marker local and sticky across multiple credentials. Literal
+        # "[redacted]" in a user's command is not evidence of a substitution.
+        # A scrubbed display name cannot change the chosen option. Keep the
+        # cleaned name for display, but compare every other field as before.
+        def decision(option):
+            if not isinstance(option, dict):
+                return option
+            return {k: v for k, v in option.items() if k != "name"}
+
+        def evidence(request):
+            return {**request, "options": [decision(o) for o in request["options"]]}
+
+        if isinstance(payload, RedactedTool) or evidence(clean) != evidence(payload):
+            return RedactedTool(clean)
+        return clean
+    if (field == "params" and message.get("method") == "session/update"
+            and "id" not in message and isinstance(payload, dict)):
+        update = payload.get("update")
+        kind = update.get("sessionUpdate") if isinstance(update, dict) else None
+        if kind in ("tool_call", "tool_call_update"):
+            # The session can reuse these fields for a later permission request.
+            # Preserve the notification envelope even for a secret like "update".
+            clean = redact_credential({k: v for k, v in update.items() if k not in ("sessionUpdate", "toolCallId")}, secret)
+            clean["sessionUpdate"] = kind
+            clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
+            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content")
+            if isinstance(update, RedactedTool) or any(clean.get(k) != update.get(k) for k in fields):
+                clean = RedactedTool(clean)
+            return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
+        if kind in ("config_option_update", "current_mode_update"):
+            # Pass only the fields consumed by the permission observer. A credential
+            # such as "config" must not change the notification type or hide it.
+            clean = {"sessionUpdate": kind}
+            if kind == "config_option_update":
+                if "configOptions" in update:
+                    options = update["configOptions"]
+                    clean["configOptions"] = redact_credential(options, secret, options=options)
+            else:
+                mode = update.get("currentModeId")
+                clean["currentModeId"] = mode if mode in PERMISSION_MODES else redact_credential(mode, secret)
+            return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
+    session = (field == "params" and message.get("method") == "session/update") or (
+        field == "result" and request_method in ("session/new", "session/load", "session/resume")
+    )
+    return redact_credential(payload, secret, options=options, session=session)
+
+
+def redact_credential(value, secret, *, options=None, config_option=False, choice=False,
+                      session=False, permission=False, mode_choice=False, public=False):
     if isinstance(value, str):
         return value.replace(secret, "[redacted]")
     if isinstance(value, list):
-        return [redact_credential(item, secret) for item in value]
+        return [redact_credential(item, secret, options=options, config_option=value is options, public=public)
+                for item in value]
     if isinstance(value, dict):
-        return {
-            key.replace(secret, "[redacted]"): redact_credential(item, secret)
-            for key, item in value.items()
-        }
+        result = {}
+        for key, item in value.items():
+            # Preserve only protocol syntax and known permission constants.
+            # Never exempt free-form values or nested tool payloads.
+            option_list = key == "configOptions" and isinstance(item, list) and item is options
+            if (config_option or choice) and key == "options" and isinstance(item, list):
+                modes = mode_choice or (config_option and value.get("id") == "mode")
+                result[key] = [redact_credential(entry, secret, choice=True, mode_choice=modes, public=public)
+                               for entry in item]
+                continue
+            field = ((config_option and key in ("id", "category", "currentValue", "name", "type", "description"))
+                     or (choice and key in ("value", "name", "description", "group")))
+            routing = (session and key == "sessionId") or (permission and key in ("optionId", "kind"))
+            name = key if option_list or field or routing else key.replace(secret, "[redacted]")
+            selector = (key in ("id", "category") and item in ("mode", "model")) or (key == "id" and item == "allow_all")
+            copilot_mode = (config_option and key == "currentValue" and value.get("id") == "allow_all"
+                            and item in ("on", "off"))
+            mode = (config_option and key == "currentValue" and value.get("id") == "mode") or (mode_choice and key == "value")
+            decision = permission and key == "kind" and item in ("allow_once", "reject_once", "allow_always", "reject_always")
+            if not public and ((config_option and selector) or copilot_mode or (mode and item in PERMISSION_MODES) or decision):
+                result[name] = item
+            else:
+                result[name] = redact_credential(item, secret, options=options)
+        return result
     return value
 
 
@@ -89,6 +199,7 @@ class Connection:
         self.credentials = (credential,) if isinstance(credential, str) else tuple(credential or ())
         self.sequence = 0
         self.pending = {}
+        self._wire_session = self._local_session = None
         self._prompt_response = None
         self.serving = set()
         self.elicitations = {}
@@ -96,13 +207,38 @@ class Connection:
         self.failure = None
         self.reader = asyncio.create_task(self.read())
 
-    async def send(self, message):
-        wire = (
-            json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False).encode()
-            + b"\n"
-        )
+    @property
+    def session_id_redacted(self):
+        return self._wire_session != self._local_session
+
+    @property
+    def local_session_id(self):
+        return self._local_session
+
+    def reopen_id(self, previous):
+        # The previous ID never passes through the host or the resume file.
+        # Keep its redactions in force even if credentials changed on reopen.
+        self.credentials = tuple(dict.fromkeys((*self.credentials, *previous.credentials)))
+        return previous._wire_session
+
+    async def send(self, message, *, permission_prompt=None):
+        # A provider may issue an ID containing a configured secret. Only the
+        # active connection can translate its display value back to the wire ID.
+        params = message.get("params")
+        if (self.session_id_redacted and isinstance(params, dict)
+                and params.get("sessionId") == self._local_session):
+            message = {**message, "params": {**params, "sessionId": self._wire_session}}
         async with self.lock:
-            self.process.stdin.write(wire)
+            # A prompt can end while a decision awaits the owner, a URL check
+            # or the write lock. A later prompt may reuse the very same session.
+            grant = message.get("result")
+            if permission_prompt is not None and (
+                permission_prompt is not self._prompt_response or permission_prompt.done()
+                or (isinstance(grant, PermissionGrant) and not grant.still_allowed())
+            ):
+                message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
+            wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
+            self.process.stdin.write(wire.encode() + b"\n")
             await self.process.stdin.drain()
 
     @property
@@ -113,10 +249,14 @@ class Connection:
     async def request(self, method, params, timeout=60):
         if self.failure:
             raise self.failure
+        if method in ("session/resume", "session/load", "session/new"):
+            self._wire_session = self._local_session = None if method == "session/new" else params.get("sessionId")
+            for secret in self.credentials:
+                self._local_session = redact_credential(self._local_session, secret)
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
-        self.pending[identifier] = result
+        self.pending[identifier] = (method, result)
         if method == "session/prompt":
             self._prompt_response = result
         try:
@@ -139,10 +279,14 @@ class Connection:
             if self._prompt_response is result:
                 self._prompt_response = None
 
-    async def serve(self, message):
+    async def serve(self, message, permission_prompt=None):
         try:
             try:
-                result = await self.handle(message["method"], message.get("params", {}))
+                if (message["method"] == "session/request_permission"
+                        and (permission_prompt is not self._prompt_response or not self.prompt_open)):
+                    result = {"outcome": {"outcome": "cancelled"}}
+                else:
+                    result = await self.handle(message["method"], message.get("params", {}))
             except asyncio.CancelledError as exc:
                 if exc.args != (FORM_WITHDRAWN,):
                     raise
@@ -151,7 +295,7 @@ class Connection:
                 identifier = message["id"]
                 if type(identifier) in (int, str) and self.elicitations.get(identifier) is asyncio.current_task():
                     self.elicitations.pop(identifier)
-            await self.send({"id": message["id"], "result": result})
+            await self.send({"id": message["id"], "result": result}, permission_prompt=permission_prompt)
         except (KeyError, ValueError):
             await self.send(
                 {
@@ -187,15 +331,44 @@ class Connection:
         try:
             while line := await self.process.stdout.readline():
                 msg = json.loads(line)
-                # Adapters can include fragments of a rejected request in errors or notices.
-                # Scrub before handing either RPC direction to the persistent host timeline.
-                for secret in self.credentials:
-                    msg = redact_credential(msg, secret)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
+                # Classify before scrubbing. Only fixed, local exceptions survive.
+                known_error = connection_error(msg.get("error"))
+                # A configured string can itself be an envelope key such as "error"
+                # or "id". Routing and cancellation identifiers stay local.
+                # Only payloads can reach the host timeline.
+                request_method, result = (None, None)
+                if "method" not in msg:
+                    request_method, result = self.pending.get(msg.get("id"), (None, None))
+                # Compare the wire identity before redaction. Distinct sessions
+                # can have the same display ID. Never authorize a request by it.
+                params = msg.get("params")
+                update = msg.get("method") == "session/update" and "id" not in msg
+                request = msg.get("method") in ("session/request_permission", "elicitation/create") and "id" in msg
+                routing = self._wire_session is not None and isinstance(params, dict) and (update or request)
+                if routing:
+                    matches = params.get("sessionId") == self._wire_session
+                    if update and not matches:
+                        continue
+                    # Exclude only the routing field from the tool evidence.
+                    params["sessionId"] = None
+                created = msg.get("result") if request_method == "session/new" else None
+                if msg.get("method") != "$/cancel_request" or "id" in msg:
+                    for field in ("params", "error", "result"):
+                        if field in msg:
+                            for secret in self.credentials:
+                                msg[field] = redact_payload(msg, field, request_method, secret)
+                if routing:
+                    msg["params"]["sessionId"] = self._local_session if matches else None
+                if (isinstance(created, dict) and isinstance(created.get("sessionId"), str)
+                        and result is not None and not result.done() and "error" not in msg):
+                    self._wire_session = created["sessionId"]
+                    self._local_session = msg["result"]["sessionId"]
                 if "method" in msg:
                     if "id" in msg:
-                        task = asyncio.create_task(self.serve(msg))
+                        prompt = self._prompt_response if msg["method"] == "session/request_permission" else None
+                        task = asyncio.create_task(self.serve(msg, prompt))
                         self.serving.add(task)
                         task.add_done_callback(self.serving.discard)
                         if msg["method"] == "elicitation/create" and type(msg["id"]) in (int, str):
@@ -207,13 +380,12 @@ class Connection:
                     else:
                         await self.notify(msg["method"], msg.get("params", {}))
                     continue
-                result = self.pending.get(msg.get("id"))
                 if result is None or result.done():
                     continue
                 if "error" in msg:
                     err = msg["error"]
                     detail = err.get("message", "Unknown error")
-                    result.set_exception(connection_error(err) or
+                    result.set_exception(known_error or
                                          AgentError(safe_message(detail), code=err.get("code")))
                 else:
                     if result is self._prompt_response:
@@ -228,7 +400,7 @@ class Connection:
                 f"Could not read the ACP stream: {safe_message(exc)}"
             )
         finally:
-            for result in self.pending.values():
+            for _, result in self.pending.values():
                 if not result.done():
                     result.set_exception(
                         self.failure or AgentError("The connection closed.")

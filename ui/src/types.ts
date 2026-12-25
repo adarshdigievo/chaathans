@@ -255,6 +255,7 @@ export interface Run {
   permission_mode?: PermissionMode;
   registry_mode?: RegistryMode | null;
   native_permission?: string;
+  native_manual?: boolean;
   schedule_owner_chat_id?: string | null;
   experiment?: boolean;
   experiment_result?: {

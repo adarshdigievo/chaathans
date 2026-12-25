@@ -43,6 +43,18 @@ for line in sys.stdin:
             continue
         send(id=ident,result={})
     elif method in ("session/new","session/load","session/resume"):
+        if (root/"legacy-claude").exists():
+            assert any(server["name"]=="chaathans-workspace" for server in p["mcpServers"])
+            options=p["_meta"]["claudeCode"]["options"]
+            if options.get("mcpServersDelivery", "argv")=="initialize":
+                expected=json.loads((root/"expected-server.json").read_text())
+                server,=[entry for entry in p["mcpServers"] if entry["name"]==expected["name"]]
+                assert server["headers"]==[{"name":"Authorization","value":expected["authorization"]}]
+                assert all(expected["authorization"] not in arg for arg in sys.argv)
+                delivery=(root/"legacy-claude").read_text() or "from the initialize request"
+                details=f"This Claude Code is too old to read MCP servers {delivery}. Private diagnostic. {server['headers']}"
+                send(id=ident,error={"code":-32603,"message":"Internal error","data":{"details":details}})
+                continue
         if restore.exists():
             with (root/"lifecycle").open("a") as log:print(method,file=log)
             code=json.loads(restore.read_text()).get("error")
@@ -100,6 +112,13 @@ for line in sys.stdin:
         scripted=root/"review-responses.json"
         if scripted.exists():
             answers=json.loads(scripted.read_text());chunk(answers.pop(0));scripted.write_text(json.dumps(answers));finish()
+        elif text=="config-selection":
+            update("config_option_update", configOptions=config)
+            chunk("done");finish()
+        elif text=="tool-config-payload":
+            update("tool_call",toolCallId="fixture",kind="read",title="Read",
+                   rawInput={"configOptions":[{"id":"id"},{"configOptions":{"id":"x"}},{"options":[{"value":"x"}]}]})
+            chunk("done");finish()
         elif text=="inspect-mode":
             (root/"observed-mode").write_text(mode);chunk(mode);finish()
         elif text=="inspect-blocks" or text.startswith("/status") or text.startswith("$fixture"):chunk(json.dumps(p["prompt"]));finish()
@@ -118,7 +137,18 @@ for line in sys.stdin:
         elif text=="wait":chunk("Waiting")
         elif text=="ask":
             send(id="q",method="elicitation/create",params={"sessionId":sid,"mode":"form","message":"Which colour?","requestedSchema":{"type":"object","properties":{"colour":{"type":"string"}}}})
+        elif text.startswith("protected-"):
+            raw={"file_path":str(Path.cwd()/"a.txt"),"content":"[redacted]" if text=="protected-literal" else "fixture-private-colour"}
+            call={"toolCallId":"t","kind":"edit","title":"Write File"}
+            if text in ("protected-cached","protected-updated"):
+                update("tool_call",**call,rawInput=raw if text=="protected-cached" else {})
+                if text=="protected-updated":update("tool_call_update",toolCallId="t",rawInput=raw)
+                update("tool_call_update",toolCallId="t",status="pending")
+            else:
+                call["rawInput"]=raw
+            send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":call,"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"reject_once","name":"Reject","optionId":"deny"}]})
         elif text=="permission":
+            (root/"observed-mode").write_text(mode)
             send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":{"toolCallId":"t","kind":"edit","title":"Write File","rawInput":{"file_path":str(Path.cwd()/"a.txt"),"content":"blue"}},"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"allow_always","name":"Always","optionId":"always"},{"kind":"reject_once","name":"Reject","optionId":"deny"}]})
         elif text.splitlines()[0] in {"isolated-command-loop","paired-command-loop"}:
             import subprocess
@@ -213,6 +243,284 @@ def native(tmp_path, monkeypatch):
         "session_key": "main",
         "session_dir": store,
     }
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_claude_connection_retries_only_cleanup_on_windows_sharing_violation(native, monkeypatch, cancel):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    cleanup = runtime.tempfile.TemporaryDirectory.cleanup
+    attempts = []
+
+    def locked_once(directory):
+        if "chaathans-connection-" in directory.name:
+            attempts.append(directory.name)
+            if len(attempts) == 1:
+                if cancel:
+                    asyncio.current_task().cancel()
+                error = PermissionError("Sharing violation")
+                error.winerror = 32
+                raise error
+        cleanup(directory)
+
+    monkeypatch.setattr(runtime.tempfile.TemporaryDirectory, "cleanup", locked_once)
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(runtime.inspect_connection("claude"))
+    else:
+        assert asyncio.run(runtime.inspect_connection("claude"))["models"] == 1
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert not os.path.exists(attempts[0])
+    methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert methods.count("session/new") == 1
+
+
+def test_connection_cleanup_failure_keeps_the_pending_cancellation(monkeypatch):
+    original = runtime.tempfile.TemporaryDirectory.cleanup
+    locked = []
+
+    def fail(directory):
+        if not locked:
+            asyncio.current_task().cancel()
+        locked.append(directory)
+        error = PermissionError("Sharing violation")
+        error.winerror = 32
+        raise error
+
+    async def run():
+        async with runtime.connection_directory():
+            pass
+
+    monkeypatch.setattr(runtime.tempfile.TemporaryDirectory, "cleanup", fail)
+    try:
+        with pytest.raises(asyncio.CancelledError) as caught:
+            asyncio.run(run())
+        assert isinstance(caught.value.__cause__, PermissionError)
+    finally:
+        if locked:
+            original(locked[0])
+
+
+@pytest.mark.parametrize("secret", ["config", "config_option_update", "sessionUpdate", "update", "sessionId", "acceptEdits"])
+def test_redaction_keeps_permission_updates_visible_to_the_session(tmp_path, secret):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def run():
+        session = runtime.Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.expected_permission = "default"
+        session.id = "fixture"
+        session.conn = AsyncMock(prompt_open=True)
+        stream = asyncio.StreamReader()
+        options = [{"id": "mode", "currentValue": "acceptEdits", "name": secret}]
+        params = {"sessionId": session.id, "update": {"sessionUpdate": "config_option_update", "configOptions": options}}
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}).encode() + b"\n")
+        stream.feed_eof()
+        decoder = runtime.Connection(SimpleNamespace(stdout=stream), session.notify, None, credential=secret)
+        await decoder.reader
+        session.conn.send.assert_awaited_once_with({"method": "session/cancel", "params": {"sessionId": session.id}})
+        assert session.reported_permission == "acceptEdits"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("notification", [
+    {"sessionUpdate": "config_option_update"},
+    {"sessionUpdate": "config_option_update", "configOptions": None},
+    {"sessionUpdate": "current_mode_update", "currentModeId": "default"},
+])
+def test_credentialed_unchanged_permission_keeps_reader_alive(tmp_path, notification):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    async def run():
+        session = runtime.Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.expected_permission = session.reported_permission = "default"
+        session.id = "fixture"
+        session.conn = AsyncMock(prompt_open=True)
+        stream = asyncio.StreamReader()
+        params = {"sessionId": session.id, "update": notification}
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}).encode() + b"\n")
+        stream.feed_data(b'{"jsonrpc":"2.0","id":7,"result":{"text":"ready"}}\n')
+        stream.feed_eof()
+        decoder = runtime.Connection(SimpleNamespace(stdout=stream), session.notify, None, credential="d")
+        pending = asyncio.get_running_loop().create_future()
+        decoder.pending[7] = ("session/prompt", pending)
+        assert await pending == {"text": "rea[redacted]y"}
+        await decoder.reader
+        session.conn.send.assert_not_awaited()
+        assert session.reported_permission == "default"
+
+    asyncio.run(run())
+
+
+def test_permission_redaction_still_scrubs_custom_values_and_nested_inputs():
+    from chaathans.acp_transport import redact_payload
+
+    message = {"method": "session/update", "params": {
+        "sessionId": "fixture", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "private-default"},
+    }}
+    assert redact_payload(message, "params", None, "private")["update"]["currentModeId"] == "[redacted]-default"
+    message = {"method": "session/request_permission", "params": {
+        "options": [{"kind": "allow_once", "optionId": "allow_once", "name": "allow_once"}],
+        "toolCall": {"rawInput": {"options": [{"kind": "allow_once"}]}},
+    }}
+    clean = redact_payload(message, "params", None, "allow_once")
+    assert clean["options"] == [{"kind": "allow_once", "optionId": "[redacted]", "name": "[redacted]"}]
+    assert clean["toolCall"]["rawInput"]["options"] == [{"kind": "[redacted]"}]
+
+
+def test_claude_load_preserves_required_update_error(native, monkeypatch):
+    from chaathans.acp_transport import connection_error
+
+    async def request(*args, **kwargs):
+        raise connection_error({"code": -32603, "data": {"details": "This Claude Code is too old to read MCP servers"}})
+
+    async def emit(event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", native["cwd"], native["session_dir"], False, False, {})
+        monkeypatch.setattr(session, "session_request", request)
+        with pytest.raises(AgentError, match="Update Claude Code"):
+            await session.restore_session("old", {}, {"resume_session": False, "load_session": True}, emit)
+
+    asyncio.run(run())
+
+
+def test_claude_full_mode_preserves_startup_connection_error(native, monkeypatch):
+    original = runtime.Connection.request
+
+    async def request(connection, method, params, **kwargs):
+        if method == "session/set_config_option":
+            raise runtime.AgentConnectionFailed("Connection failed.")
+        return await original(connection, method, params, **kwargs)
+
+    async def emit(event):
+        pass
+
+    async def run():
+        try:
+            with pytest.raises(runtime.AgentConnectionFailed):
+                await runtime.run_agent(**{**native, "provider": "claude"}, prompt="inspect-mode", emit=emit,
+                                        extensions={"native_owner_tools": True, "permission_mode": "full"})
+        finally:
+            await runtime.close_sessions()
+
+    monkeypatch.setattr(runtime.Connection, "request", request)
+    asyncio.run(run())
+
+
+def test_claude_connection_with_older_installed_cli(native, tmp_path):
+    from test_core_api import Runtime, client
+
+    class Claude(Runtime):
+        def providers(self):
+            return [{"id": "claude", "name": "Claude", "available": True, "status": "ready"}]
+
+        inspect_connection = staticmethod(runtime.inspect_connection)
+
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "legacy-claude").touch()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    with client(tmp_path / "app", Claude()) as http:
+        response = http.post("/api/providers/claude/test-connection")
+        assert response.is_success, response.text
+        assert response.json()["models"] == 1
+    methods = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert methods == ["initialize", "session/new", "session/set_config_option"]
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("credential", ["fixture-value", "read", "error", "id", "jsonrpc", "2.0"])
+@pytest.mark.parametrize("delivery", ["from the initialize request", "over stdin"])
+def test_claude_older_cli_keeps_external_mcp_private(native, monkeypatch, scheduled, credential, delivery):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "legacy-claude").write_text(delivery)
+    plugin = runtime.serpapi_plugin
+    (root / "expected-server.json").write_text(json.dumps({
+        "name": plugin.NAME, "authorization": "Bearer " + credential,
+    }))
+    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: credential)
+    server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
+              "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
+    extensions = ({"scheduled_research": True, "scheduled_serpapi": server} if scheduled
+                  else {"mcp_servers": [server]})
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", native["cwd"], root, scheduled, False, extensions)
+        try:
+            with pytest.raises(AgentError, match="Update Claude Code") as error:
+                await session.open(None, emit)
+            assert "Private diagnostic" not in str(error.value)
+            assert credential not in str(error.value)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_claude_adapter_keeps_bearer_off_child_command_line(tmp_path, monkeypatch, scheduled):
+    """Exercise the pinned ACP adapter and SDK, replacing only Claude Code."""
+    from pathlib import Path
+
+    agents = Path(__file__).resolve().parents[1] / "agents"
+    monkeypatch.setenv("CHAATHANS_AGENTS_DIR", str(agents))
+    if not shutil.which("node") or not runtime.entry("claude").is_file():
+        pytest.skip("requires Node and the checkout's agent adapters")
+    for key in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.setenv(key, str(tmp_path))
+    project = tmp_path / "project"
+    project.mkdir()
+    cli = tmp_path / "fixture.js"
+    cli.write_text(r"""
+const fs = require("node:fs");
+const path = require("node:path");
+if (process.argv.includes("--version")) {
+    console.log("2.1.323 (Claude Code)");
+    process.exit(0);
+}
+const token = "fixture-private-value";
+const report = path.join(__dirname, "delivery.json");
+const inArgs = process.argv.some(arg => arg.includes(token));
+fs.writeFileSync(report, JSON.stringify({inArgs}));
+require("node:readline").createInterface({input:process.stdin}).once("line", line => {
+    const inRequest = line.includes("Bearer " + token);
+    fs.writeFileSync(report, JSON.stringify({inArgs, inRequest}));
+    process.exit(1);
+});
+""")
+    monkeypatch.setenv("CHAATHANS_NODE", shutil.which("node"))
+    monkeypatch.setattr(runtime, "executable", lambda provider: str(cli))
+    monkeypatch.setattr(runtime, "provider_status", lambda provider: {"available": True})
+    plugin = runtime.serpapi_plugin
+    monkeypatch.setattr(plugin, "load_key", lambda ref, storage: "fixture-private-value")
+    server = {"name": plugin.NAME, "type": "http", "url": plugin.ENDPOINT,
+              "_serpapi_storage": "session", "_serpapi_ref": "fixture"}
+    extensions = ({"scheduled_research": True, "scheduled_serpapi": server} if scheduled
+                  else {"mcp_servers": [server]})
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        session = runtime.Session("claude", project, tmp_path / "state", scheduled, False, extensions)
+        try:
+            with pytest.raises(AgentError) as error:
+                await asyncio.wait_for(session.open(None, emit), timeout=20)
+            assert (tmp_path / "delivery.json").exists(), str(error.value)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+    assert json.loads((tmp_path / "delivery.json").read_text()) == {"inArgs": False, "inRequest": True}
 
 
 @pytest.mark.parametrize(("with_history", "missing_selector"), [(False, False), (True, False), (False, True)])
@@ -629,6 +937,46 @@ def test_restore_uses_advertised_capabilities(native, resume, load, error, metho
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("change", ["visual", "model", "restore"])
+def test_redacted_session_id_stays_private_across_reopen(native, monkeypatch, change):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["old"]}, {"models": ["fixture"]}]))
+    raw = "synthetic-token-one"
+    alias = "[redacted]-one"
+    program = root.parent / "adapter.py"
+    program.write_text(ADAPTER.replace("str(uuid.uuid4())", repr(raw)))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("synthetic-token",))
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def run():
+        try:
+            first = await runtime.run_agent(**native, prompt="previous turn", emit=emit)
+            assert first["session_id"] == alias
+            record, = root.rglob("native-session")
+            assert not record.read_text()
+            resume = alias
+            if change == "restore":
+                # An older record may predate the configured secret.
+                await runtime.close_sessions()
+                record.write_text(raw)
+                resume = raw
+            result = await runtime.run_agent(**native, prompt="recall", emit=emit, resume_id=resume,
+                                             model="fixture" if change == "model" else None,
+                                             extensions={"dynamic_chat_ui": change == "visual"})
+            assert result["session_id"] == alias and result["text"] == "previous turn"
+            assert raw not in str(events) and not record.read_text()
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    wire = [json.loads(row) for row in (root / "wire.jsonl").read_text().splitlines()]
+    assert [row["id"] for row in wire if row["method"] == "session/load"] == [raw]
+
+
 def test_dynamic_visual_setting_tracks_each_turn_in_the_same_chat(native):
     native["session_dir"].mkdir()
     (native["session_dir"] / "restore.json").write_text('{"capabilities": {}}')
@@ -994,6 +1342,149 @@ def test_native_notification_deltas_and_tool_boundaries(native):
             await runtime.close_sessions()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("credential", ["id", "options", "category", "currentValue", "value"])
+def test_public_options_preserve_schema_but_scrub_nested_payloads(tmp_path, credential):
+    from types import SimpleNamespace
+
+    session = runtime.Session("claude", tmp_path, tmp_path, False, False, {})
+    session.conn = SimpleNamespace(credentials=(credential,))
+    session.options = [{
+        "category": "model", "id": "model", "currentValue": "fixture",
+        "options": [{"value": "fixture", "name": credential, "extra": {credential: credential}}],
+    }]
+    public, = session.public_options()
+    assert public["category"] == public["id"] == "model"
+    assert public["currentValue"] == "fixture"
+    assert public["options"] == [{"value": "fixture", "name": "[redacted]", "extra": {"[redacted]": "[redacted]"}}]
+    assert session.options[0]["options"][0]["name"] == credential
+
+
+def test_confirmed_manual_permission_is_private_to_the_session(native, monkeypatch):
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("default",))
+    sessions = []
+
+    async def emit(event):
+        if event["type"] == "session":
+            sessions.append(event)
+
+    async def run():
+        try:
+            await runtime.run_agent(**{**native, "provider": "claude"}, prompt="hello",
+                                    extensions={"native_owner_tools": True, "permission_mode": "ask"}, emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    event, = sessions
+    assert event["native_permission"] == "[redacted]"
+    assert event["native_manual"] is True
+
+
+@pytest.mark.parametrize("credential", ["model", "ode"])
+def test_model_selector_is_private_to_the_session(native, monkeypatch, credential):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"], "permissionChoices": ["default", "auto"]}]))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: (credential,))
+    events = {}
+
+    async def emit(event):
+        if event["type"] in ("session", "config_options"):
+            events[event["type"]] = event["options"]
+
+    async def run():
+        try:
+            await runtime.run_agent(**{**native, "provider": "claude"}, model="fixture", prompt="config-selection",
+                                    extensions={"native_owner_tools": True}, emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert set(events) == {"session", "config_options"}
+    for options in events.values():
+        assert credential not in json.dumps(options)
+        assert options[0]["category"] == "model".replace(credential, "[redacted]")
+
+
+def test_tool_input_cannot_claim_the_config_option_id_exception(native, monkeypatch):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("id", "options", "value"))
+    inputs = []
+
+    async def emit(event):
+        if event["type"] == "tool" and "input" in event:
+            inputs.append(json.loads(event["input"]))
+
+    async def run():
+        try:
+            await runtime.run_agent(**{**native, "provider": "claude"}, model="fixture",
+                                    prompt="tool-config-payload", emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+    assert inputs == [{"configOptions": [
+        {"[redacted]": "[redacted]"}, {"configOptions": {"[redacted]": "x"}},
+        {"[redacted]": [{"[redacted]": "x"}]},
+    ]}]
+
+
+@pytest.mark.parametrize("credential", ["id", "configOptions", "currentValue", "mode", "default", "value", "options",
+                                        "optionId", "allow_once", "sessionId", "auto"])
+def test_claude_permission_round_trip_with_protocol_key_as_credential(native, monkeypatch, credential):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"], "permissionChoices": ["default", "auto"]}]))
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: (credential,))
+
+    async def emit(event):
+        pass
+
+    async def ask(question):
+        assert question["kind"] == "permission"
+        return {"option": "accept"}
+
+    async def run():
+        try:
+            call = runtime.run_agent(**{**native, "provider": "claude"}, model="fixture", prompt="permission",
+                                     extensions={"native_owner_tools": True}, emit=emit, ask=ask)
+            assert (await asyncio.wait_for(call, timeout=10))["text"] == "accept"
+            assert (root / "observed-mode").read_text() == "auto"
+        finally:
+            await runtime.close_sessions()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["direct", "cached", "updated", "literal"])
+def test_never_approve_a_scrubbed_tool_input(native, monkeypatch, source):
+    monkeypatch.setattr(runtime, "session_secrets", lambda *_: ("fixture-private-colour", "tool_call", "another-secret"))
+    shown, events = [], []
+
+    async def emit(event):
+        events.append(event)
+
+    async def ask(form):
+        shown.append(form)
+        return {"option": "accept"}
+
+    async def run():
+        try:
+            return await runtime.run_agent(**{**native, "provider": "claude"}, prompt="protected-" + source,
+                                           extensions={"native_owner_tools": True}, emit=emit, ask=ask)
+        finally:
+            await runtime.close_sessions()
+
+    result = asyncio.run(run())
+    assert "fixture-private-colour" not in json.dumps([events, shown])
+    if source == "literal":
+        assert result["text"] == "accept" and len(shown) == 1
+    else:
+        assert not shown and result["text"] == "cancelled"
 
 
 def test_forms_steering_and_permission_decisions(native):

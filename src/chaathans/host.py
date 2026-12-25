@@ -2582,6 +2582,7 @@ class Host:
                         continuation=event.get("continuation"),
                         workspace_tools=event.get("workspace_tools"),
                         **({"native_permission": event["native_permission"]} if event.get("native_permission") else {}),
+                        **({"native_manual": event["native_manual"]} if "native_manual" in event else {}),
                         handoff=handoff,
                     )
 
