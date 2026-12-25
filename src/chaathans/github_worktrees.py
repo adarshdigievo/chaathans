@@ -124,18 +124,24 @@ def prepare(project, repository, number, target, directory, pinned, *, managed=F
     if local_text(root, "rev-parse", "--verify", revision + "^{commit}") != revision:
         fetch_revision(root, repository, number, revision)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # A PR's attributes can select checkout filters installed in local Git config.
+    try:
+        add_worktree(root, candidate, revision, "--detach")
+    except Problem as exc:
+        raise CheckoutRequired("Git could not prepare a local worktree for this PR. The draft is saved and you can retry.") from exc
+    return check(root, candidate, target), True
+
+
+def add_worktree(root, candidate, revision, *options):
+    # Repository attributes can select checkout filters installed in local Git config.
     # Materialize source bytes without invoking those programs or updating submodules.
     filters = git_actions.git(root, "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(process|smudge|clean|required)$",
                               optional=True, env=project_inspect.LOCAL_GIT_ENV)
-    config = ["-c", "submodule.recurse=false"]
+    config = ["-c", "submodule.recurse=false", "-c", "branch.autoSetupMerge=false"]
+    if os.name == "nt":
+        config += ["-c", "core.longpaths=true"]
     for raw in filters.split(b"\0"):
         if raw:
             name = os.fsdecode(raw)
             config += ["-c", name + ("=false" if name.endswith(".required") else "=")]
-    try:
-        git_actions.git(root, *config, "worktree", "add", "--detach", "--", str(candidate), revision,
-                        env=project_inspect.LOCAL_GIT_ENV, timeout=120)
-    except Problem as exc:
-        raise CheckoutRequired("Git could not prepare a local worktree for this PR. The draft is saved and you can retry.") from exc
-    return check(root, candidate, target), True
+    git_actions.git(root, *config, "worktree", "add", *options, "--", str(candidate), revision,
+                    env=project_inspect.LOCAL_GIT_ENV, timeout=120)

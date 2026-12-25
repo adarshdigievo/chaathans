@@ -1,7 +1,7 @@
 import { WorkspaceBrowser } from "./WorkspaceBrowser";
 import { AttachmentPreview, ShowImagePreviews } from "./AttachmentPreview";
 import type { CaptureDestination } from "./Appshot";
-import { assetPath, browserReport, RunBrowserEvidence } from "./RunBrowserEvidence";
+import { assetPath, browserReport, projectImageUrl, RunBrowserEvidence } from "./RunBrowserEvidence";
 import type { Run } from "./types";
 import { evidenceURL } from "./previewUrls";
 import { Activity, BookOpen, ClipboardList, ExternalLink, FileDiff, FilePenLine, Files, Images, ListChecks, SquareTerminal, X } from "lucide-react";
@@ -298,9 +298,9 @@ function taskAttachment(href?:string, chatId?:string) {
   return {name, download, preview:assetPath(path, {decode:true}) ? download + "&preview=true" : undefined};
 }
 
-export function PreviewLink({ href, children, run, chatId, projectId, messageId, image, actionOnly }: {
+export function PreviewLink({ href, children, run, chatId, projectId, messageId, worktreeChatId, image, actionOnly }: {
   href?:string; children:ReactNode; run?:Run; chatId?:string; projectId?:string; messageId?:string;
-  image?:boolean; actionOnly?:boolean;
+  worktreeChatId?:string; image?:boolean; actionOnly?:boolean;
 }) {
   const url = href && evidenceURL(href);
   const path = href && assetPath(href, {decode:image || actionOnly});
@@ -312,7 +312,7 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId,
   function withImage(link: ReactNode) {
     if (!previews || actionOnly) return link;
     const src = task ? task.preview : image && project && path
-      ? "/api/projects/" + encodeURIComponent(project) + "/screenshot?path=" + encodeURIComponent(path) : undefined;
+      ? projectImageUrl(project, path, worktreeChatId || (run?.worktree ? run.chat_id || undefined : undefined)) : undefined;
     if (!src) return link;
     const title = typeof children === "string" && children.trim() ? children : task?.name || path || "Image";
     return <span className="inline-image"><AttachmentPreview src={src} title={title}/>{link}</span>;
@@ -324,7 +324,7 @@ export function PreviewLink({ href, children, run, chatId, projectId, messageId,
   const link = <><button className="inspector-text-link" onClick={e => inspector.open(e.currentTarget)}>
     {children}<ExternalLink size={12} aria-hidden="true" />
   </button>{inspector.panel(<InspectorTabs tabs={[{label:"Previews", content:
-    <RunBrowserEvidence report={report} run={run} chatId={chatId} projectId={projectId} messageId={messageId} close={inspector.close} />
+    <RunBrowserEvidence report={report} run={run} chatId={chatId} projectId={projectId} worktreeChatId={worktreeChatId} messageId={messageId} close={inspector.close} />
   }]} />)}</>;
   return withImage(link);
 }

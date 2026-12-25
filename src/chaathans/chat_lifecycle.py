@@ -57,7 +57,7 @@ def open_side_chat(store, chat_id):
             (chat_id,),
         )
         settings = {k: parent[k] for k in ("provider", "model", "effort", "permission_mode",
-                                             "permission_provider") if k in parent}
+                                             "permission_provider", "worktree") if k in parent}
         return store.add("chat", title="New chat", origin="user", author="You", archived=False,
                          project_id=parent.get("project_id"), parent_chat_id=chat_id, **settings)
 
@@ -117,6 +117,7 @@ def check_move(store, chat, changes, *, moving_run=None):
     if any(r["status"] in ACTIVE and r["id"] != moving_run for r in store.items("run", chat_id=identifier)):
         raise Problem(409, "Wait for the active turn before changing this chat's project.")
     if destination != chat.get("project_id"):
+        changes["worktree"] = None
         if goals.open_goal(store, identifier):
             raise Problem(409, "Finish or cancel this chat's goal before moving it.")
         if goals.has_work(store, "tonight", identifier, {"scheduled", "queued"}):

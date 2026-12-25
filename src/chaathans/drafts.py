@@ -194,6 +194,7 @@ def create_draft(store, run, event):
         run_id=run["id"],
         **({"github_work": run["github_work"]} if run.get("github_work") else {}),
         **({"feedback_target": feedback_target} if feedback_target else {}),
+        **({"worktree": run["worktree"]} if run.get("worktree") else {}),
         status=proposal_status(store, run) if matches else "stale",
         path=path,
         base_sha256=base,
@@ -385,6 +386,13 @@ def issue_checkout_writable(store, run, project, pending):
     return True
 
 
+def verify_destination(store, proposal):
+    if proposal.get("feedback_target"):
+        github_drafts.require_checkout(store, proposal)
+    elif proposal.get("worktree"):
+        github_drafts.followup_project(store, proposal)
+
+
 def decide_draft(store, identifier, *, approve):
     proposal = store.get("approval", identifier)
     if proposal["status"] == ("approved" if approve else "rejected"):
@@ -398,11 +406,13 @@ def decide_draft(store, identifier, *, approve):
     writable = not check_issue or issue_checkout_writable(
         store, store.get("run", proposal["run_id"]), project, [proposal]
     )
-    if not approve and proposal.get("feedback_target") and not proposal.get("applying"):
+    if not approve and (proposal.get("feedback_target") or proposal.get("worktree")) and not proposal.get("applying"):
         return store.update("approval", identifier, status="rejected", decided_at=now())
     try:
         if proposal.get("feedback_target"):
             project = {**project, "path": str(github_drafts.require_checkout(store, proposal))}
+        elif proposal.get("worktree"):
+            project = github_drafts.followup_project(store, proposal)
         elif approve and proposal.get("github_work") and not check_issue:
             run = store.get("run", proposal["run_id"])
             if not matches_github_project(store, run, project):
@@ -419,7 +429,7 @@ def decide_draft(store, identifier, *, approve):
                 raise Problem(409, stale_reason)
             store.update("approval", identifier, applying=True,
                          result_sha256=digest(content) if content is not None else None,
-                         **({"applied_checkout": project["path"]} if proposal.get("feedback_target") else {}))
+                         **({"applied_checkout": project["path"]} if proposal.get("feedback_target") or proposal.get("worktree") else {}))
             if proposal.get("delete"):
                 if (
                     current is None
@@ -427,8 +437,7 @@ def decide_draft(store, identifier, *, approve):
                     or original(target) != current
                 ):
                     raise Problem(409, "The file changed during review.")
-                if proposal.get("feedback_target"):
-                    github_drafts.require_checkout(store, proposal)
+                verify_destination(store, proposal)
                 target.unlink()
                 return store.update(
                     "approval",
@@ -448,8 +457,7 @@ def decide_draft(store, identifier, *, approve):
                 if current is None:
                     if proposal.get("executable"):
                         os.chmod(staged, 0o700)
-                    if proposal.get("feedback_target"):
-                        github_drafts.require_checkout(store, proposal)
+                    verify_destination(store, proposal)
                     publish_new_file(staged, target)
                 else:
                     mode = stat.S_IMODE(target.stat().st_mode) & 0o777
@@ -462,8 +470,7 @@ def decide_draft(store, identifier, *, approve):
                         or ("base_execute_bits" in proposal and execute_bits(target) != proposal["base_execute_bits"])
                     ):
                         raise Problem(409, "The destination changed during review.")
-                    if proposal.get("feedback_target"):
-                        github_drafts.require_checkout(store, proposal)
+                    verify_destination(store, proposal)
                     os.replace(staged, target)
             finally:
                 Path(staged).unlink(missing_ok=True)

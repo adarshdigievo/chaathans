@@ -26,7 +26,9 @@ def test_issue_source_spends_its_budget_on_tracked_files(repo, monkeypatch):
 
     source, _ = pr_checks.issue_source({"path": str(repo)}, {}, "org/fixture")
     assert set(source) == {"a.py"}
-    assert source["a.py"]["text"] == "original\n"
+    # core.autocrlf may normalize the fixture on commit. Compare the exact blob.
+    committed = subprocess.check_output(["git", "-C", str(repo), "show", "HEAD:a.py"])
+    assert source["a.py"]["text"].encode("utf-8") == committed
 
     (repo / "a.py").write_text("local edits\n")
     source, _ = pr_checks.issue_source({"path": str(repo)}, {}, "org/fixture")
@@ -306,8 +308,15 @@ def test_feedback_apply_reuses_checkout_across_files_and_restart(repo, tmp_path,
     assert git(decoy, "status", "--porcelain") == ""
 
 
+def checkout_paths(porcelain):
+    return {Path(line.removeprefix("worktree ")).resolve() for line in porcelain.splitlines()
+            if line.startswith("worktree ")}
+
+
 def test_two_windows_applying_sibling_pr_drafts_share_one_checkout(repo, feedback_files):
     data, _, edits = feedback_files
+    # The fixture's ordinary project chat already owns a separate checkout.
+    before = checkout_paths(git(repo, "worktree", "list", "--porcelain"))
     with client(data) as http, ThreadPoolExecutor(max_workers=3) as windows:
         def approve(identifier):
             return post(http, f"/approvals/{identifier}/approve")
@@ -319,7 +328,8 @@ def test_two_windows_applying_sibling_pr_drafts_share_one_checkout(repo, feedbac
         assert checkout != repo
         assert (checkout / "a.py").read_text() == "fixed PR contents\n"
         assert (checkout / "test_a.py").read_text() == "fixed original test\n"
-    assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
+    assert checkout.resolve() not in before
+    assert checkout_paths(git(repo, "worktree", "list", "--porcelain")) == before | {checkout.resolve()}
 
 
 def test_pr_closes_while_preparing_worktree(repo, feedback_files, monkeypatch):
@@ -337,9 +347,10 @@ def test_pr_closes_while_preparing_worktree(repo, feedback_files, monkeypatch):
         store = http.app.state.host.store
         assert all(store.get("approval", identifier)["status"] == "stale" for identifier in edits.values())
     assert (repo / "a.py").read_text() == "original\n"
-    worktrees = [Path(line.removeprefix("worktree ")) for line in git(repo, "worktree", "list", "--porcelain").splitlines()
-                 if line.startswith("worktree ")]
-    reviewed, = [path for path in worktrees if path != repo]
+    before = checkout_paths(worktrees_before)
+    after = checkout_paths(git(repo, "worktree", "list", "--porcelain"))
+    assert before < after
+    reviewed, = after - before
     assert git(reviewed, "status", "--porcelain") == ""
     assert (reviewed / "a.py").read_text() == "PR contents\n"
 

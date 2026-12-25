@@ -248,7 +248,7 @@ export function WorkspaceBrowser({destination, defaultProfile = "private", reque
       <div className="actions"><button disabled={!selected} onClick={()=>void snapshot(selected).catch(e=>setError(asText(e)))}>Annotate element</button><button onClick={()=>setElements(null)}>Done</button></div>
     </> : <button onClick={()=>setElements(null)}>No named elements found · Close</button>}</div>}
     {image && <div className="browser-detail browser-review"><CaptureReview image={image} destination={destination} close={()=>setImage(null)}/></div>}
-    {destination.projectId && openProjectTerminal && <LocalPreviewRecovery key={destination.projectId} projectId={destination.projectId}
+    {destination.projectId && openProjectTerminal && <LocalPreviewRecovery key={destination.worktreeChatId || destination.projectId} projectId={destination.projectId} worktreeChatId={destination.worktreeChatId}
       url={local ? entry!.url : undefined} result={local && previewResult?.url === entry?.url ? previewResult?.result : undefined}
       retry={retryPreview} openTerminal={openProjectTerminal}/>}
     <div className="browser-page" hidden={!!image || !!nav.error || !!error}>

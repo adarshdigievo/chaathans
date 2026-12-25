@@ -2359,7 +2359,7 @@ test("global capture keeps the project draft and ignores repeated shortcuts duri
 });
 
 test.describe("local project preview recovery", () => {
-  async function setup(page:import("@playwright/test").Page, workspace:{url:string;dir:string}, failure:"refused"|"certificate"|"changed") {
+  async function setup(page:import("@playwright/test").Page, workspace:{url:string;dir:string}, failure:"refused"|"certificate"|"changed"|"worktree") {
     await page.addInitScript(failure => {
       const record = {starts:[] as string[],closed:[] as string[], revisions:0, lookups:0, ready:false};
       (window as any).previewFixture = record;
@@ -2371,11 +2371,13 @@ test.describe("local project preview recovery", () => {
           if (record.ready) return {ok:true};
           return {ok:false,unreachable:true,message:"Could not load this local site."};
         },
-        async projectDevScript() {
+        async projectDevScript(_id:string, chatId?:string) {
+          if (failure==="worktree" && chatId!==location.hash.split("id=")[1]) throw Error("Wrong script checkout");
           record.lookups++;
           return {command:"npm run dev",detail:record.revisions ? "node revised.mjs" : "node site.mjs",revision:"manifest-"+record.revisions};
         },
-        async startProjectDevShell(id:string, revision:string) {
+        async startProjectDevShell(id:string, revision:string, _cols:number, _rows:number, chatId?:string) {
+          if (failure==="worktree" && chatId!==location.hash.split("id=")[1]) throw Error("Wrong launch checkout");
           record.starts.push(id+"/"+revision);
           if (failure==="changed" && !record.revisions) {
             record.revisions++;
@@ -2391,14 +2393,28 @@ test.describe("local project preview recovery", () => {
     }, failure);
     await page.goto(workspace.url);
     const path=join(workspace.dir,"Local site"); await mkdir(path);
+    if (failure==="worktree") {
+      execFileSync("git",["-C",path,"init","-q"]);
+      execFileSync("git",["-C",path,"-c","user.name=Fixture","-c","user.email=fixture@example.test",
+        "-c","commit.gpgsign=false","commit","--allow-empty","-m","Initial"]);
+    }
     const project=await (await page.request.post(new URL("/api/projects",page.url()).href,{data:{path}})).json();
-    await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
+    if (failure==="worktree") {
+      const chat=await (await page.request.post(new URL("/api/chats",page.url()).href,{data:{project_id:project.id}})).json();
+      await page.goto(new URL("#/chat?id="+chat.id,workspace.url).href);
+      await page.reload();
+    } else await page.goto(new URL("#/project?project="+project.id,workspace.url).href);
     await page.getByRole("button",{name:"Open a surface",exact:true}).click();
     await page.getByRole("menuitem",{name:"Browser",exact:true}).click();
     const address=page.getByRole("textbox",{name:"Preview URL"});
     await address.fill("http://127.0.0.1:43129/"); await address.press("Enter");
     return project.id;
   }
+  test("chat preview checks the worktree at script lookup and launch", async({page,workspace})=>{
+    const id=await setup(page,workspace,"worktree");
+    await page.getByRole("button",{name:"Run npm run dev in project terminal"}).click({timeout:8000});
+    await expect.poll(()=>page.evaluate(()=>(window as any).previewFixture.starts)).toEqual([id+"/manifest-0"]);
+  });
   test("starts only the reviewed project command, retains its terminal and retries the browser", async({page,workspace})=>{
     const id=await setup(page,workspace,"refused");
     const start=page.getByRole("button",{name:"Run npm run dev in project terminal"});
@@ -4358,6 +4374,70 @@ test("recurring watch and digest links focus the exact run and return to their s
   await expect(earlier).toBeFocused();
   await page.goBack();
   await expect(assessment).toBeFocused();
+});
+
+test("file links and image previews stay in the chat checkout", async ({page, workspace}) => {
+  const folder = join(workspace.dir, "Chat source");
+  await mkdir(folder);
+  const git = (...args:string[]) => execFileSync("git", ["-C", folder, ...args]);
+  git("init", "-q");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.test","-c","commit.gpgsign=false",
+      "commit","--allow-empty","-m","Initial");
+  await page.goto(workspace.url);
+  const project = await (await page.request.post(new URL("/api/projects",page.url()).href,{data:{path:folder}})).json();
+  const chat = await (await page.request.post(new URL("/api/chats",page.url()).href,{data:{project_id:project.id}})).json();
+  const checkout = chat.worktree.path;
+  await writeFile(join(checkout,"rows.txt"),Array.from({length:1001},(_,i)=>"chat line "+(i+1)).join("\n"));
+  await writeFile(join(checkout,"README.md"),"[See figure](figure.png)");
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await writeFile(join(checkout,"figure.png"),Buffer.from(png,"base64"));
+  await writeFile(join(checkout,"linked.png"),Buffer.from(png,"base64"));
+  await writeFile(join(folder,"figure.png"),"different project contents");
+  const api = new URL("/api/",page.url()).href;
+  const message = await page.request.post(api+"chats/"+chat.id+"/messages", {
+    data:{content:"![Chat image](figure.png) [Open figure](linked.png)",provider:"test"}
+  });
+  expect(message.ok()).toBeTruthy();
+  await page.goto(workspace.url+"#/chat?id="+chat.id);
+  await page.reload();
+  const preview = page.getByRole("button",{name:"Preview Chat image"}).locator("img");
+  await expect(preview).toHaveAttribute("src",new RegExp("chat_id="+chat.id));
+  const linked = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/screenshot") && r.url().includes("linked.png"));
+  await page.getByRole("button",{name:"Open figure",exact:true}).click();
+  const opened = await linked;
+  expect(new URL(opened.url()).searchParams.get("chat_id")).toBe(chat.id);
+  expect(opened.ok()).toBeTruthy();
+  await page.request.patch(api+"projects/"+project.id,{data:{chat_worktrees:false}});
+  const shared = await (await page.request.post(api+"chats",{data:{project_id:project.id}})).json();
+  await writeFile(join(folder,"shared.png"),Buffer.from(png,"base64"));
+  await page.request.post(api+"chats/"+shared.id+"/messages",{data:{content:"![Shared image](shared.png)",provider:"test"}});
+  await page.goto(workspace.url+"#/chat?id="+shared.id);
+  await page.reload();
+  const sharedPreview = page.getByRole("button",{name:"Preview Shared image"}).locator("img");
+  await expect(sharedPreview).toHaveAttribute("src",/shared\.png/);
+  expect(await sharedPreview.getAttribute("src")).not.toContain("chat_id=");
+  const files = workspace.url+"#/files?project="+project.id+"&chat="+chat.id;
+  await page.goto(files+"&path=rows.txt&line=2");
+  const source = page.getByLabel("File contents");
+  await expect(source.locator("mark")).toHaveText("chat line 2");
+  await page.getByRole("link",{name:"Next lines"}).click();
+  await expect(source.locator("mark")).toHaveText("chat line 1001");
+  await page.getByRole("link",{name:"Previous lines"}).click();
+  await source.getByRole("link",{name:"Link to line 3",exact:true}).click();
+  await expect(source.locator("mark")).toHaveText("chat line 3");
+  const changes = () => page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/changes"));
+  const fromHeader = changes();
+  await page.getByRole("button",{name:"Open project diff",exact:true}).click();
+  expect(new URL((await fromHeader).url()).searchParams.get("chat_id")).toBe(chat.id);
+  const fromRoute = changes();
+  await page.goto(workspace.url+"#/changes?project="+project.id+"&chat="+chat.id);
+  expect(new URL((await fromRoute).url()).searchParams.get("chat_id")).toBe(chat.id);
+  await page.goto(files+"&path=README.md");
+  const image = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/screenshot"));
+  await page.getByRole("button",{name:"See figure"}).click();
+  const response = await image;
+  expect(new URL(response.url()).searchParams.get("chat_id")).toBe(chat.id);
+  expect(response.ok()).toBeTruthy();
 });
 
 test("large source previews keep line links bounded and open the cited page", async ({page,workspace}) => {

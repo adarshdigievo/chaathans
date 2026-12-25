@@ -77,6 +77,9 @@ class CommandCatalogs:
         if project and (project.get("file_edits") or host.preferences().get("file_edits")) == "review":
             return {"commands": [], "detail": "This project uses a private review copy."}
         if project:
+            if chat.get("worktree"):
+                from . import chat_worktrees
+                project = await chat_worktrees.for_chat(host.store, project, chat_id)
             work = Path(project["path"])
             if not work.is_dir():
                 return {"commands": [], "detail": "Open the project folder to load its commands."}
