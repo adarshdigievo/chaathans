@@ -64,19 +64,73 @@ function results(groups: Group[], query: string): Group[] {
   }).filter(group => group.items.length).sort((a, b) => b.score - a.score);
 }
 
-function highlight(value: string, query: string) {
-  const needle = query.trim();
+function messagePrefixes(value: string, needle: string) {
+  const foldWord = (text:string) => fold(text).replace(/ß/g, "ss");
+  const terms = (needle.match(/[\p{L}\p{N}]+/gu) ?? []).map(foldWord).filter(Boolean).sort((a,b) => b.length-a.length);
+  const hits: {index: number; 0: string}[] = [];
+  const missing = new Set(terms);
+  function matchPrefix(word: string, index: number, fallback = false) {
+    const folded = foldWord(word);
+    const term = terms.find(t => (!fallback || missing.has(t)) && folded.startsWith(t));
+    if (!term) return;
+    // Decomposition and case conversion can change the number of UTF-16 units.
+    let count = 0, end = index;
+    for (const point of word) {
+      count += foldWord(point).length;
+      end += point.length;
+      if (count >= term.length) break;
+    }
+    if (fallback && hits.some(hit => index < hit.index + hit[0].length && end > hit.index)) return;
+    hits.push({index, 0: value.slice(index, end)});
+    for (const prefix of missing) if (term.startsWith(prefix)) missing.delete(prefix);
+  }
+  const words = Array.from(value.matchAll(/[\p{L}\p{N}\p{M}]+/gu));
+  for (const word of words) matchPrefix(word[0], word.index);
+  if (!missing.size) return hits;
+  // SQLite unicode61 can split a word after a combining mark. NFC can
+  // hide that boundary inside one character, as in decomposed kana.
+  // Only use these extra starts for terms that still need a match.
+  for (const word of words) {
+    let offset = 0;
+    for (const point of word[0]) {
+      offset += point.length;
+      if (/\p{M}$/u.test(point.normalize("NFD"))) {
+        matchPrefix(word[0].slice(offset), word.index + offset, true);
+      }
+    }
+  }
+  return hits.sort((a,b) => a.index - b.index);
+}
+
+function highlight(value: string, query: string, message = false): React.ReactNode {
+  const needle = query.trim().normalize("NFC");
+  value = value.normalize("NFC");
   if (!needle) return value;
   // Match against the original string. Lowercasing can change UTF-16 offsets.
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Message search matches word prefixes. Other destinations allow substrings.
+  const boundary = message ? "(?<![\\p{L}\\p{N}\\p{M}])" : "";
+  const literalHits = Array.from(value.matchAll(new RegExp(boundary + literal, "giu")));
+  const hits = message && !literalHits.length ? messagePrefixes(value,needle) : literalHits;
+  const first = message && hits[0]?.index ? hits.shift() : undefined;
   const parts = [];
-  let offset = 0;
-  for (const match of value.matchAll(new RegExp(literal, "giu"))) {
+  let offset = first ? first.index + first[0].length : 0;
+  for (const match of hits) {
     const i = match.index;
-    parts.push(value.slice(offset, i), <mark key={i}>{match[0]}</mark>);
+    parts.push(value.slice(offset, i));
+    parts.push(<mark key={i}>{match[0]}</mark>);
     offset = i + match[0].length;
   }
-  return [...parts,value.slice(offset)];
+  parts.push(value.slice(offset));
+  if (!first) return parts;
+  // Let either side shrink only when needed. Keep the first hit in view.
+  const prefix = value.slice(0, first.index);
+  const context = prefix.trimEnd();
+  return <span className="message-match">
+    <span className="match-context"><bdi>{context}</bdi></span>
+    <span className="match-hit">{prefix.slice(context.length)}<mark>{first[0]}</mark></span>
+    <span className="match-tail">{parts}</span>
+  </span>;
 }
 
 export function CommandPalette({ projects, chats, go, digestEnabled, githubWatcherEnabled, openProject, openSettings, close }: {
@@ -166,7 +220,7 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
           {group.items.map(item => <button key={item.key} id={id(item)} role="option" type="button" tabIndex={-1}
             title={item.scope ? item.title + " · " + item.scope : item.title} aria-selected={item.key === active?.key} onMouseDown={e => e.preventDefault()}
             onPointerMove={e => { if (e.pointerType === "mouse") setSelected(item.key); }} onClick={() => choose(item)}>
-            <item.icon aria-hidden="true"/><span>{highlight(item.title,query)}</span>
+            <item.icon aria-hidden="true"/><span>{highlight(item.title,query,!!item.route && item.route.view === "chat" && !!item.route.message)}</span>
             {item.scope && <small>{highlight(item.scope,query)}</small>}
           </button>)}
         </div>)}

@@ -3471,6 +3471,96 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
 test.describe("Message search", () => {
   test.use({fixtureAgent: true});
+  test("message results show the search term on a phone even after a long identifier", async ({page,workspace}) => {
+    await page.setViewportSize({width: 375, height: 740});
+    await page.goto(workspace.url);
+    const api = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(api, {data: {title: "Cafe\u0301 notes"}})).json();
+    const other = await (await page.request.post(api, {data: {title: "Preflight"}})).json();
+    const short = await page.request.post(api + "/" + other.id + "/messages",
+      {data:{content:"The full prefix should be visible before flightcheck."}});
+    expect(short.ok()).toBeTruthy();
+    const content = "x".repeat(400) + " deployment passed. Check the résumé.";
+    const response = await page.request.post(api + "/" + chat.id + "/messages", {data: {content}});
+    expect(response.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByRole("button",{name:"Show navigation"}).click();
+    await page.getByRole("button",{name:/^Search/}).first().click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const input = dialog.getByRole("combobox");
+    await input.fill("Cafe\u0301");
+    await expect(dialog.getByRole("group",{name:"Chats"}).locator("mark")).toHaveText("Café");
+    await input.fill("resume");
+    const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option");
+    await expect(option.locator("mark")).toHaveText("résumé");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("re\u0301sume\u0301");
+    await expect(option.locator("mark")).toHaveText("résumé");
+    await page.setViewportSize({width:1180, height:800});
+    await input.fill("flightcheck");
+    await expect(option.locator("mark")).toHaveText("flightcheck");
+    const context = option.locator(".match-context");
+    expect(await context.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await page.setViewportSize({width:375, height:740});
+    await input.fill("deployment");
+    const match = option.locator("mark").first();
+    await expect(match).toHaveText("deployment");
+    await expect(match).toBeInViewport({ratio: 1});
+    await input.press("Enter");
+    await expect(page.locator("[data-message-id]").filter({hasText: "deployment"}).first()).toBeFocused();
+  });
+
+  test("message highlighting uses word starts and nonadjacent query prefixes", async ({page,workspace}) => {
+    await page.setViewportSize({width:375, height:740});
+    await page.goto(workspace.url);
+    const api = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(api, {data:{title:"Release checklist"}})).json();
+    const content = "predeployment " + "x".repeat(150) + " deployment passed. alpha beta";
+    const response = await page.request.post(api + "/" + chat.id + "/messages", {data:{content}});
+    expect(response.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByRole("button",{name:"Show navigation"}).click();
+    await page.getByRole("button",{name:/^Search/}).first().click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const input = dialog.getByRole("combobox");
+    const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option").first();
+    await input.fill("deployment");
+    await expect(option.locator("mark")).toHaveText(["deployment"]);
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("bet alp");
+    await expect(option.locator("mark")).toHaveText(["alp","bet"]);
+    await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
+    await expect(option.locator("mark").last()).toBeInViewport({ratio:1});
+    // A portable index can return folded matches the platform FTS tokenizer cannot.
+    await page.route("**/api/search/messages*", route => route.fulfill({json:[{
+      message_id:"unicode",chat_id:chat.id,chat_title:"Release checklist",role:"user",
+      snippet:"x".repeat(150)+" Straße test\u0332ing beta",
+    }]}));
+    await input.fill("strasse");
+    await expect(option.locator("mark")).toHaveText("Straße");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("testing");
+    await expect(option.locator("mark")).toHaveText("test\u0332ing");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    // SQLite unicode61 can start a token after a combining mark. A long
+    // excerpt can also arrive with the kana already normalized to NFC.
+    await input.fill("ing");
+    await expect(option.locator("mark")).toHaveText("ing");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    for (const query of ["ing beta", "beta ing"]) {
+      await input.fill(query);
+      await expect(option.locator("mark")).toHaveText(["ing", "beta"]);
+      await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
+    }
+    await page.route("**/api/search/messages*", route => route.fulfill({json:[{
+      message_id:"kana",chat_id:chat.id,chat_title:"Release checklist",role:"user",
+      snippet:"x".repeat(150)+" ガイド.txt",
+    }]}));
+    await input.fill("イト");
+    await expect(option.locator("mark")).toHaveText("イド");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+  });
+
   test("message search drops stale results and keyboard selection focuses the matching passage", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
