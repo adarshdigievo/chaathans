@@ -44,6 +44,9 @@ jobs:
         run: node --test desktop/test/window-bounds.test.cjs
       - name: Check managed project folders on the native filesystem
         run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
+      - name: Check SDK cleanup after the usage wrapper exits
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/test_footer_allowance.py -k probe_stops_group
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py
@@ -135,6 +138,8 @@ jobs:
       - run: npm ci --prefix agents --omit=optional --ignore-scripts
       - run: >-
           uv run --locked pytest -q tests/test_windows_data.py tests/test_acp_toolchains.py
+          tests/test_footer_allowance.py
+          tests/test_provider_signin.py::test_slow_codex_login_probe_is_shared_only_for_unchanged_install_and_login
           tests/test_github_approval_feedback.py tests/test_action_terminal.py
           tests/test_sidebar_terminal.py tests/test_desktop_terminal.py tests/test_experiment_file_batch.py
           tests/test_experiment_checkout_decisions.py tests/test_github_watch_drafts.py

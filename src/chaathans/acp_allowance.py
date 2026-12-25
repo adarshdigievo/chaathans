@@ -6,6 +6,7 @@ import json
 import math
 import os
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -13,6 +14,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import __version__
+from .acp_transport import process_group, stop_process_group
 
 
 def event(provider, windows, source):
@@ -205,7 +207,6 @@ def github_subscription(gh, login, directory, env):
 async def copilot_quota(cli, directory):
     from . import copilot_adapter
     from .agent_runtime import executable
-    from .acp_transport import process_group
 
     argv, env, opts = copilot_adapter.launch(cli, directory, directory)
     argv[argv.index("--acp")] = "--headless"
@@ -259,6 +260,300 @@ async def copilot_quota(cli, directory):
             await process.wait()
 
 
+def probe_records():
+    local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    # The desktop migrator must be able to publish ChaathansData atomically.
+    return local / ".Chaathans-usage-probes"
+
+
+def record_stage(pending, stage):
+    # A redirected login can disappear before the next launch. Persist only
+    # the location and filesystem identity of our new, empty directory.
+    from .windows_data import check_path
+
+    records = probe_records()
+    records.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_path(records)
+    info = check_path(pending)
+    if not info.st_ino or not stage.is_absolute() or len(stage.drive) != 2:
+        raise RuntimeError("The usage directory has no stable file ID.")
+    record = json.dumps([str(stage), info.st_dev, info.st_ino]).encode()
+    if len(record) > 32768:
+        raise RuntimeError("The usage directory path is too long to recover.")
+    with tempfile.NamedTemporaryFile(dir=records, suffix=".pending", delete=False) as file:
+        name = Path(file.name)
+        file.write(record)
+        file.flush()
+        os.fsync(file.fileno())
+    ticket = name.with_suffix(".json")
+    name.rename(ticket)
+    return ticket
+
+
+def registered_stages():
+    from .windows_data import check_path
+
+    records = probe_records()
+    with contextlib.suppress(OSError, RuntimeError):
+        check_path(records)
+        for ticket in records.glob("*.json"):
+            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError, OverflowError):
+                info = check_path(ticket)
+                if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or info.st_size > 32768:
+                    continue
+                name, device, inode = json.loads(ticket.read_bytes())
+                if not isinstance(name, str) or type(device) is not int or type(inode) is not int or not inode:
+                    continue
+                stage = Path(name)
+                if (stage.is_absolute() and len(stage.drive) == 2 and ".." not in stage.parts
+                        and stage.name == "probe" and stage.parent.name == ".chaathans-usage"):
+                    yield ticket, stage, (device, inode)
+
+
+def clear_probe(stage):
+    from .windows_data import check_path, remove_stage
+
+    for entry in stage.iterdir():
+        if stat.S_ISDIR(check_path(entry).st_mode):
+            remove_stage(entry)
+        else:
+            unlink_probe_file(entry)
+
+
+def delete_probe(stage, expected, *, recovery=False):
+    from .windows_data import check_path
+    from .windows_probe import pinned_directory
+
+    check_path(stage.parent)
+    with pinned_directory(stage) as opened:
+        info = check_path(stage)
+        if (not stat.S_ISDIR(opened.st_mode) or not os.path.samestat(opened, info)
+                or (opened.st_dev, opened.st_ino) != expected):
+            raise RuntimeError("The recorded usage directory was replaced.")
+        if recovery:
+            # Preserve other files on sign-out. A nonempty directory keeps
+            # its ticket until the next regular probe can reclaim it.
+            unlink_probe_file(stage / "auth.json")
+        else:
+            clear_probe(stage)
+
+
+def remove_registered_stage(stage):
+    # Caller holds the lease. Select the matching record again on each retry.
+    from .windows_data import check_path
+
+    for ticket, folder, identity in registered_stages():
+        if folder == stage:
+            check_path(stage.parent)
+            current = stage.lstat()
+            if identity == (current.st_dev, current.st_ino):
+                delete_probe(stage, identity)
+                ticket.unlink(missing_ok=True)
+                return
+    raise RuntimeError("Cannot verify the existing usage directory.")
+
+
+def unlink_probe_file(path):
+    from .windows_data import check_path
+
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        info = check_path(path)
+        # A read-only hard link protects the original login, too. Only a
+        # private file left behind after login rotation can be made writable.
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+            raise
+        path.chmod(info.st_mode | stat.S_IWRITE)
+        path.unlink()
+
+
+@contextlib.contextmanager
+def windows_probe_path(parent, *, expected=None):
+    if parent is None:
+        yield tempfile.mkdtemp(prefix="chaathans-allowance-")
+        return
+    from .store import lock_workspace
+    from .windows_data import check_path, remove_stage
+
+    # One recovery slot per resolved login directory. The lease is separate
+    # from the CLI home so a crash releases it without losing the marker.
+    root = parent / ".chaathans-usage"
+    marker = root / "owner"
+    stage = root / "probe"
+    signature = b"Chaathans Codex usage v1"
+    # A redirected volume may be offline. Let missing paths fail recovery
+    # so the caller keeps its record until the slot can be inspected.
+    if expected is None and not root.exists():
+        # Only publish a fully marked slot. Windows rename cannot overwrite
+        # another host's directory if it wins the race.
+        pending = Path(tempfile.mkdtemp(prefix=".chaathans-usage-init-", dir=parent))
+        try:
+            with (pending / "owner").open("xb") as stream:
+                stream.write(signature)
+                stream.flush()
+                os.fsync(stream.fileno())
+            pending.rename(root)
+        except FileExistsError:
+            remove_stage(pending)
+        except BaseException:
+            remove_stage(pending)
+            raise
+    check_path(root)
+    if check_path(marker).st_nlink != 1:
+        raise RuntimeError("Unexpected usage probe marker.")
+    with marker.open("r+b") as lease:
+        lock_workspace(lease)
+        if lease.read(len(signature) + 1) != signature:
+            raise RuntimeError("Unknown usage probe marker.")
+        if expected is not None:
+            delete_probe(stage, expected, recovery=True)
+            yield None
+            return
+        if stage.exists():
+            remove_registered_stage(stage)
+        # Register the final path with the empty directory's stable file ID
+        # before exposing it. A crash before publication can only strand an
+        # empty, uniquely named directory, never an unregistered probe.
+        pending = Path(tempfile.mkdtemp(prefix="probe-init-", dir=root))
+        try:
+            ticket = record_stage(pending, stage)
+            try:
+                pending.rename(stage)
+            except OSError:
+                ticket.unlink(missing_ok=True)
+                raise
+        except BaseException:
+            with contextlib.suppress(OSError):
+                pending.rmdir()
+            raise
+        yield str(stage)
+
+
+def recover_windows_probe():
+    # The login may have moved or disappeared. Only the exact recorded slot
+    # under its original owner lease is eligible for recovery.
+    for ticket, stage, identity in registered_stages():
+        with contextlib.suppress(OSError, RuntimeError):
+            with windows_probe_path(stage.parent.parent, expected=identity):
+                pass
+            ticket.unlink(missing_ok=True)
+
+
+def windows_login(auth_file):
+    if not auth_file.is_file():
+        recover_windows_probe()
+        return None
+    resolved = auth_file.resolve(strict=True)
+    if resolved.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+        recover_windows_probe()
+        return None
+    return resolved
+
+
+@contextlib.asynccontextmanager
+async def probe_directory(parent):
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="chaathans-allowance-") as tmp:
+            yield tmp
+        return
+    from .windows_data import remove_stage
+
+    # TemporaryDirectory can chmod the target of a hard link during cleanup.
+    remove_directory = remove_registered_stage if parent is not None else remove_stage
+
+    async def remove(tmp):
+        # Job termination can briefly leave the last child's cwd locked.
+        for delay in (0.01, 0.03, 0.1, 0.25, 0.5):
+            try:
+                await asyncio.to_thread(remove_directory, Path(tmp))
+                return
+            except OSError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 145):
+                    raise
+                await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(remove_directory, Path(tmp))
+        except PermissionError:
+            # A login made read-only during the query protects both names.
+            # Keep the recovery record and never chmod the owner's file.
+            def protected_login():
+                from .windows_data import check_path
+                info = check_path(Path(tmp) / "auth.json")
+                return info.st_nlink > 1 and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+
+            if parent is None or not await asyncio.to_thread(protected_login):
+                raise
+
+    # Shield entry too. Cancellation must not release the lease while a
+    # background operation is still publishing or cleaning the slot.
+    stack = contextlib.ExitStack()
+    tmp = None
+
+    async def enter():
+        nonlocal tmp
+        tmp = await asyncio.to_thread(stack.enter_context, windows_probe_path(parent))
+
+    async def close():
+        try:
+            if tmp is not None:
+                await remove(tmp)
+        finally:
+            await asyncio.to_thread(stack.close)
+
+    try:
+        await finish_cleanup(enter())
+        yield tmp
+    finally:
+        await finish_cleanup(close())
+
+
+async def stop_probe(process, job=None):
+    if job is not None:
+        from . import windows_probe
+        windows_probe.close(job)
+    if stdin := getattr(process, "stdin", None):
+        with contextlib.suppress(OSError):
+            stdin.close()
+
+    async def discard_output():
+        # An oversized response can pause the pipe. asyncio may then keep
+        # wait() pending even after the OS has terminated the entire job.
+        if process.stdout is not None:
+            try:
+                async with asyncio.timeout(2):
+                    while await process.stdout.read(65536):
+                        pass
+            except (TimeoutError, OSError):
+                # An unrelated descendant can retain a writer after the
+                # process group exits. StreamReader has no public close().
+                transport = getattr(process.stdout, "_transport", None)
+                if transport is not None:
+                    transport.close()
+
+    async def reap():
+        stop = process.wait() if job is not None else stop_process_group(process)
+        await asyncio.gather(stop, discard_output())
+
+    await finish_cleanup(reap())
+
+
+async def finish_cleanup(operation):
+    teardown = asyncio.create_task(operation)
+    # The outer usage timeout can fire while the CLI is already shutting down.
+    # Keep the directory alive until the child has actually been reaped.
+    cancelled = None
+    while not teardown.done():
+        try:
+            await asyncio.shield(teardown)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    teardown.result()
+    if cancelled is not None:
+        raise cancelled
+
+
 async def inspect(provider, cli, node, agents, env, auth_file):
     if provider == "copilot":
         with tempfile.TemporaryDirectory(prefix="chaathans-quota-") as tmp:
@@ -267,13 +562,25 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                     return await copilot_quota(cli, Path(tmp))
             except (OSError, ValueError, KeyError, RuntimeError, EOFError, asyncio.LimitOverrunError, TimeoutError):
                 return None
-    if not cli or provider not in ("claude", "codex") or os.name != "posix":
+    if not cli or provider not in ("claude", "codex") or os.name not in ("nt", "posix"):
         return None
-    with tempfile.TemporaryDirectory(prefix="chaathans-allowance-") as tmp:
+    if provider == "codex" and os.name != "nt" and not auth_file.is_file():
+        return None
+    # Windows hard links work without Developer Mode and must stay on the
+    # same volume as the login, even when TEMP points to another drive.
+    parent = None
+    if provider == "codex" and os.name == "nt":
+        auth_file = await asyncio.to_thread(windows_login, auth_file)
+        if auth_file is None:
+            return None
+        parent = auth_file.parent
+    async with probe_directory(parent) as tmp:
         if provider == "codex":
-            if not auth_file.is_file():
-                return None
-            (Path(tmp) / "auth.json").symlink_to(auth_file.absolute())
+            link = Path(tmp) / "auth.json"
+            if os.name == "nt":
+                await finish_cleanup(asyncio.to_thread(link.hardlink_to, auth_file))
+            else:
+                link.symlink_to(auth_file.absolute())
             env.update(CODEX_HOME=tmp, HOME=tmp)
             argv = [cli, "app-server", "--listen", "stdio://"]
         else:
@@ -284,7 +591,11 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                 str(agents),
                 cli,
             ]
-        process = None
+        process = job = None
+        launch = process_group()
+        if os.name == "nt":
+            from . import windows_probe
+            launch["creationflags"] |= windows_probe.CREATE_SUSPENDED
         try:
             async with asyncio.timeout(12):
                 process = await asyncio.create_subprocess_exec(
@@ -294,8 +605,10 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                     stdin=-1,
                     stdout=-1,
                     stderr=-3,
-                    start_new_session=True,
+                    **launch,
                 )
+                if os.name == "nt":
+                    job = windows_probe.start(process.pid)
                 if provider == "claude":
                     process.stdin.close()
                     stdout = bytearray()
@@ -339,7 +652,5 @@ async def inspect(provider, cli, node, agents, env, auth_file):
         except (OSError, ValueError, TypeError, TimeoutError, KeyError):
             return None
         finally:
-            if process and process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+            if process and (os.name == "posix" or job is not None or process.returncode is None):
+                await stop_probe(process, job)
