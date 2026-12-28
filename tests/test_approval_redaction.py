@@ -1224,32 +1224,81 @@ def test_mode_widened_while_prompt_waits_for_write_lock(tmp_path):
     asyncio.run(run())
 
 
-def test_permission_replacement_withdraws_cached_inputs_until_refreshed(tmp_path):
+@pytest.mark.parametrize("review", [False, True], ids=["scheduled_report", "review_format"])
+def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
     async def run():
-        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session = Session("copilot", tmp_path / "project", tmp_path, not review, review, {})
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id = "s"
+        session.hello = {}
+        session.steering = False
+        replies = []
+
+        async def read(tool_id, **fields):
+            reply = await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {"toolCallId": tool_id, "kind": "read", **fields},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+            return reply["outcome"]["outcome"]
+
+        async def request(method, params, *, timeout):
+            assert method == "session/prompt"
+            if not replies:
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "cached", "kind": "read", "rawInput": {"path": "."},
+                }})
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "finished", "status": "completed",
+                }})
+            replies.append((await read("cached"), await read("finished", rawInput={"path": "."})))
+            return {"stopReason": "end_turn"}
+
+        session.conn = SimpleNamespace(request=request, prompt_open=True)
+        await session.turn("Report", None, None, AsyncMock(), None, None, False, scheduled_report=not review)
+        assert replies == [("selected", "cancelled"), ("cancelled", "selected")]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider, cached, inline", [
+    ("claude", {"rawInput": {"file_path": "notes", "content": "old"}},
+     {"rawInput": {"file_path": "other", "content": "new"}}),
+    ("codex", {"content": [{"type": "diff", "path": "notes", "newText": "old"}]},
+     {"content": [{"type": "diff", "path": "notes", "newText": "new"}]}),
+])
+def test_permission_replacement_withdraws_cached_inputs_until_refreshed(tmp_path, provider, cached, inline):
+    async def run():
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.work = tmp_path
         session.id = "s"
         session.emit = AsyncMock()
         session.ask = AsyncMock(return_value={"option": "ok"})
         call = {"toolCallId": "t", "kind": "edit", "title": "Write File"}
         params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
-        update = {**call, "sessionUpdate": "tool_call", "rawInput": {"file_path": "notes", "content": "old"}}
+        update = {**call, "sessionUpdate": "tool_call", **cached}
         await session.notify("session/update", {"sessionId": "s", "update": update})
         initial = await session.handle_request("session/request_permission", params)
         assert initial.still_allowed()
-        replacement = {**call, "rawInput": {"file_path": "other", "content": "new"}}
+        replacement = {**call, **inline}
         fresh = await session.handle_request("session/request_permission", {**params, "toolCall": replacement})
         assert fresh.still_allowed() and not initial.still_allowed()
+        preview = session.ask.await_args.args[0]["tool"]["input"]
+        assert '"new"' in preview and '"old"' not in preview
         await session.notify("session/update", {"sessionId": "s", "update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress",
         }})
         omitted = await session.handle_request("session/request_permission", params)
         assert omitted["outcome"]["outcome"] == "cancelled"
+        assert not fresh.still_allowed()
         assert session.ask.await_count == 2
+        repeated = await session.handle_request("session/request_permission", {**params, "toolCall": replacement})
+        assert repeated.still_allowed()
         await session.notify("session/update", {"sessionId": "s", "update": {
             **replacement, "sessionUpdate": "tool_call_update",
         }})
         assert (await session.handle_request("session/request_permission", params)).still_allowed()
+        assert session.ask.await_args.args[0]["tool"]["input"] == preview
 
     asyncio.run(run())
 

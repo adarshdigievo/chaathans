@@ -1583,6 +1583,9 @@ class Session:
 
     async def request_prompt(self, blocks):
         self.check_prompt_permissions()
+        # Report and review retries can reuse call IDs within the same turn.
+        self.tool_calls.clear()
+        self.permission_evidence.clear()
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
@@ -1953,8 +1956,8 @@ class Session:
         # The private patch policy treats explicit empty or non-diff content
         # as a withdrawal. Only an omitted field can reuse the previous patch.
         # A replacement also invalidates implicit reuse on subsequent requests.
-        # Only a tool update can refresh the cache. Keep the owner preview
-        # separate so the foreground fallback still shows the original diff.
+        # The owner preview can still fall back on empty or non-diff content
+        # unless an inline patch superseded it.
         if "content" in call and snapshot(inline) != snapshot(prior.get("content")):
             tracked["_patch_withdrawn"] = True
         cached_patch = None if tracked.get("_patch_withdrawn") else prior.get("content")
@@ -1965,7 +1968,7 @@ class Session:
         # Once a request replaces a cached input, an omitted field cannot
         # silently revert to the old action. Only a tool update refreshes it.
         stale = tracked.setdefault("_superseded", set())
-        for key in ("rawInput", "title", "kind", "name", "locations"):
+        for key in ("rawInput", "title", "kind", "name", "locations", "content"):
             if key in requested and key in prior and snapshot(requested[key]) != snapshot(prior[key]):
                 stale.add(key)
         if stale.difference(requested):
@@ -2717,8 +2720,6 @@ class Session:
             await emit({"type": "available_commands", "commands": self.commands})
         self.reset_response_text()
         self.usage = {}
-        self.tool_calls.clear()
-        self.permission_evidence.clear()
         self.refused_operations.clear()
         self.tool_activity.clear()
         self.last_plan = None
