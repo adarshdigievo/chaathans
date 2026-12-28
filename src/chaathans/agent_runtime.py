@@ -27,7 +27,7 @@ from .native_sessions import claude_history, list_native_sessions as list_native
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
-    Connection, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
+    PERMISSION_WITHDRAWN, Connection, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1015,15 +1015,20 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
 def permission_fields(call):
     """Values supplied by this frame, excluding progress and display metadata."""
     values = {k: call[k] for k in ("title", "rawInput", "kind", "name", "locations") if k in call}
-    meta = call.get("_meta", {})
-    claude = meta.get("claudeCode", {}) if isinstance(meta, dict) else None
-    if not isinstance(claude, dict) or not isinstance(claude.get("mcpServer", {}), dict):
+    meta = call.get("_meta")
+    if meta is None:
+        return values
+    claude = meta.get("claudeCode") if isinstance(meta, dict) else None
+    if (not isinstance(meta, dict) or (claude is not None and not isinstance(claude, dict))
+            or (claude and claude.get("mcpServer") is not None and not isinstance(claude["mcpServer"], dict))):
         # Extension data must not abort the reader or authorize a tool with
         # ambiguous identity. Continue delivering the progress notification.
         values["conflicting_identity"] = True
         return values
+    if "is_mcp_tool_call" in meta:
+        values["mcp"] = meta["is_mcp_tool_call"]
     if claude:
-        if "mcpServer" in claude:
+        if claude.get("mcpServer") is not None:
             values["server"] = claude["mcpServer"].get("name")
         if "toolName" in claude:
             native, reported = claude["toolName"], values.get("name")
@@ -1688,6 +1693,10 @@ class Session:
             # different value is a change, even if the cache looks identical.
             evidence.update(values)
             evidence.setdefault("_versions", {}).update({key: object() for key in values})
+            # A withdrawn preview stays withdrawn for this decision, even
+            # if the provider restores the previous value before the write.
+            for recheck in tuple(evidence.get("_guards", ())):
+                recheck()
             from .browser_evidence import tool_images
 
             event, evidence = observe_tool(update, self.id, self.terminals)
@@ -1784,18 +1793,35 @@ class Session:
 
         # notify() replaces these fields as complete JSON values. Ignore
         # progress-only updates, but never approve changed permission evidence.
-        fields = ("title", "kind", "name", "rawInput", "content", "locations", "server")
+        fields = ("title", "kind", "name", "rawInput", "content", "locations", "server", "mcp")
 
         def snapshot(value):
             # JSON distinguishes booleans from numbers even when Python's == does not.
             return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
-        tracked = self.permission_evidence.get(tool_id, {})
+        tracked = self.permission_evidence.setdefault(tool_id, {})
         versions = tracked.get("_versions", {}).copy()
         before = {key: snapshot(tracked.get(key, prior.get(key))) for key in fields}
         requested = permission_fields(call)
         if requested.get("conflicting_identity"):
             return denied
+        # Never turn a cached remote call into a native one by omitting
+        # its marker on the permission request. Require explicit authority.
+        claude = ((call.get("_meta") or {}).get("claudeCode") or {}).copy()
+        if claude.get("mcpServer") is None:
+            claude.pop("mcpServer", None)
+        server = tracked.get("server", prior.get("server"))
+        if server and server != requested.get("server"):
+            return denied
+        meta = params.get("_meta")
+        if meta is not None and not isinstance(meta, dict):
+            return denied
+        mcp = (meta or {}).get("is_mcp_tool_approval") is True
+        if self.provider == "codex":
+            if ((tracked.get("mcp") is True and not mcp)
+                    or ("mcp" in requested and requested["mcp"] is not mcp)):
+                return denied
+            requested["mcp"] = mcp
         for key in ("title", "kind", "name"):
             if not requested.get(key):
                 requested.pop(key, None)
@@ -1807,7 +1833,7 @@ class Session:
         expected = {**before, **{key: snapshot(value) for key, value in requested.items()}}
         owner = self.ask
 
-        def still_allowed():
+        def matches_evidence():
             current = {**self.tool_calls.get(tool_id, {}), **self.permission_evidence.get(tool_id, {})}
             if (self.emit is None or self.id != params.get("sessionId") or self.ask is not owner
                     or self.permissions_widened or current.get("redacted")):
@@ -1820,6 +1846,20 @@ class Session:
 
         if isinstance(params, RedactedTool) or prior.get("redacted"):
             return denied
+        withdrawn = False
+        dialog = None
+
+        def still_allowed():
+            nonlocal withdrawn
+            if not withdrawn and not matches_evidence():
+                withdrawn = True
+                if dialog is not None and dialog is not asyncio.current_task():
+                    dialog.cancel(PERMISSION_WITHDRAWN)
+            return not withdrawn
+
+        # The handler and then the outbound grant own this check. Drop it
+        # automatically after the reply is written or the request is denied.
+        tracked.setdefault("_guards", weakref.WeakSet()).add(still_allowed)
         grant_once = PermissionGrant(once, still_allowed) if once else denied
         if self.worker:
             return grant_once
@@ -1827,15 +1867,13 @@ class Session:
             for server in self.extensions.get("mcp_servers", []):
                 for tool in server.get("enabled_tools", []):
                     name = server["name"]
-                    meta = call.get("_meta", {}).get("claudeCode", {})
-                    if (self.provider == "claude" and meta.get("mcpServer", {}).get("name") == name
-                            and meta.get("toolName") in {tool, f"mcp__{name}__{tool}"}):
+                    if (self.provider == "claude" and claude.get("mcpServer", {}).get("name") == name
+                            and claude.get("toolName") in {tool, f"mcp__{name}__{tool}"}):
                         return grant_once
-                    if (self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+                    if (self.provider == "codex" and mcp
                             and call.get("title") == f"mcp.{name}.{tool}"):
                         return grant_once
         names = {server["name"] for server in self.extensions.get("mcp_servers", [])}
-        claude = call.get("_meta", {}).get("claudeCode", {})
         title = call.get("title") or prior.get("title") or ""
         raw = call.get("rawInput", prior.get("rawInput"))
         kind = call.get("kind") or prior.get("kind")
@@ -1847,14 +1885,14 @@ class Session:
                 and self.work.resolve(strict=True) == self.work and (self.background or self.review)):
             private = True
         if (self.provider == "codex" and self.review and self.extensions.get("frozen_review") and tool_id
-                and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+                and mcp
                 and (title == "mcp.chaathans-workspace.read_review_file" or
                      self.extensions.get("verified_pr_source") and self.extensions.get("pr_tests")
                      and title in {"mcp.chaathans-workspace.read_pr_file", "mcp.chaathans-workspace.run_pr_tests"})):
             return grant_once
         if (kind == "read" and tool_id and isinstance(raw, dict)
                 and not raw.keys() - {"file_path", "path", "offset", "limit", "view_range"}
-                and not claude.get("mcpServer") and not params.get("_meta", {}).get("is_mcp_tool_approval")):
+                and not claude.get("mcpServer") and not mcp):
             filename = raw.get("file_path") or raw.get("path")
             if isinstance(filename, str) and self.work is not None:
                 path = self.work / filename
@@ -1878,11 +1916,11 @@ class Session:
             if (self.provider == "claude" and claude.get("mcpServer", {}).get("name") == "chaathans-workspace"
                     and claude.get("toolName") in {"run_pr_tests", "read_pr_file", "mcp__chaathans-workspace__read_pr_file", "mcp__chaathans-workspace__run_pr_tests"}):
                 return grant_once
-            if (self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            if (self.provider == "codex" and mcp
                     and title in {"mcp.chaathans-workspace.run_pr_tests", "mcp.chaathans-workspace.read_pr_file"}):
                 return grant_once
         if self.extensions.get("task_workspace") and not (self.review or self.planning) and tool_id and (
-            self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            self.provider == "codex" and mcp
             and title == "mcp.chaathans-workspace.task_workspace" or self.provider == "claude"
             and claude.get("mcpServer", {}).get("name") == "chaathans-workspace"
             and claude.get("toolName") in {"task_workspace", "mcp__chaathans-workspace__task_workspace"}
@@ -1902,7 +1940,7 @@ class Session:
             elif self.provider == "claude" and claude.get("mcpServer", {}).get("name") == "chaathans-workspace":
                 if claude.get("toolName") in ("run_experiment_command","mcp__chaathans-workspace__run_experiment_command"):
                     command = raw
-            elif (self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            elif (self.provider == "codex" and mcp
                   and title == "mcp.chaathans-workspace.run_experiment_command"):
                 command = raw
             return grant_once if private and tool_id and self.valid_command(self.command_arguments(command)) else denied
@@ -1927,7 +1965,7 @@ class Session:
         auto_copy = self.maintainer_experiment or self.scheduled_workspace or (not self.background and self.extensions.get("review_edits")
                                                    and self.extensions.get("permission_mode", "auto") == "auto")
         if (auto_copy and private and tool_id and not claude.get("mcpServer")
-                and not params.get("_meta", {}).get("is_mcp_tool_approval")):
+                and not mcp):
             if native_tool in {"Write", "Edit", "Read", "Grep", "Glob"}:
                 allowed = experiment_workspace.allowed_claude_tool(self.work, kind, native_tool, raw, call.get("locations", []))
             elif self.provider == "copilot" and kind == "edit" and isinstance(raw, dict):
@@ -1959,7 +1997,7 @@ class Session:
             self.provider == "claude"
             and claude.get("mcpServer", {}).get("name") in names
             or self.provider == "codex"
-            and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            and mcp
             and any(title.startswith(f"mcp.{name}.") for name in names)
         )
         if (self.provider == "copilot" and private and self.extensions.get("review_edits")
@@ -1971,7 +2009,7 @@ class Session:
                 # Some Codex versions carry only an opaque tool ID for an MCP approval.
                 return denied
             question = f"Allow {title} once?"
-        elif params.get("_meta", {}).get("is_mcp_tool_approval") or claude.get("mcpServer"):
+        elif mcp or claude.get("mcpServer"):
             return denied
         elif self.profile == "registered_readonly" and call.get("kind") in ("read","search","think","other"):
             question = f"Allow {safe_message(title) or 'this native operation'} once inside the read-only sandbox?"
@@ -2055,6 +2093,7 @@ class Session:
             "title": safe_message(title),
             "input": content,
         }
+        labels = {"allow_once": "Allow once", "reject_once": "Reject once"}
         ids = [o["optionId"] for o in options]
         form = {
             "kind": "permission",
@@ -2071,7 +2110,7 @@ class Session:
                         "oneOf": [
                             {
                                 "const": o["optionId"],
-                                "title": o.get("name") or o["kind"],
+                                "title": o.get("name") or labels.get(o["kind"], "Decision"),
                             }
                             for o in options
                         ],
@@ -2083,7 +2122,15 @@ class Session:
         async with self.question_lock:
             if not still_allowed():
                 return denied
-            answer = await self.ask_owner(form)
+            dialog = asyncio.current_task()
+            try:
+                answer = await self.ask_owner(form)
+            except asyncio.CancelledError as exc:
+                if withdrawn and exc.args == (PERMISSION_WITHDRAWN,):
+                    return denied
+                raise
+            finally:
+                dialog = None
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
             PermissionGrant(choice, still_allowed)

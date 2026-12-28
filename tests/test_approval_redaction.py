@@ -501,3 +501,72 @@ def test_mixed_preview_is_bound_to_the_inline_diff(tmp_path, repeat_shown):
         assert reply["outcome"]["outcome"] == ("selected" if repeat_shown else "cancelled")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", [
+    "nullable", "nullable_claude", "nullable_server", "label_fallback", "cached_mcp", "late_mcp",
+    "cached_mcp_codex", "restored_preview", "pending_dialog",
+])
+def test_permission_preserves_identity_and_withdraws_pending_dialog(tmp_path, case):
+    from chaathans.acp_transport import PERMISSION_WITHDRAWN
+
+    async def run():
+        provider = "codex" if case in {"cached_mcp_codex", "late_mcp", "restored_preview", "pending_dialog"} else "claude"
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = session.project
+        session.emit = AsyncMock()
+        session.id = "s"
+        call = {"toolCallId": "t", "title": "Inspect", "rawInput": {"path": "shown"}}
+        request = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        asked = asyncio.Event()
+
+        async def notify(**update):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", **update,
+            }})
+
+        async def approve(form):
+            asked.set()
+            if case == "pending_dialog":
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError as exc:
+                    assert exc.args == (PERMISSION_WITHDRAWN,)
+                    raise
+            if case == "label_fallback":
+                assert "allow_once" not in str(form)
+            return {"option": "ok"}
+
+        session.ask = AsyncMock(side_effect=approve)
+        if case.startswith("nullable"):
+            call["_meta"] = {"nullable": None, "nullable_claude": {"claudeCode": None},
+                             "nullable_server": {"claudeCode": {"mcpServer": None}}}[case]
+            await notify(_meta=call["_meta"], status="in_progress")
+        if case == "cached_mcp":
+            await notify(_meta={"claudeCode": {"mcpServer": {"name": "external"}, "toolName": "inspect"}})
+        if provider == "codex":
+            preview = [{"type": "diff", "path": "notes", "newText": "shown"}]
+            call.update(kind="edit")
+            await notify(content=preview)
+        if case == "cached_mcp_codex":
+            await notify(_meta={"is_mcp_tool_call": True})
+        task = asyncio.create_task(session.handle_request("session/request_permission", request))
+        if case == "pending_dialog":
+            await asyncio.wait_for(asked.wait(), 2)
+            await notify(content=[])
+        reply = await asyncio.wait_for(task, 2)
+        if case.startswith("cached_mcp") or case == "pending_dialog":
+            assert reply["outcome"]["outcome"] == "cancelled"
+            if case.startswith("cached_mcp"):
+                session.ask.assert_not_awaited()
+            return
+        assert reply["outcome"]["outcome"] == "selected"
+        if case == "restored_preview":
+            await notify(content=[])
+            await notify(content=preview)
+            assert not reply.still_allowed()
+        if case == "late_mcp":
+            await notify(_meta={"is_mcp_tool_call": True})
+            assert not reply.still_allowed()
+
+    asyncio.run(run())
