@@ -378,30 +378,36 @@ def codex_auth_file():
 def share_codex_sign_in(home):
     auth = home / "auth.json"
     source = codex_auth_file().absolute()
-    if os.name == "nt":
-        if not source.is_file():
-            return
-        # A legacy session can keep even a new session's target multiply
-        # linked. Do not let Codex spend a refresh token it cannot save.
-        if source.stat().st_nlink > 1:
-            raise AgentError(
-                "The Codex sign-in still has a hard link. Close other Codex sessions, "
-                "sign out of Codex and sign in again, then retry."
-            )
-        if auth.exists() and auth.samefile(source):
-            return
-    elif auth.absolute() == source:
-        return
-    elif auth.is_symlink():
-        # CODEX_HOME can change between launches. Compare destinations even
-        # when the old account moved or the new sign-in doesn't exist yet.
-        if auth.readlink() == source:
-            return
-    elif auth.exists():
-        return
-
-    # Stage a symlink beside the session file so a failed switch leaves it intact.
     try:
+        if os.name == "nt":
+            if not source.is_file():
+                return
+            # A legacy session can keep even a new session's target multiply
+            # linked. Do not let Codex spend a refresh token it cannot save.
+            if source.stat().st_nlink > 1:
+                raise AgentError(
+                    "The Codex sign-in still has a hard link. Close other Codex sessions, "
+                    "sign out of Codex and sign in again, then retry."
+                )
+            if auth.exists() and auth.samefile(source):
+                return
+        else:
+            # Compare directories, not the account files. Aliases of this
+            # session would make auth.json link back to itself. A new profile
+            # can still be missing its directory or its first sign-in.
+            try:
+                same_home = home.samefile(source.parent)
+            except FileNotFoundError:
+                same_home = home.resolve() == source.parent.resolve()
+            if same_home:
+                return
+            if auth.is_symlink():
+                if auth.readlink() == source:
+                    return
+            elif auth.exists():
+                return
+
+        # Stage beside the session file so a failed switch leaves it intact.
         with tempfile.TemporaryDirectory(dir=home) as staging:
             temp = Path(staging) / "auth.json"
             temp.symlink_to(source)

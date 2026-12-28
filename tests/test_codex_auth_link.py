@@ -83,13 +83,17 @@ def test_reopening_a_session_uses_the_selected_account(tmp_path, account, monkey
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Unix sessions can link to a pending sign-in.")
-def test_reopening_a_session_waits_for_the_selected_sign_in(tmp_path, account, monkeypatch):
+@pytest.mark.parametrize("profile_exists", [True, False])
+def test_reopening_a_session_waits_for_the_selected_sign_in(tmp_path, account, monkeypatch, profile_exists):
     open_session(tmp_path)
     selected = tmp_path / "new" / "auth.json"
-    selected.parent.mkdir()
+    if profile_exists:
+        selected.parent.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(selected.parent))
     session = open_session(tmp_path)
     assert session.is_symlink() and not session.exists()
+    if not profile_exists:
+        selected.parent.mkdir()
     selected.write_text("new sign-in")
     assert session.read_text() == "new sign-in"
     assert account.read_text() == "first sign-in"
@@ -105,24 +109,55 @@ def test_reopening_preserves_a_regular_session_file(tmp_path, account):
     assert account.read_text() == "first sign-in"
 
 
-def test_failed_account_switch_preserves_the_previous_link(tmp_path, account, monkeypatch):
+@pytest.mark.parametrize("alias", ["symlink", "parent"])
+def test_session_directory_alias_does_not_replace_its_own_link(tmp_path, account, monkeypatch, alias):
+    session = open_session(tmp_path)
+    selected = session.parent / ".." / session.parent.name
+    if alias == "symlink":
+        selected = tmp_path / "alias"
+        selected.symlink_to(session.parent, target_is_directory=True)
+    monkeypatch.setenv("CODEX_HOME", str(selected))
+    assert open_session(tmp_path).samefile(account)
+    assert session.read_text() == "first sign-in"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix checks the stored link target.")
+def test_unreadable_link_stops_the_switch_cleanly(tmp_path, account, monkeypatch):
+    session = open_session(tmp_path)
+    readlink = os.readlink
+
+    def unavailable(path, *args, **kwargs):
+        if os.fspath(path) == str(session):
+            raise FileNotFoundError(2, "Link disappeared")
+        return readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", unavailable)
+    with pytest.raises(agent_runtime.AgentError, match="Could not share your Codex sign-in"):
+        agent_runtime.share_codex_sign_in(session.parent)
+    assert session.samefile(account)
+
+
+@pytest.mark.parametrize("operation", ["symlink", "replace"])
+def test_failed_account_switch_preserves_the_previous_link(tmp_path, account, monkeypatch, operation):
     session = open_session(tmp_path)
     selected = tmp_path / "new" / "auth.json"
     selected.parent.mkdir()
     selected.write_text("new sign-in")
     monkeypatch.setenv("CODEX_HOME", str(selected.parent))
 
-    symlink = os.symlink
+    original = getattr(os, operation)
+    before = set(session.parent.iterdir())
 
-    def refuse(source, *args, **kwargs):
-        if os.fspath(source) == str(selected):
+    def refuse(source, target, *args, **kwargs):
+        if os.fspath(source) == str(selected) or os.fspath(target) == str(session):
             raise PermissionError(13, "Permission denied")
-        return symlink(source, *args, **kwargs)
+        return original(source, target, *args, **kwargs)
 
-    monkeypatch.setattr(os, "symlink", refuse)
+    monkeypatch.setattr(os, operation, refuse)
     with pytest.raises(agent_runtime.AgentError, match="Could not share your Codex sign-in"):
         open_session(tmp_path)
     assert session.samefile(account)
+    assert set(session.parent.iterdir()) == before
     assert selected.read_text() == "new sign-in"
 
 
