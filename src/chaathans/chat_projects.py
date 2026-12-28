@@ -3,8 +3,8 @@
 import asyncio
 import os
 from pathlib import Path
-import re
 import tempfile
+import unicodedata
 
 from . import acp_workspace, chat_lifecycle, orchestration, project_inspect, project_lifecycle, project_picker
 
@@ -13,11 +13,28 @@ def projects_root():
     return Path.home().resolve() / "Chaathans Projects"
 
 
+def valid_spelling(name):
+    # Decomposed accents and vowel signs belong to the preceding letter or digit.
+    has_base = False
+    for index, char in enumerate(name):
+        if has_base and unicodedata.category(char) in {"Mn", "Mc"}:
+            continue
+        has_base = char.isalnum()
+        if not has_base and char not in ("_-" if index == 0 else "_- .()"):
+            return False
+    return True
+
+
 def component(name):
-    if (not isinstance(name, str) or not re.fullmatch(r"[\w-][\w .()-]{0,99}", name)
-            or name.endswith((" ", ".")) or not project_inspect._visible(name)):
+    if (not isinstance(name, str) or not 1 <= len(name) <= 100 or name.endswith((" ", "."))
+            or not valid_spelling(name) or not project_inspect._visible(name)):
         raise ValueError("Use a single project or folder name without path separators.")
     return name
+
+
+def project_name_key(name):
+    # Compare canonical spellings without changing the path approved by the owner.
+    return unicodedata.normalize("NFC", name.casefold())
 
 
 def folder_identity(path):
@@ -193,7 +210,8 @@ async def handle(store, run, args, area, *, owner, ask):
             name = component(name)
         elif not isinstance(name, str) or not name.strip():
             raise ValueError("Choose an open project by name.")
-        matches = [p for p in store.items("project") if p["name"].casefold() == name.casefold()]
+        key = project_name_key(name)
+        matches = [p for p in store.items("project") if project_name_key(p["name"]) == key]
         if not creating:
             if len(matches) != 1:
                 raise ValueError("Choose a unique open project by name.")

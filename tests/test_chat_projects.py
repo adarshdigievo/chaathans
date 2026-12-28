@@ -1,10 +1,12 @@
 import asyncio
 import os
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from chaathans import chat_projects
+from chaathans.store import Store
 from test_core_api import Runtime, client, eventually, post, project
 
 
@@ -94,17 +96,62 @@ def test_auto_chat_moves_with_drafts_and_its_unattended_schedule(tmp_path, monke
         assert driver.results[0]["project_folders"] == ["Alpha", "Beta"]
 
 
-def test_existing_project_requires_owner_choice_and_preserves_scope(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name,folder", [
+    ("Cafe\u0301", "Notes"), ("Reports", "Re\u0301sume\u0301"), ("Reports", "കുറിപ്പ്"),
+])
+def test_managed_project_keeps_combining_marks_in_names(tmp_path, monkeypatch, name, folder):
+    root = tmp_path / "projects"
+    monkeypatch.setattr(chat_projects, "projects_root", lambda: root)
+    task = tmp_path / "task"
+    (task / folder).mkdir(parents=True)
+    (task / folder / "notes.txt").write_bytes(b"first")
+
+    async def allow(question):
+        assert str(root / name) in question["message"]
+        return {"option": "allow"}
+
+    with closing(Store(tmp_path / "state")) as store:
+        chat = store.add("chat", title="Reports")
+        run = store.add("run", chat_id=chat["id"], status="running")
+        create = dict(action="create_project", project_name=name, move_chat=True)
+        asyncio.run(chat_projects.handle(store, run, create, task, owner=True, ask=allow))
+        save = dict(action="save_folders", folders=[{"name": folder, "source": folder}])
+        asyncio.run(chat_projects.handle(store, run, save, task, owner=True, ask=None))
+        (task / folder / "notes.txt").write_bytes(b"second")
+        with pytest.raises(ValueError, match="already exists"):
+            asyncio.run(chat_projects.handle(store, run, save, task, owner=True, ask=None))
+        assert (root / name / folder / "notes.txt").read_bytes() == b"first"
+
+
+def test_canonically_equivalent_project_names_are_ambiguous(tmp_path):
+    async def unexpected(question):
+        pytest.fail("An ambiguous project should never be offered for approval.")
+
+    with closing(Store(tmp_path / "state")) as store:
+        for index, name in enumerate(("Café", "Cafe\u0301")):
+            path = tmp_path / str(index)
+            path.mkdir()
+            store.add("project", name=name, path=str(path))
+        chat = store.add("chat", title="Reports")
+        run = store.add("run", chat_id=chat["id"], status="running")
+        move = dict(action="move_chat", project_name="Café")
+        with pytest.raises(ValueError, match="unique open project"):
+            asyncio.run(chat_projects.handle(store, run, move, tmp_path, owner=True, ask=unexpected))
+        assert not store.get("chat", chat["id"]).get("project_id")
+
+
+@pytest.mark.parametrize("name,requested", [("R&D (C++)", "R&D (C++)"), ("Cafe\u0301", "CAFÉ")])
+def test_existing_project_requires_owner_choice_and_preserves_scope(tmp_path, monkeypatch, name, requested):
     driver = Agent()
     monkeypatch.setattr(chat_projects, "projects_root", lambda: tmp_path / "projects")
     with client(tmp_path / "state", driver) as http:
-        target = project(http, tmp_path, name="R&D (C++)")
+        target = project(http, tmp_path, name=name)
         chat = post(http, "/chats", {"provider": "copilot"})["id"]
         store = http.app.state.host.store
         watch = post(http, "/watches", {"kind": "schedule", "chat_id": chat,
                                        "cron": "0 9 * * *", "prompt": "check once"})
         for choice in ("deny", "allow"):
-            driver.requests = [{"action": "move_chat", "project_name": target["name"]}]
+            driver.requests = [{"action": "move_chat", "project_name": requested}]
             run = post(http, f"/chats/{chat}/messages", {"content": "Move to this project"})["run"]
             assert target["path"] in answer(http, run, choice)
             assert store.get("chat", chat).get("project_id") == (target["id"] if choice == "allow" else None)
@@ -193,6 +240,7 @@ def test_pausing_a_schedule_while_staging_blocks_publication(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("folder", [{"name": "../escape"}, {"name": ".git"}, {"name": "a", "source": "../outside"},
+                                    {"name": "\u0301Notes"}, {"name": "Notes.\u0301"}, {"name": "Cafe\u0301/other"},
                                     {"name": "a", "source": "link"}, {"name": "a", "source": ""}])
 def test_folder_exports_stay_inside_the_task(tmp_path, folder):
     task, stage = tmp_path / "task", tmp_path / "stage"
