@@ -214,6 +214,7 @@ class Connection:
         self.lock = asyncio.Lock()
         self.failure = None
         self._frames_read = 0
+        self._before_prompt = 0
         self._applying_evidence = False
         self._reader_progress = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
@@ -307,6 +308,12 @@ class Connection:
             if message.get("method") == "session/prompt":
                 # Until the prompt is written, late callbacks cannot belong to it.
                 self._private_calls.clear()
+                # A delayed reader can still be dispatching the previous
+                # turn. Even a partial line already received belongs to it.
+                buffer = getattr(self.process.stdout, "_buffer", None)
+                self._before_prompt = self._frames_read
+                if isinstance(buffer, (bytes, bytearray)) and buffer:
+                    self._before_prompt += buffer.count(b"\n") + int(not buffer.endswith(b"\n"))
                 self._prompt_response = self.pending[message["id"]][1]
             self.process.stdin.write(wire.encode() + b"\n")
             await self.process.stdin.drain()
@@ -475,7 +482,8 @@ class Connection:
                     self._local_session = msg["result"]["sessionId"]
                 if "method" in msg:
                     if "id" in msg:
-                        prompt = self._prompt_response if msg["method"] == "session/request_permission" else None
+                        prompt = (self._prompt_response if msg["method"] == "session/request_permission"
+                                  and self._frames_read > self._before_prompt else None)
                         if prompt is not None:
                             self._applying_evidence = True
                         try:

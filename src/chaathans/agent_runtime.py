@@ -1930,8 +1930,12 @@ class Session:
         expected["_options"] = {o["optionId"]: snapshot(o.get("kind")) for o in options}
         # A new request can supersede the action without an intervening tool
         # update. Withdraw the previous dialog or queued grant before asking.
+        # The private patch policy treats explicit empty or non-diff content
+        # as a withdrawal. Only an omitted field can reuse the previous patch.
+        patch_content = snapshot(call.get("content", prior.get("content")))
+        automatic_patch = False
         for recheck in tuple(tracked.get("_guards", ())):
-            recheck(expected)
+            recheck(expected, patch_content)
         owner = self.ask
 
         def matches_evidence():
@@ -1948,9 +1952,12 @@ class Session:
         withdrawn = False
         dialog = None
 
-        def still_allowed(replacement=None):
+        def still_allowed(replacement=None, replacement_patch=None):
             nonlocal withdrawn
-            if not withdrawn and ((replacement is not None and replacement != expected) or not matches_evidence()):
+            changed = replacement is not None and (
+                replacement != expected or (automatic_patch and replacement_patch != patch_content)
+            )
+            if not withdrawn and (changed or not matches_evidence()):
                 withdrawn = True
                 if dialog is not None and dialog is not asyncio.current_task():
                     dialog.cancel(PERMISSION_WITHDRAWN)
@@ -2071,6 +2078,7 @@ class Session:
                 allowed = copilot_adapter.private_edit(self.work, raw)
             elif kind == "edit" and raw is None and native_tool is None:
                 allowed = experiment_workspace.allowed_patch(self.work, call, prior.get("content"))
+                automatic_patch = allowed
             else:
                 allowed = False
             if allowed:

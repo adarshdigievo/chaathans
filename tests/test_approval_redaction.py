@@ -1071,3 +1071,74 @@ def test_claude_missing_name_revokes_the_existing_grant(tmp_path):
         assert not grant.still_allowed()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_delayed_reader_cannot_attach_buffered_approval_to_next_prompt(split):
+    async def run():
+        stream = asyncio.StreamReader()
+        paused, resume, replied = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        messages = []
+
+        async def notify(*_):
+            paused.set()
+            await resume.wait()
+
+        async def handle(*_):
+            return {"outcome": {"outcome": "selected", "optionId": "ok"}}
+
+        def write(data):
+            message = json.loads(data)
+            messages.append(message)
+            if message.get("id") == 43:
+                replied.set()
+
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock())),
+                          notify, handle)
+        stream.feed_data(b'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan"}}}\n')
+        await asyncio.wait_for(paused.wait(), 2)
+        permission = b'{"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{}}\n'
+        stream.feed_data(permission[:20] if split else permission)
+        prompt = asyncio.create_task(conn.request("session/prompt", {"sessionId": "s"}))
+        await asyncio.sleep(0)
+        assert conn.prompt_open
+        if split:
+            stream.feed_data(permission[20:])
+        stream.feed_data(permission.replace(b"42", b"43"))
+        resume.set()
+        await asyncio.wait_for(replied.wait(), 2)
+        stream.feed_data(json.dumps({"jsonrpc":"2.0","id":conn.sequence,"result":{}}).encode() + b"\n")
+        await asyncio.wait_for(prompt, 2)
+        stream.feed_eof()
+        await conn.reader
+        outcomes = {m["id"]: m["result"]["outcome"]["outcome"] for m in messages if "result" in m}
+        assert outcomes == {42: "cancelled", 43: "selected"}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replacement", [[], None, [{"type": "text", "text": "pending"}]])
+def test_private_patch_replacement_revokes_queued_grant(tmp_path, replacement):
+    async def run():
+        project = tmp_path / "project"
+        project.mkdir()
+        session = Session("codex", project, tmp_path, True, False, {"maintainer_experiment": True})
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id = "s"
+        session.emit = AsyncMock()
+        patch = [{"type": "diff", "path": "notes", "newText": "test"}]
+        call = {"toolCallId": "edit", "kind": "edit", "locations": [{"path": "notes"}]}
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            **call, "sessionUpdate": "tool_call", "content": patch,
+        }})
+        params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        grant = await session.handle_request("session/request_permission", params)
+        assert grant.still_allowed()
+        other = await session.handle_request("session/request_permission", {
+            **params, "toolCall": {**call, "content": replacement},
+        })
+        assert other["outcome"]["outcome"] == "cancelled"
+        assert not grant.still_allowed()
+
+    asyncio.run(run())
