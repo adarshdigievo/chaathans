@@ -53,6 +53,7 @@ class AccountUsage:
         self.host = host
         self.tasks = {}
         self.attempts = {}
+        self.unverified = set()
         self.clock = time.time
 
     async def get(self, provider, foreground=True):
@@ -78,7 +79,7 @@ class AccountUsage:
             return reports
         bindings = self.host.store.setting("allowance_bindings", {})
         current = {p["id"]: p.get("allowance_account") for p in providers}
-        return {p: report for p, report in reports.items() if bindings.get(p)
+        return {p: report for p, report in reports.items() if bindings.get(p) and p not in self.unverified
                 and current.get(p) == tag(bindings[p])}
 
     def saved(self, provider, identity):
@@ -91,10 +92,14 @@ class AccountUsage:
         store = self.host.store
         bindings = store.setting("allowance_bindings", {})
         reports = store.setting("allowances", {})
-        # An inconclusive probe cannot show this balance, but it also cannot
-        # establish a switch and lift an exhausted Windows account's hold.
-        if not identity and windows_balance(reports.get(provider, {})):
+        # Codex uses login-file metadata, which also changes on token
+        # refresh. Only a new observation can replace its Windows hold.
+        # Claude provides an account identity that can confirm a switch.
+        if windows_balance(reports.get(provider, {})) and (
+                not identity or (provider == "codex" and bindings.get(provider) != identity)):
+            self.unverified.add(provider)
             return
+        self.unverified.discard(provider)
         if provider in reports and (not identity or bindings.get(provider) != identity):
             reports.pop(provider)
             bindings.pop(provider, None)

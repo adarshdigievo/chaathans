@@ -1229,11 +1229,48 @@ def test_inconclusive_windows_identity_preserves_exhaustion(tmp_path, failure):
         try:
             result = await host.account_usage.get("claude")
             assert result["status"] == "unavailable" and result["report"] is None
+            assert host.account_usage.for_state(native.providers()) == {}
             for text in ("Check the migration", "Verify the updated schema"):
                 turn(store, None, instant - timedelta(minutes=45), text)
             await host.suggestion_planner.scan({}, instant)
             assert not native.calls
             assert planner.exhausted(planner.current_windows(store, "claude", instant))
+        finally:
+            await host.stop()
+            store.close()
+
+    asyncio.run(exercise())
+
+@pytest.mark.parametrize("action", ["discovery", "usage"])
+def test_codex_refresh_hides_old_windows_report_but_keeps_hold(tmp_path, action):
+    async def exercise():
+        store = Store(tmp_path)
+        native = Native()
+        native.account_tag = lambda identity: "tag-" + identity
+        native.allowance_identity = lambda provider: "rotated"
+        native.providers = lambda: [{"id": "codex", "available": True, "allowance_account": "tag-rotated"}]
+
+        async def probe(provider):
+            return None
+
+        native.provider_allowance = probe
+        host = Host(store, native)
+        instant = datetime.now(UTC)
+        report = {"provider": "codex", "observed_at": instant.timestamp(), "reset_eligible": False,
+                  "source": "Codex", "windows": [{"name": "weekly", "remaining_percent": 0}]}
+        host.record_allowance(report, "old")
+        try:
+            if action == "discovery":
+                await host.providers()
+            else:
+                assert (await host.account_usage.get("codex"))["report"] is None
+            assert planner.exhausted(planner.current_windows(store, "codex", instant))
+            assert host.account_usage.for_state(native.providers()) == {}
+            assert host.account_usage.for_state([{"id": "codex", "allowance_account": "tag-old"}]) == {}
+            new = {**report, "windows": [{"name": "weekly", "remaining_percent": 50}]}
+            host.record_allowance(new, "rotated")
+            assert not planner.exhausted(planner.current_windows(store, "codex", instant))
+            assert host.account_usage.for_state(native.providers()) == {"codex": new}
         finally:
             await host.stop()
             store.close()

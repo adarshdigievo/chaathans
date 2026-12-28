@@ -581,6 +581,7 @@ class Host:
         with self.store.transaction():
             self.store.set_setting("allowances", {**current, provider: event})
             self.store.set_setting("allowance_bindings", {**bindings, provider: identity})
+        self.account_usage.unverified.discard(provider)
 
     def refresh_allowances(self, projects):
         lookup = getattr(self.runtime, "provider_allowance", None)
