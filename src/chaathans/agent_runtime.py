@@ -1761,9 +1761,18 @@ class Session:
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(tool_key, {})
+            if kind == "tool_call" and "_versions" in evidence:
+                evidence["_reused_id"] = True
             if update.get("status") in ("completed", "failed"):
                 evidence["_terminal"] = True
-            values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"),
+            # In a progress update, nullable ACP fields can mean unchanged.
+            # Preserve explicit rawInput (including null), empty lists and the
+            # original redaction marker. Permission requests are handled separately.
+            changes = update
+            if kind == "tool_call_update":
+                changes = {key: value for key, value in update.items()
+                           if value is not None or key not in ("title", "kind", "name", "content")}
+            values = permission_fields(changes, evidence.get("server") or evidence.get("_claude_server"),
                                        initial=kind == "tool_call")
             if "locations" in values:
                 evidence["_edit_paths"] = edit_paths(values["locations"])
@@ -1777,10 +1786,10 @@ class Session:
                     or (evidence.get("server") and evidence.get("name") and "name" in values
                         and evidence["name"] != values["name"])):
                 self.tool_calls.setdefault(tool_key, {})["redacted"] = True
-            if self.provider == "codex" and "content" in update:
+            if self.provider == "codex" and "content" in changes:
                 # A replacement without a diff withdraws the prior preview.
                 # A status-only update omits content and keeps it intact.
-                content = update["content"] if isinstance(update["content"], list) else []
+                content = changes["content"] if isinstance(changes["content"], list) else []
                 values["content"] = content
                 evidence.pop("_patch_withdrawn", None)
             # Observing a field for revocation must never make it available
@@ -1794,15 +1803,17 @@ class Session:
                     details["diffs"] = [c for c in values["content"] if isinstance(c, dict) and c.get("type") == "diff"]
             # Other adapters can supply an inline patch but cannot inherit
             # one. Track replacements for revocation only, outside tool_calls.
-            if self.provider != "codex" and "content" in update:
-                parts = update["content"] if isinstance(update["content"], list) else []
+            if self.provider != "codex" and "content" in changes:
+                parts = changes["content"] if isinstance(changes["content"], list) else []
                 values["content"] = parts if any(isinstance(c, dict) and c.get("type") == "diff" for c in parts) else None
             if "_superseded" in evidence:
                 evidence["_superseded"].difference_update(values)
             # An explicit repeat of an older input after a request for a
             # different value is a change, even if the cache looks identical.
             evidence.update(values)
-            evidence.setdefault("_versions", {}).update({key: object() for key in values})
+            # Fields from one notification share a version. This lets a
+            # private patch prove that its file list came with that patch.
+            evidence.setdefault("_versions", {}).update(dict.fromkeys(values, object()))
             # A withdrawn preview stays withdrawn for this decision, even
             # if the provider restores the previous value before the write.
             for recheck in tuple(evidence.get("_guards", ())):
@@ -1851,7 +1862,7 @@ class Session:
         # Identical status notifications and quota counters can continue on an idle connection.
         call_id = event["id"]
         last = self.tool_activity.setdefault(call_id, {})
-        if "status" in update:
+        if update.get("status") is not None:
             last["outcome"] = update["status"]
         changes = {key: hash(event[key]) for key in ("input", "result", "status") if key in event}
         if not last or any(last.get(key) != value for key, value in changes.items()) or (event.get("terminal") or {}).get("output_delta"):
@@ -2008,6 +2019,7 @@ class Session:
         cached_patch = None if tracked.get("_patch_withdrawn") else prior.get("content")
         patch_content = snapshot(call.get("content", cached_patch))
         automatic_patch = False
+        cached_locations = None
         for recheck in tuple(tracked.get("_guards", ())):
             recheck(expected, patch_content)
         # Once a request replaces a cached input, an omitted field cannot
@@ -2035,7 +2047,8 @@ class Session:
         def matches_evidence():
             current = {**self.tool_calls.get(tool_id, {}), **self.permission_evidence.get(tool_id, {})}
             if (self.emit is None or self.id != params.get("sessionId") or self.ask is not owner
-                    or self.permissions_widened or current.get("redacted") or tracked.get("_terminal")):
+                    or self.permissions_widened or current.get("redacted") or tracked.get("_terminal")
+                    or cached_locations is not None and tracked.get("_reused_id")):
                 return False
             for key in fields:
                 unchanged = current.get("_versions", {}).get(key) is versions.get(key)
@@ -2171,7 +2184,15 @@ class Session:
             elif self.provider == "copilot" and kind == "edit" and isinstance(raw, dict):
                 allowed = copilot_adapter.private_edit(self.work, raw)
             elif kind == "edit" and raw is None and native_tool is None:
-                allowed = experiment_workspace.allowed_patch(self.work, call, cached_patch)
+                # Only inherit the file list paired with this exact Codex
+                # patch. A replacement must supply its own complete list.
+                if (self.provider == "codex" and "locations" not in requested
+                        and prior.get("kind") == "edit" and not tracked.get("_reused_id") and not stale
+                        and "content" in versions and versions["content"] is versions.get("locations")
+                        and cached_patch is not None and patch_content == snapshot(cached_patch)):
+                    cached_locations = locations
+                allowed = experiment_workspace.allowed_patch(self.work, call, cached_patch,
+                                                             cached_locations=cached_locations)
                 if allowed and self.provider != "codex":
                     # The first inline patch may follow empty progress. Once
                     # updated, a retry must repeat the latest patch exactly.

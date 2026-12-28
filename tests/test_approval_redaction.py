@@ -1069,6 +1069,10 @@ def test_claude_missing_name_revokes_the_existing_grant(tmp_path):
         params = {"sessionId": "s", "options": [{"kind": "allow_once", "optionId": "ok"}], "toolCall": call}
         grant = await session.handle_request("session/request_permission", params)
         assert grant.still_allowed()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "name": None, "_meta": None,
+        }})
+        assert grant.still_allowed()
         identity.pop("toolName")
         denied = await session.handle_request("session/request_permission", params)
         assert denied["outcome"]["outcome"] == "cancelled"
@@ -1130,6 +1134,89 @@ def test_delayed_reader_cannot_attach_buffered_approval_to_next_prompt(split):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("request_fields", [{}, {"locations": None}], ids=["omitted", "null"])
+def test_private_codex_patch_can_reuse_its_own_locations(tmp_path, request_fields):
+    async def run():
+        session = Session("codex", tmp_path / "project", tmp_path, True, False, {"maintainer_experiment": True})
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id = "s"
+        session.emit = AsyncMock()
+        locations = [{"path": "one.py"}, {"path": "two.py"}]
+        patch = [{**loc, "type": "diff", "newText": "new"} for loc in locations]
+
+        async def notify(event="tool_call_update", **fields):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "edit", **fields,
+            }})
+
+        async def request(**fields):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {"toolCallId": "edit", **request_fields, **fields},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        await notify("tool_call", kind="edit", content=patch, locations=locations)
+        await notify(status="in_progress", content=None, locations=None)
+        grant = await request()
+        assert grant["outcome"]["outcome"] == "selected" and grant.still_allowed()
+        await notify(locations=locations[:1])
+        assert not grant.still_allowed()
+        assert (await request())["outcome"]["outcome"] == "cancelled"
+        await notify(content=patch, locations=locations)
+        refreshed = await request()
+        assert refreshed.still_allowed() and not grant.still_allowed()
+        changed = [{**patch[0], "newText": "changed"}, patch[1]]
+        assert (await request(content=changed))["outcome"]["outcome"] == "cancelled"
+        assert not refreshed.still_allowed()
+        assert (await request())["outcome"]["outcome"] == "cancelled"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [
+    "duplicate_diff", "duplicate_location", "reused_id", "other_patch", "empty_locations",
+    "malformed_locations", "withdrawn", "outside_workspace", "different_kind", "hidden_input",
+])
+def test_private_codex_patch_rejects_ambiguous_cached_locations(tmp_path, change):
+    async def run():
+        session = Session("codex", tmp_path / "project", tmp_path, True, False, {"maintainer_experiment": True})
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id = "s"
+        session.emit = AsyncMock()
+        path = "../outside" if change == "outside_workspace" else "notes"
+        patch = [{"type": "diff", "path": path, "newText": "new"}]
+        locations = [{"path": path}]
+        if change == "duplicate_diff":
+            patch.append({**patch[0], "path": "./notes"})
+        if change == "duplicate_location":
+            locations.append({"path": "./notes"})
+        update = {"sessionUpdate": "tool_call", "toolCallId": "edit", "kind": "edit",
+                  "content": patch, "locations": locations}
+        if change == "different_kind":
+            update["kind"] = "execute"
+        if change == "hidden_input":
+            update["rawInput"] = {"command": "echo test"}
+        await session.notify("session/update", {"sessionId": "s", "update": update})
+        if change == "reused_id":
+            await session.notify("session/update", {"sessionId": "s", "update": update})
+        if change in ("other_patch", "withdrawn"):
+            content = [] if change == "withdrawn" else [{**patch[0], "newText": "changed"}]
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "edit", "content": content,
+            }})
+        call = {"toolCallId": "edit", "kind": "edit", "rawInput": None}
+        if change in ("empty_locations", "malformed_locations"):
+            call["locations"] = [] if change == "empty_locations" else [{}]
+        reply = await session.handle_request("session/request_permission", {
+            "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
+        })
+        assert reply["outcome"]["outcome"] == "cancelled"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("replacement", [[], None, [{"type": "text", "text": "pending"}]])
 def test_private_patch_replacement_revokes_queued_grant(tmp_path, replacement):
     async def run():
@@ -1153,6 +1240,9 @@ def test_private_patch_replacement_revokes_queued_grant(tmp_path, replacement):
         })
         assert other["outcome"]["outcome"] == "cancelled"
         assert not grant.still_allowed()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "edit", "content": None,
+        }})
         retry = await session.handle_request("session/request_permission", params)
         assert retry["outcome"]["outcome"] == "cancelled"
         await session.notify("session/update", {"sessionId": "s", "update": {
@@ -1188,6 +1278,10 @@ def test_non_codex_patch_can_be_revoked_but_not_reused(tmp_path, provider, repla
             **call, "sessionUpdate": "tool_call", "content": [],
         }})
         grant = await request(patch)
+        assert grant.still_allowed()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "edit", "content": None,
+        }})
         assert grant.still_allowed()
         for content in (patch, replacement):
             await session.notify("session/update", {"sessionId": "s", "update": {
@@ -1432,6 +1526,43 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("field", ["title", "kind", "name", "content", "status", "locations", "_meta", "rawInput"])
+def test_nullable_progress_preserves_an_open_edit_dialog_and_cached_patch(tmp_path, field):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id = "s"
+        session.work = tmp_path
+        session.emit = AsyncMock()
+        patch = [{"type": "diff", "path": "notes", "newText": "shown"}]
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "t", "kind": "edit", "name": "apply_patch",
+            "title": "Edit notes", "status": "in_progress", "content": patch, "locations": [{"path": "notes"}],
+            "rawInput": {"path": "notes"},
+        }})
+
+        async def approve(form):
+            assert json.loads(form["tool"]["input"])["changes"] == patch
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress", field: None,
+            }})
+            return {"option": "ok"}
+
+        session.ask = AsyncMock(side_effect=approve)
+        params = {"sessionId": "s", "toolCall": {"toolCallId": "t"},
+                  "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        grant = await session.handle_request("session/request_permission", params)
+        session.ask.assert_awaited_once()
+        if field == "rawInput":
+            assert grant["outcome"]["outcome"] == "cancelled"
+            return
+        assert grant["outcome"]["outcome"] == "selected"
+        assert session.tool_activity["t"]["outcome"] == "in_progress"
+        assert (await session.handle_request("session/request_permission", params)).still_allowed()
+        assert grant.still_allowed()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("source", ["request", "update"])
 @pytest.mark.parametrize("cached", [False, True])
 def test_nullable_locations_preserve_the_active_edit_preview(tmp_path, source, cached):
@@ -1465,11 +1596,10 @@ def test_nullable_locations_preserve_the_active_edit_preview(tmp_path, source, c
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("provider", ["codex", "claude"])
+@pytest.mark.parametrize("provider, background", [("codex", False), ("claude", True), ("codex", True)])
 @pytest.mark.parametrize("source", ["notification", "request", "conflict", "changed_kind", "malformed", "invalid_initial"])
-def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, source):
+def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, background, source):
     async def run():
-        background = provider == "claude"
         session = Session(provider, tmp_path / "project", tmp_path, background, False,
                           {"maintainer_experiment": True} if background else {"native_owner_tools": True})
         session.work = tmp_path / "workspace" if background else session.project
@@ -1479,7 +1609,7 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
         session.ask = AsyncMock(return_value={"option": "ok"})
         locations = [{"path": "one.py"}, {"path": "missing.py"}]
         update = {"sessionUpdate": "tool_call", "toolCallId": "edit", "kind": "edit"}
-        if background:
+        if provider == "claude":
             update.update(name="Write", rawInput={"file_path": "one.py", "content": "new"})
         else:
             update["content"] = [{"type": "diff", "path": "one.py", "newText": "new"}]
@@ -1520,8 +1650,12 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
         await session.notify("session/update", {"sessionId": "s", "update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "edit", "kind": "edit", "locations": locations[:1],
         }})
-        assert await request() == "selected"
-        assert await request(locations=None) == "selected"
+        # A location-only update cannot supply the missing paths for an
+        # older automatic patch. Other edits can use the cached paths.
+        expected = "cancelled" if background and provider == "codex" else "selected"
+        assert await request() == expected
+        assert await request(locations=None) == expected
+        assert await request(locations=locations[:1]) == "selected"
 
     asyncio.run(run())
 
@@ -1551,8 +1685,9 @@ def test_permission_replacement_withdraws_cached_inputs_until_refreshed(tmp_path
         preview = session.ask.await_args.args[0]["tool"]["input"]
         assert '"new"' in preview and '"old"' not in preview
         await session.notify("session/update", {"sessionId": "s", "update": {
-            "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress",
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress", "content": None,
         }})
+        assert fresh.still_allowed()
         omitted = await session.handle_request("session/request_permission", params)
         assert omitted["outcome"]["outcome"] == "cancelled"
         assert not fresh.still_allowed()
