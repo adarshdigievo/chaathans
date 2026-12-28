@@ -526,6 +526,8 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     ("Error: Failed to get response from the AI model; retried 5 times ", "E", "verything worked."),
     ("\n", "Info: Response was interrupted due to a server error.",
      "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"),
+    ("Info: Reconnecting · attempt 2 was unnecessary.",),
+    ("Info: Response was interrupted due to a server error. That was the message.",),
     ("Error: ", "this is ordinary prose"),
     ("E",),
 ])
@@ -702,3 +704,38 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split):
         with pytest.raises(AgentError, match="Copilot" if split == "wrapper" else "HTTP 502"):
             asyncio.run(session.request_prompt([]))
     assert not any("private" in e.get("text", "") for e in events)
+
+
+@pytest.mark.parametrize("notice", [
+    "Info: Response was interrupted due to a server error.",
+    "Info: Reconnecting · attempt 12",
+])
+def test_held_notice_preserves_streaming_and_tool_boundary(tmp_path, notice):
+    async def run():
+        session = Session("copilot", tmp_path, tmp_path, True, False, {})
+        session.id = "qa"
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        async def chunk(text, message=None):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                "messageId": message,
+            }})
+
+        session.emit = emit
+        await chunk("Partial ", "a")
+        await chunk(notice)
+        await chunk("first", "a")
+        assert [e["type"] for e in events] == ["delta", "notice", "delta"]
+        assert "".join(session.text) == "Partial first"
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "tool", "kind": "read", "title": "Read file",
+        }})
+        await chunk("second", "a")
+        assert events[-1]["new_message"] is True
+        assert "".join(session.text) == "second"
+
+    asyncio.run(run())

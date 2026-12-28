@@ -38,9 +38,9 @@ def continues_retry_notice(prefix, text):
 
 def is_retry_notice(text):
     part = text.strip()
-    return part == RETRY_NOTICE or ("\n" not in part and (
-        part.startswith(INTERRUPTED_NOTICE) or text.lstrip().startswith(RECONNECTING)
-    ))
+    if part.startswith(RECONNECTING):
+        return bool(re.fullmatch(r"[0-9]{1,10}", part[len(RECONNECTING):]))
+    return part in (RETRY_NOTICE, INTERRUPTED_NOTICE, INTERRUPTED_NOTICE + " Retrying...")
 
 
 def is_notice(text):

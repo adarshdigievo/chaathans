@@ -1659,6 +1659,13 @@ class Session:
             return
         if not self.emit:
             return
+        if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
+                                  or (kind == "agent_message_chunk" and update.get("messageId"))):
+            # A tagged reply or activity cannot extend a notice's optional
+            # suffix. Emit it before the next event to preserve stream order.
+            from . import copilot_adapter
+            if copilot_adapter.is_retry_notice(self.retry_prefix):
+                await self.flush_retry_prefix()
         if kind == "agent_message_chunk":
             block = update.get("content", {})
             if block.get("type") == "text" and (text := block.get("text")):
