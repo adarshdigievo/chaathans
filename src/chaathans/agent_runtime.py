@@ -1520,6 +1520,15 @@ class Session:
             not self.after_progress or message_id != self.current_message_id or self.pending_retry_error is not None
         )
 
+    def mark_reply_boundary(self):
+        if self.retry_prefix:
+            # Unclassified prose and tagged deltas arrived before this event.
+            # Apply the boundary at its original position when replaying them.
+            self.retry_activity = True
+            self.retry_deltas.append((len(self.retry_prefix), None, None))
+        else:
+            self.after_progress = True
+
     async def replay_retry_chunks(self, text=""):
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
@@ -1529,12 +1538,15 @@ class Session:
             if text and offset > start:
                 await self.append_message_chunk(indent + text[start:offset], None, False)
                 indent = ""
+            start = offset
+            if message_id is None:
+                self.after_progress = True
+                continue
             continuing = self.continues_message(message_id)
             if not continuing and not delta.strip():
                 self.retry_indents[message_id] = self.retry_indents.get(message_id, "") + delta
             else:
                 await self.append_message_chunk(self.retry_indents.pop(message_id, "") + delta, message_id, continuing)
-            start = offset
         self.retry_deltas.clear()
         if text[start:]:
             await self.append_message_chunk(indent + text[start:], None, False)
@@ -1558,6 +1570,15 @@ class Session:
                 # itself make end_turn successful. Replay it as a new answer
                 # only when another chunk actually continues that answer.
                 error = copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure()
+                # A fresh tagged answer after an intervening tool or thought
+                # can also recover, even when there is no more untagged text.
+                boundary = False
+                for _, message_id, delta in self.retry_deltas:
+                    if message_id is None:
+                        boundary = True
+                    elif boundary and message_id not in self.message_texts and delta.strip():
+                        continuing_answer = True
+                        break
                 if continuing_answer:
                     self.mark_response_failure(error)
                 await self.replay_retry_chunks()
@@ -1704,9 +1725,11 @@ class Session:
                     # Only split off a new answer if it cannot finish the header.
                     from . import copilot_adapter
                     if not copilot_adapter.continues_diagnostic(self.retry_prefix, text, self.copilot_retrying):
-                        progress = self.after_progress
                         await self.flush_retry_prefix(continuing_answer=bool(text.strip()))
-                        self.after_progress = progress
+                        if self.pending_retry_error is not None:
+                            # This chunk followed activity and did not finish
+                            # the diagnostic, so it starts the next answer.
+                            self.after_progress = True
                     self.retry_activity = False
                 if self.retry_prefix and not named:
                     from . import copilot_adapter
@@ -1816,14 +1839,12 @@ class Session:
             if isinstance(block, dict) and block.get("type") == "text":
                 text = block.get("text")
                 if isinstance(text, str) and text:
-                    self.after_progress = True
-                    self.retry_activity = bool(self.retry_prefix)
+                    self.mark_reply_boundary()
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
-                self.after_progress = True
-                self.retry_activity = bool(self.retry_prefix)
+                self.mark_reply_boundary()
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):

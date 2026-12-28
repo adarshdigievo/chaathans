@@ -739,3 +739,78 @@ def test_held_notice_preserves_streaming_and_tool_boundary(tmp_path, notice):
         assert "".join(session.text) == "second"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("boundary", ["agent_thought_chunk", "tool_call"])
+@pytest.mark.parametrize("case", ["prose", "indent", "end", "same_id", "new_answer", "after_progress"])
+def test_copilot_keeps_activity_in_arrival_order(tmp_path, boundary, case):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def update(kind, text, **extra):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, **extra,
+        }})
+
+    async def request(*args, **kwargs):
+        await update("agent_message_chunk", "Checking that ", messageId="a")
+        if case == "after_progress":
+            await update("agent_thought_chunk", "Earlier")
+        if case == "new_answer":
+            await update("agent_message_chunk", "Info: Request failed due to a transient API error. Retrying...")
+            await update("agent_message_chunk", "Error: Failed to get response from the AI model; retried 5 times ")
+        else:
+            await update("agent_message_chunk", " I" if case == "indent" else "I")
+            if case == "same_id":
+                await update("agent_message_chunk", " can", messageId="a")
+        await update(boundary, "Thinking", toolCallId="t", title="Read")
+        if case != "end":
+            await update("agent_message_chunk", "Answer", messageId="b" if case == "new_answer" else None)
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    expected = {"indent": " I", "same_id": "I can", "new_answer": "", "after_progress": ""}
+    assert "".join(session.message_texts["a"]) == "Checking that " + expected.get(case, "I")
+    assert "".join(session.text) == ("Checking that I" if case == "end" else "Answer")
+    assert [e["text"] for e in events if e.get("new_message")] == (
+        [] if case == "end" else ["I", "Answer"] if case == "after_progress" else ["Answer"]
+    )
+
+
+@pytest.mark.parametrize("notice", [
+    "Info: Response was interrupted due to a server error.",
+    "Info: Reconnecting · attempt 12",
+])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("tail", ["Clean answer", "Error: Execution failed: private"])
+def test_copilot_held_notice_ends_at_a_line_break(tmp_path, notice, newline, tail):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in (notice, newline + tail):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if tail.startswith("Error"):
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert events == [{"type": "notice", "text": notice}]
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert events[0] == {"type": "notice", "text": notice}
+        assert "".join(session.text).lstrip("\r\n") == tail

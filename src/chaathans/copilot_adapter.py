@@ -31,6 +31,8 @@ def retry_notice_prefix(part):
 
 
 def continues_retry_notice(prefix, text):
+    if text.startswith(("\r", "\n")):
+        return False
     first = text.split("\n", 1)[0].rstrip("\r")
     combined = prefix.lstrip() + first
     return retry_notice_prefix(combined) or combined == INTERRUPTED_NOTICE + " Retrying..."
