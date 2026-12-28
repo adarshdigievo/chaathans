@@ -983,3 +983,24 @@ for line in sys.stdin:
         assert http.get("/api/state").json()["allowances"][provider] == result["report"]
         assert len(probes) == 1 and not probes[0].exists()
         assert auth.read_text() == "{}"
+
+def test_summary_etag_tracks_unverified_balances(tmp_path):
+    runtime = Quota()
+    runtime.account_tag = lambda identity: "tag-" + identity
+    runtime.providers = lambda: [{"id": "claude", "available": True, "allowance_account": "tag-first"}]
+    with client(tmp_path, runtime) as http:
+        host = http.app.state.host
+        report = {"provider": "claude", "observed_at": runtime.now, "reset_eligible": False,
+                  "windows": [{"name": "weekly", "remaining_percent": 0}]}
+        host.record_allowance(report, "first")
+        headers = {"x-chaathans-view": "summary"}
+        http.get("/api/state")
+        initial = http.get("/api/state", headers=headers)
+        assert initial.json()["allowances"]["claude"] == report
+        headers["if-none-match"] = initial.headers["etag"]
+        assert http.get("/api/state", headers=headers).status_code == 304
+        runtime.account = None
+        assert http.get("/api/allowances/claude").json()["report"] is None
+        changed = http.get("/api/state", headers=headers)
+        assert changed.status_code == 200
+        assert "claude" not in changed.json()["allowances"]

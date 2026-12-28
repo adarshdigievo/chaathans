@@ -1230,6 +1230,8 @@ def test_inconclusive_windows_identity_preserves_exhaustion(tmp_path, failure):
             result = await host.account_usage.get("claude")
             assert result["status"] == "unavailable" and result["report"] is None
             assert host.account_usage.for_state(native.providers()) == {}
+            await host.account_usage.reconcile_windows_accounts(native.providers())
+            assert "claude" in host.account_usage.for_state(native.providers())
             for text in ("Check the migration", "Verify the updated schema"):
                 turn(store, None, instant - timedelta(minutes=45), text)
             await host.suggestion_planner.scan({}, instant)
@@ -1271,6 +1273,45 @@ def test_codex_refresh_hides_old_windows_report_but_keeps_hold(tmp_path, action)
             host.record_allowance(new, "rotated")
             assert not planner.exhausted(planner.current_windows(store, "codex", instant))
             assert host.account_usage.for_state(native.providers()) == {"codex": new}
+        finally:
+            await host.stop()
+            store.close()
+
+    asyncio.run(exercise())
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize("result", ["old", None])
+def test_windows_usage_does_not_discard_newer_chat_observation(tmp_path, phase, result):
+    async def exercise():
+        store = Store(tmp_path)
+        native = Native()
+        native.account_tag = lambda identity: "tag-" + identity
+        native.allowance_identity = lambda provider: "original"
+        async def probe(provider):
+            return None
+
+        native.provider_allowance = probe
+        host = Host(store, native)
+        report = {"provider": "claude", "observed_at": datetime.now(UTC).timestamp(),
+                  "source": "Claude ACP rate-limit event", "reset_eligible": False,
+                  "windows": [{"name": "weekly", "status": "exhausted"}]}
+        host.record_allowance(report, "original")
+        step = 0
+
+        async def switched(provider):
+            nonlocal step
+            step += 1
+            if step == 1 and phase == "after":
+                return "original"
+            host.record_allowance(report, "latest")
+            return result
+
+        host.account_usage.identity = switched
+        try:
+            await host.account_usage.get("claude")
+            assert store.setting("allowance_bindings", {}) == {"claude": "latest"}
+            current = [{"id": "claude", "allowance_account": "tag-latest"}]
+            assert host.account_usage.for_state(current) == {"claude": report}
         finally:
             await host.stop()
             store.close()

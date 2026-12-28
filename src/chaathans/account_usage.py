@@ -107,6 +107,11 @@ class AccountUsage:
                 store.set_setting("allowances", reports)
                 store.set_setting("allowance_bindings", bindings)
 
+    def observation(self, provider):
+        store = self.host.store
+        return (store.setting("allowance_bindings", {}).get(provider),
+                store.setting("allowances", {}).get(provider))
+
     async def reconcile_windows_accounts(self, providers):
         """Retire a previous Windows login's balance only after confirming a switch."""
         tag = getattr(self.host.runtime, "account_tag", None)
@@ -122,12 +127,12 @@ class AccountUsage:
             if not windows_balance(report):
                 continue
             previous = store.setting("allowance_bindings", {}).get(provider)
-            if not previous or tag(previous) == current:
+            if not previous or (tag(previous) == current and provider not in self.unverified):
                 continue
             # Discovery can be cached. Never erase a fresh balance on the
             # strength of a stale catalog, a failed probe or a concurrent read.
             identity = await self.identity(provider)
-            if identity and tag(identity) == current and store.setting("allowance_bindings", {}).get(provider) == previous:
+            if identity and tag(identity) == current and self.observation(provider) == (previous, report):
                 self.discard_other_account(provider, identity)
 
     async def identity(self, provider):
@@ -155,8 +160,13 @@ class AccountUsage:
         if attempt and attempt[0] is None and now < attempt[2]:
             return response(provider, "unavailable", attempt[1], attempt[2] - now,
                             "Open the installed agent and check its subscription sign-in.")
+        # A chat may publish a new account observation during either native
+        # check. An older in-flight read must not hide or replace it.
+        before = self.observation(provider)
         identity = await self.identity(provider)
         now = self.clock()
+        if before != self.observation(provider):
+            return response(provider, "unavailable", now, 1, "Usage changed during the sign-in check.")
         self.discard_other_account(provider, identity)
         if not identity:
             self.attempts[provider] = (None, now, now + BACKOFF, False)
@@ -168,6 +178,7 @@ class AccountUsage:
             return self.result(provider, report, *attempt[1:])
         if report and report["source"] != "Claude ACP rate-limit event" and now < self.expiry(report):
             return self.result(provider, report, report["observed_at"], self.expiry(report), True)
+        before = self.observation(provider)
         prerequisite = None
         try:
             observed = await asyncio.wait_for(self.host.runtime.provider_allowance(provider), 15)
@@ -178,6 +189,8 @@ class AccountUsage:
             observed = None
         checked = self.clock()
         current_identity = await self.identity(provider)
+        if before != self.observation(provider):
+            return response(provider, "unavailable", checked, 1, "Usage changed during the sign-in check.")
         if identity != current_identity:
             self.discard_other_account(provider, current_identity)
             self.attempts.pop(provider, None)
