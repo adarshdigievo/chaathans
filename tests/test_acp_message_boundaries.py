@@ -1353,7 +1353,7 @@ def test_timer_keeps_ambiguous_prose_before_a_reply_boundary(tmp_path, monkeypat
     asyncio.run(session.request_prompt([]))
     deltas = [event for event in events if event["type"] == "delta"]
     assert [event["text"] for event in deltas] == ["Checking ", prefix, "Answer"]
-    assert not deltas[1].get("new_message") and deltas[2].get("new_message")
+    assert deltas[1].get("new_message") is False and deltas[2].get("new_message")
     assert "".join(session.text) == "Answer"
 
 
@@ -1480,3 +1480,129 @@ def test_unclosed_fence_preserves_separate_diagnostic_frames(tmp_path, outcome, 
         asyncio.run(session.request_prompt([]))
         assert "".join(session.text) == "Recovered"
     assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("activity", ["agent_thought_chunk", "tool_call"])
+@pytest.mark.parametrize("answer", ["", "Answer"])
+def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatch, activity, answer):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+
+    class DelayedRuntime(Runtime):
+        async def run_agent(self, *, emit, **kwargs):
+            session = Session("copilot", tmp_path, tmp_path, False, False, {})
+            session.id = "fixture"
+            session.emit = emit
+
+            async def update(text, event_type="agent_message_chunk", **extra):
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": event_type, "content": {"type": "text", "text": text}, **extra,
+                }})
+
+            await update("Checking ")
+            await update("I")
+            await update("Thinking", activity, toolCallId="t", title="Read", kind="read")
+            await session.retry_timer
+            if answer:
+                await update(answer)
+            await session.flush_retry_prefix()
+            return {"text": "".join(session.text), "session_id": session.id, "stop_reason": "end_turn"}
+
+    with client(tmp_path, DelayedRuntime()) as http:
+        chat = post(http, "/chats")
+        run = post(http, f"/chats/{chat['id']}/messages", {"content": "Check"})["run"]
+        done = eventually(lambda: (r if (r := http.get("/api/runs/" + run["id"]).json())["status"] == "completed" else None))
+        replies = [m for m in http.get(f"/api/chats/{chat['id']}").json()["messages"] if m["role"] == "assistant"]
+        assert [m["content"] for m in replies] == (["Checking I", answer] if answer else ["Checking I"])
+        assert done["final_message_id"] == replies[-1]["id"]
+
+
+@pytest.mark.parametrize("case", ["newline", "newline_split", "tagged", "prior", "fenced_header", "fenced_early", "fenced_notice",
+                                  "short_status", "partial_status", "bare_status"])
+def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        retry = "Info: Request failed due to a transient API error. Retrying..."
+        execution = "Error: Execution failed: private"
+        header = "Error: Failed to get response from the AI model; retried 5 times Last error: "
+        if case == "prior":
+            session.prior_message_ids.add("old")
+            chunks = [(retry, None), (header + "502 private", None), ("!", "old")]
+        elif case.startswith("fenced"):
+            parts = ["Error:", " Execution failed: private"] if case == "fenced_header" else [
+                "Info: Disabled tools: sample\n" + execution]
+            if case == "fenced_early":
+                parts = ["Err", "or: Execution failed: private"]
+            chunks = [("~~~python\n", None), *((part, None) for part in parts), ("\n~~~", None)]
+        elif case.endswith("status"):
+            code = {"short_status": "5", "partial_status": "50", "bare_status": "502"}[case]
+            chunks = [(retry, None), (header + code, None), ("Partial", "c"), (" private detail", None)]
+        else:
+            chunks = [("\r\n" + execution, None)]
+            if case == "newline_split":
+                chunks = [("\r\nError: Execution ", None), ("failed: private", None)]
+            if case == "tagged":
+                chunks = [("~~~python\nprint(1)", "a"), *chunks, ("\r\n~~~", "a")]
+        for text, mid in chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="Copilot"):
+        asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events)
+    assert "private" not in "".join(session.text)
+
+
+def test_open_fence_streams_code_without_waiting_for_a_closer(tmp_path):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "fixture"
+    events = []
+
+    async def emit(event):
+        events.append(event["text"])
+
+    async def stream():
+        session.emit = emit
+        for frame in ["~", "~~python\n", "x = 2\n", "x += 1\n" * 5000]:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": frame},
+            }})
+            assert events[-1] == frame
+
+    asyncio.run(stream())
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_skill_notice_with_first_answer_line(tmp_path, quoted):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "fixture"
+    events = []
+    warning = ("Warning: 7 of 36 skills exceeded the 15,000-character skill prompt budget and were "
+               "partially or completely redacted. Set SKILL_CHAR_BUDGET to adjust (too many skills "
+               "can degrade model performance).")
+    answer = "  Here is my answer.\r\nMore."
+
+    async def emit(event):
+        events.append(event)
+
+    async def stream():
+        session.emit = emit
+        for frame in (["Quote: "] if quoted else []) + [warning + "\r\n" + answer]:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": frame},
+            }})
+
+    asyncio.run(stream())
+    assert "".join(session.text) == ("Quote: " + warning + "\r\n" + answer if quoted else answer)
+    assert [e["text"] for e in events if e["type"] == "notice"] == ([] if quoted else [warning])

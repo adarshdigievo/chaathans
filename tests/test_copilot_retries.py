@@ -1,5 +1,6 @@
 """Replay Copilot's unlabelled retry frames through the session and the host."""
 
+import json
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -106,6 +107,9 @@ def test_reopen_corrects_only_verified_copilot_retry_failures(tmp_path, monkeypa
         assert "HTTP 502" in reply["content"] and "5 retries" in reply["content"] and "Bad Gateway" not in reply["content"]
         assert not store.recent_responses() and not message_search.search(store, "transient")
         events = store.events(run["id"])
+        for event in original:
+            if event.get("text") in {FAILURE, run["summary"]}:
+                event["text"] = corrected["summary"]
         assert events[:-1] == original
         assert events[-1]["status"] == "failed"
 
@@ -260,3 +264,62 @@ def test_repair_stops_pending_revision_of_failed_writer(tmp_path, origin, status
         assert store.events(revision["id"])[-1]["status"] == "cancelled"
         assert not store.get("run", writer["id"]).get("revision_run_id")
         assert store.get("run", other["id"]) == other
+
+
+def test_legacy_failure_is_private_in_run_and_paged_events(tmp_path):
+    with closing(Store(tmp_path)) as store:
+        run, _ = save_legacy_turn(store, [NOTICE, "Error: Failed to get response from the AI model; "
+                                                  "retried 1 time Last error: 502 PRIVATE_DETAIL"])
+        offset = store.events(run["id"])[1]["seq"]
+    with client(tmp_path) as http:
+        for suffix in ("", "/events", f"/events?after={offset}", "/events?view=activity"):
+            row = http.get("/api/runs/" + run["id"] + suffix)
+            row.raise_for_status()
+            assert "PRIVATE_DETAIL" not in row.text
+            assert "HTTP 502" in row.text
+
+
+@pytest.mark.parametrize("case", ["first", "previous", "newer", "queued", "paused", "removed"])
+def test_repair_goal_only_replaces_invalid_checkpoint(tmp_path, case):
+    with closing(Store(tmp_path)) as store:
+        prior = store.add("run", status="completed", summary="Earlier", goal_id="g")
+        run, message = save_legacy_turn(store)
+        if case == "previous":
+            store.update("run", prior["id"], chat_id=run["chat_id"])
+        store.update("run", run["id"], goal_id="g")
+        current = case not in {"newer", "queued"}
+        bad = message["content"]
+        goal = store.add("goal", identifier="g", chat_id=run["chat_id"], status="paused" if case == "paused" else "active",
+                         last_progress_run_id="next" if case == "newer" else run["id"],
+                         progress="Next" if case == "newer" else bad, summary="Next" if case == "newer" else bad,
+                         last_run_id=run["id"] if current else "next", next_run_at=now())
+        if case == "removed":
+            store.update("goal", "g", workspace_removed_at=now(), status="paused")
+    with closing(Store(tmp_path)) as store:
+        if case == "removed":
+            updated = json.loads(store.db.execute("SELECT data FROM objects WHERE kind='goal' AND id='g'").fetchone()[0])
+            assert updated["workspace_removed_at"]
+        else:
+            updated = store.get("goal", "g")
+        if case == "newer":
+            assert updated == goal
+            return
+        assert "Bad Gateway" not in updated["summary"]
+        assert updated["progress"] == ("Earlier" if case == "previous" else "")
+        assert updated.get("last_progress_run_id") == (prior["id"] if case == "previous" else None)
+        assert updated["status"] == ("active" if case == "queued" else "paused")
+        if case in {"first", "previous"}:
+            assert updated["next_run_at"] is None
+
+
+def test_repair_supersedes_only_undecided_experiment_proposals(tmp_path):
+    with closing(Store(tmp_path)) as store:
+        run, _ = save_legacy_turn(store)
+        store.update("run", run["id"], experiment=True)
+        rows = [store.add("approval", run_id=run["id"], status=status)
+                for status in ("preparing", "pending", "approved", "rejected", "deferred")]
+        unrelated = store.add("approval", run_id="other", status="pending")
+    with closing(Store(tmp_path)) as store:
+        assert [store.get("approval", row["id"])["status"] for row in rows] == [
+            "superseded", "superseded", "approved", "rejected", "deferred"]
+        assert store.get("approval", unrelated["id"]) == unrelated

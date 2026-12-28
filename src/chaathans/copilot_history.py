@@ -1,5 +1,7 @@
 """Correct older Copilot turns that stored retry diagnostics as the answer."""
 
+import json
+
 from .copilot_adapter import RETRY_NOTICE, response_failure
 
 
@@ -24,7 +26,7 @@ def _recorded_failure(store, run_id, first, content):
         return None
     failure = response_failure(last)
     if failure and failure.retries == str(len(notices)):
-        return failure
+        return failure, error["seq"], end["seq"]
 
 
 def _restore_result(store, run):
@@ -45,6 +47,36 @@ def _restore_result(store, run):
             store.set_setting("proactive-notices", [
                 {**n, "run": original} if n.get("run") == run["id"] else n for n in notices
             ])
+
+
+def _restore_goal(store, run, content):
+    # Removed workspaces can be reopened. Include their paused goals, but
+    # never overwrite a newer checkpoint or resume an owner-stopped goal.
+    row = store.db.execute("SELECT data FROM objects WHERE kind='goal' AND id=?", (run["goal_id"],)).fetchone()
+    if not row:
+        return
+    original = json.loads(row[0])
+    goal = original.copy()
+    if goal.get("chat_id") != run["chat_id"]:
+        return
+    if goal.get("last_progress_run_id") == run["id"]:
+        prior = store.db.execute("""
+            SELECT r.id, coalesce(json_extract(m.data,'$.content'), json_extract(r.data,'$.summary'), '')
+            FROM objects r LEFT JOIN objects m ON m.kind='message' AND m.id=json_extract(r.data,'$.final_message_id')
+                AND json_extract(m.data,'$.run_id')=r.id AND json_extract(m.data,'$.chat_id')=?
+                AND json_extract(m.data,'$.role')='assistant'
+            WHERE r.kind='run' AND r.seq < (SELECT seq FROM objects WHERE kind='run' AND id=?)
+              AND json_extract(r.data,'$.chat_id')=? AND json_extract(r.data,'$.goal_id')=?
+              AND json_extract(r.data,'$.status')='completed' AND NOT coalesce(json_extract(r.data,'$.stop_requested'),0)
+            ORDER BY r.seq DESC LIMIT 1
+        """, (run["chat_id"], run["id"], run["chat_id"], run["goal_id"])).fetchone()
+        goal["last_progress_run_id"], goal["progress"] = (prior[0], prior[1][:4000]) if prior else (None, "")
+        if goal.get("summary") in (content[:4000], ("Checkpoint limit reached. " + content)[:4000]):
+            goal["summary"] = goal["progress"] or run["summary"]
+    if goal.get("last_run_id") == run["id"] and goal.get("status") == "active":
+        goal.update(status="paused", next_run_at=None, summary=run["summary"])
+    if goal != original:
+        store.db.execute("UPDATE objects SET data=? WHERE kind='goal' AND id=?", (json.dumps(goal), run["goal_id"]))
 
 
 def repair_retry_failures(store):
@@ -70,16 +102,28 @@ def repair_retry_failures(store):
               AND json_extract(m.data,'$.role')='assistant' AND NOT coalesce(json_extract(m.data,'$.imported'),0)
         """, (RETRY_NOTICE + "%",)).fetchall()
         revisions = []
+        checkpoints = []
         for run_id, message_id, first, content in candidates:
-            failure = _recorded_failure(store, run_id, first, content)
-            if not failure:
+            evidence = _recorded_failure(store, run_id, first, content)
+            if not evidence:
                 continue
-            # Preserve message links, original dates and the raw activity log.
-            # Running Host.finish here would also trigger normal delivery actions.
+            # The inspector and paged history expose both frames. Keep their
+            # sequence numbers, timestamps and unrelated activity intact.
+            failure, error_seq, end_seq = evidence
             summary = str(failure)
+            store.db.execute("""
+                UPDATE events SET data=json_set(data,'$.text',?) WHERE run_id=? AND seq IN (?,?)
+            """, (summary, run_id, error_seq, end_seq))
             store.update("message", message_id, touch=False, mode="run_failure", content=summary)
             run = store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
                                summary=summary, review_digest=None)
+            if run.get("goal_id"):
+                checkpoints.append((run, content))
+            if run.get("experiment"):
+                # Avoid replaying live delivery actions or changing a decision.
+                for proposal in store.items("approval", run_id=run_id):
+                    if proposal["status"] in {"pending", "preparing"}:
+                        store.update("approval", proposal["id"], touch=False, status="superseded")
             # Reviews and revisions depend on the invalid answer. Waiting
             # questions can requeue them after restart. Helpers share review_of
             # but have their own assignments and do not use the review packet.
@@ -106,6 +150,8 @@ def repair_retry_failures(store):
             store.event(run_id, {"type": "status", "status": "failed", "text": summary})
             if run.get("revision_of") and run.get("source_run_id"):
                 revisions.append(run)
+        for run, content in checkpoints:
+            _restore_goal(store, run, content)
         # The original may itself have needed repair in this transaction.
         for revision in revisions:
             _restore_result(store, revision)

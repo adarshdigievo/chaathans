@@ -1090,7 +1090,7 @@ class Session:
         self.retry_deltas = []
         self.retry_lock = asyncio.Lock()
         self.retry_timer = None
-        self.retry_fence = []
+        self.retry_fence = None
         self.published_boundary = self.published_answer = False
         self.after_progress = False
         self.last_used = time.monotonic()
@@ -1527,13 +1527,11 @@ class Session:
                     # an unclassified header. Tools may already have run.
                     async with self.retry_lock:
                         self.stop_retry_timer()
-                        await self.flush_retry_fence()
                         self.retry_prefix = ""
                         await self.replay_retry_chunks()
                     raise
                 async with self.retry_lock:
                     self.stop_retry_timer()
-                    await self.flush_retry_fence()
                     await self.flush_retry_prefix()
                 if self.pending_retry_error and result.get("stopReason") == "end_turn":
                     raise AgentError(str(self.pending_retry_error))
@@ -1548,7 +1546,7 @@ class Session:
             self.retry_indents.clear()
             self.retry_activity = False
             self.retry_deltas.clear()
-            self.retry_fence.clear()
+            self.retry_fence = None
             self.published_boundary = self.published_answer = False
             self.stop_retry_timer()
 
@@ -1653,16 +1651,6 @@ class Session:
         self.retry_indents.pop(None, None)
         self.after_progress = False
 
-    async def flush_retry_fence(self):
-        if not self.retry_fence:
-            return
-        from . import copilot_adapter
-        chunks, self.retry_fence = self.retry_fence, []
-        for text in copilot_adapter.retry_frames(chunks):
-            await self.apply_notification("session/update", {"sessionId": self.id, "update": {
-                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
-            }}, final_fence=True)
-
     async def flush_retry_prefix(self, *, continuing_answer=False):
         if self.retry_prefix:
             text, self.retry_prefix = self.retry_prefix, ""
@@ -1711,7 +1699,9 @@ class Session:
                 event["new_message"] = True
                 self.text = []
                 self.current_message_id = None
-            elif named:
+            elif named or (self.provider == "copilot" and self.text):
+                # A timer can have emitted later progress before this delta.
+                # Do not let the host infer a new message from that progress.
                 event["new_message"] = False
             parts = self.text
             if named:
@@ -1719,7 +1709,9 @@ class Session:
                 self.message_texts[message_id] = parts
         if parts is self.text:
             # Late deltas for a known ID belong to its existing answer.
-            if not continuing_message:
+            interleaved = (named and self.pending_retry_error and self.pending_retry_error.awaiting_detail
+                           and not self.after_progress)
+            if not continuing_message and not interleaved:
                 # A retry can stream a partial answer before failing. Keep
                 # recognizing its terminal diagnostics until the prompt ends.
                 self.pending_retry_error = None
@@ -1740,7 +1732,7 @@ class Session:
             elif self.retry_timer is None:
                 self.retry_timer = asyncio.create_task(self.release_retry_activity())
 
-    async def apply_notification(self, method, params, *, final_fence=False):
+    async def apply_notification(self, method, params):
         if method != "session/update":
             return
         update = params.get("update", {})
@@ -1802,7 +1794,7 @@ class Session:
             return
         if self.retry_fence and (kind in ("agent_thought_chunk", "tool_call")
                                  or (kind == "agent_message_chunk" and update.get("messageId"))):
-            await self.flush_retry_fence()
+            self.retry_fence = None
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
                                   or (kind == "agent_message_chunk" and update.get("messageId"))):
             # A tagged reply or activity cannot extend a notice's optional
@@ -1813,25 +1805,27 @@ class Session:
         if kind == "agent_message_chunk":
             block = update.get("content", {})
             if block.get("type") == "text" and (text := block.get("text")):
-                if not final_fence and self.conn is not None and not self.conn.prompt_open:
+                if self.conn is not None and not self.conn.prompt_open:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
-                if self.retry_fence and not named:
+                if (named and self.pending_retry_error and not self.after_progress
+                        and message_id in self.prior_message_ids and message_id not in self.message_texts):
+                    # A late ID from the previous prompt is not fresh recovery.
+                    return
+                if self.retry_fence and self.retry_fence.quoted and not named:
                     from . import copilot_adapter
-                    # A separate provider frame takes precedence over an open
-                    # quotation. A later closing fence cannot make it public.
                     if copilot_adapter.fenced_diagnostic(text):
-                        await self.flush_retry_fence()
+                        self.retry_fence = None
                         self.copilot_retrying = True
                         text = text.lstrip()
-                        final_fence = True
                     else:
-                        self.retry_fence.append(text)
                         self.record_progress()
-                        if ("`" in text or "~" in text) and not copilot_adapter.pending_code_fence("".join(self.retry_fence)):
-                            await self.flush_retry_fence()
-                        return
+                        end = self.retry_fence.feed(text, stop_at_close=True) or len(text)
+                        await self.replay_retry_chunks(text[:end])
+                        if end == len(text):
+                            return
+                        text = text[end:]
                 if (not named and self.pending_retry_error
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new
@@ -1939,18 +1933,13 @@ class Session:
                     from . import copilot_adapter
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
-                    # Decide whether a retry line is quoted before extracting
-                    # it. The closing marker may be in a later frame.
-                    if not final_fence and copilot_adapter.pending_code_fence(text):
-                        self.retry_fence.append(text)
-                        return
                     if embedded := copilot_adapter.embedded_retry_notice(text):
                         partial, separator, text = embedded
                         await self.replay_retry_chunks(partial)
                         # Keep one original line break if the reply resumes.
                         # A terminal diagnostic clears pending indentation.
                         self.retry_indents[None] = separator
-                    if bundle := copilot_adapter.bundled_notices(text):
+                    if bundle := copilot_adapter.bundled_notices(text, first_line=not self.text or self.after_progress):
                         notices, remaining = bundle
                         # Activity offsets refer to the original frame. Anything
                         # inside the stripped notices precedes the first answer.
@@ -1972,7 +1961,7 @@ class Session:
                             # Restore the original separator if a short prefix
                             # like "E" turns out to start ordinary prose.
                             self.retry_indents[None] = newline
-                    if self.copilot_retrying and text.lstrip("\r\n").startswith("Error: Execution failed: "):
+                    if text.lstrip("\r\n").startswith("Error: Execution failed: "):
                         text = text.lstrip("\r\n")
                     error = copilot_adapter.response_failure(text)
                     # Execution failures were already explicit provider diagnostics
@@ -1986,7 +1975,7 @@ class Session:
                         self.mark_response_failure(error)
                         return
                     part = text.lstrip()
-                    if ("Error: Execution failed: ".startswith(text)
+                    if ((text.strip() and "Error: Execution failed: ".startswith(text.lstrip("\r\n")))
                             or copilot_adapter.retry_notice_prefix(part)
                             or ((not self.text or self.after_progress) and copilot_adapter.skill_warning_prefix(part))
                             or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
@@ -2005,6 +1994,9 @@ class Session:
                             self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return
+                    if self.retry_fence is None:
+                        self.retry_fence = copilot_adapter.StreamingFence()
+                    self.retry_fence.feed(text)
                     await self.replay_retry_chunks(text)
                     return
                 indent = self.retry_indents.pop(message_id if named else None, "")

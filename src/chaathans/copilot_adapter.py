@@ -123,7 +123,7 @@ def retry_failure_prefix(text):
     return False
 
 
-def bundled_notices(text):
+def bundled_notices(text, *, first_line=False):
     """Separate complete notice lines from other notices or a diagnostic."""
     if "\n" not in text or not text.lstrip().startswith(("Info:", "Warning:")):
         return None
@@ -145,7 +145,7 @@ def bundled_notices(text):
     tail = rest.lstrip()
     # A complete retry line can share a frame with a partial answer.
     # Keep the retry state for any subsequent terminal diagnostic.
-    if (any(is_retry_notice(line) for line in notices)
+    if ((first_line and is_skill_warning(notices[0])) or any(is_retry_notice(line) for line in notices)
             or not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
             or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
         return notices, rest
@@ -171,38 +171,67 @@ def closed_code_fences(text):
     return (pair for pair in code_fences(text) if pair[1] is not None)
 
 
-def retry_frames(chunks):
-    """Join only frame boundaries that fall inside a confirmed code quotation."""
-    fences = closed_code_fences("".join(chunks))
-    fence = next(fences, None)
-    offset = start = 0
-    for end, chunk in enumerate(chunks, 1):
-        offset += len(chunk)
-        while fence and offset >= fence[1]:
-            fence = next(fences, None)
-        if not fence or offset <= fence[0]:
-            yield "".join(chunks[start:end])
-            start = end
+class StreamingFence:
+    """Track an untagged Markdown fence without retaining the code inside it."""
+
+    def __init__(self):
+        self.opening = None
+        self.start_line()
+
+    def start_line(self):
+        self.indent = self.width = 0
+        self.marker = ""
+        self.tail = self.invalid = False
+
+    @property
+    def quoted(self):
+        return self.opening is not None or (self.width >= 3 and not self.invalid)
+
+    def feed(self, text, *, stop_at_close=False):
+        """Return the offset after a closing line, if this frame closes a previous block."""
+        closed = 0
+        for line in text.splitlines(keepends=True):
+            body = line.rstrip("\r\n")
+            if not self.invalid:
+                if not self.marker:
+                    rest = body.lstrip(" ")
+                    self.indent += len(body) - len(rest)
+                    self.invalid = self.indent > 3 or bool(rest and rest[0] not in "`~")
+                    if rest and not self.invalid:
+                        self.marker = rest[0]
+                    body = rest
+                if self.marker and not self.tail:
+                    rest = body.lstrip(self.marker)
+                    self.width += len(body) - len(rest)
+                    self.tail = bool(rest)
+                    body = rest
+                if self.opening:
+                    self.invalid |= bool(body.strip(" \t"))
+                elif self.marker == "`":
+                    self.invalid |= "`" in body
+            closed += len(line)
+            if line.endswith(("\r", "\n")):
+                if not self.invalid and self.width >= 3:
+                    if not self.opening:
+                        self.opening = self.marker, self.width
+                    elif self.marker == self.opening[0] and self.width >= self.opening[1]:
+                        self.opening = None
+                        if stop_at_close:
+                            self.start_line()
+                            return closed
+                self.start_line()
+        return 0
 
 
 def fenced_diagnostic(text):
-    """Keep standalone retry frames separate even when a quotation is unfinished."""
+    """A separate CLI frame outranks a quotation. Single-character quotes still stream."""
     part = text.lstrip()
-    if is_retry_notice(part.partition("\n")[0]):
+    if is_retry_notice(part.partition("\n")[0]) or bundled_notices(part):
         return True
-    # Require a distinct error header so character-by-character quotations
-    # stay intact, while a split provider header can still be completed.
-    return part.startswith("Error: ") and (
+    return len(part) >= 2 and part.startswith("E") and (
         part.startswith("Error: Execution failed: ") or retry_failure_prefix(part)
         or truncated_retry_failure(part) or response_failure(part) is not None
     )
-
-
-def pending_code_fence(text):
-    if "`" not in text and "~" not in text:
-        return False
-    return (any(end is None for _, end in code_fences(text))
-            or bool(re.search(r"(?:^|\n) {0,3}(?:`{1,2}|~{1,2})$", text)))
 
 
 def diagnostic_header(line):
@@ -270,7 +299,7 @@ def continues_diagnostic(prefix, text, retrying):
     """After activity, distinguish a split header/status from a new answer."""
     partial = response_failure(prefix)
     if partial and partial.reading_code:
-        return text[0] in "0123456789"
+        return text[0].isspace() or text[0] in "0123456789"
     combined = prefix + text
     if truncated_retry_failure(prefix):
         return retry_failure_prefix(combined) or response_failure(combined) is not None
