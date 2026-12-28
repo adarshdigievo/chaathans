@@ -44,6 +44,10 @@ def visible(report, now):
     return {k: v for k, v in {**report, "windows": list(windows.values())}.items() if k != "last_event"}
 
 
+def windows_balance(report):
+    return any(item.get("reset_eligible") is False for item in (report, report.get("last_event") or {}))
+
+
 class AccountUsage:
     def __init__(self, host):
         self.host = host
@@ -93,6 +97,29 @@ class AccountUsage:
             with store.transaction():
                 store.set_setting("allowances", reports)
                 store.set_setting("allowance_bindings", bindings)
+
+    async def reconcile_windows_accounts(self, providers):
+        """Retire a previous Windows login's balance only after confirming a switch."""
+        tag = getattr(self.host.runtime, "account_tag", None)
+        if not tag or not getattr(self.host.runtime, "allowance_identity", None):
+            return
+        store = self.host.store
+        for row in providers:
+            provider = row["id"]
+            current = row.get("allowance_account")
+            if provider not in {"codex", "claude"} or not current:
+                continue
+            report = store.setting("allowances", {}).get(provider, {})
+            if not windows_balance(report):
+                continue
+            previous = store.setting("allowance_bindings", {}).get(provider)
+            if not previous or tag(previous) == current:
+                continue
+            # Discovery can be cached. Never erase a fresh balance on the
+            # strength of a stale catalog, a failed probe or a concurrent read.
+            identity = await self.identity(provider)
+            if identity and tag(identity) == current and store.setting("allowance_bindings", {}).get(provider) == previous:
+                self.discard_other_account(provider, identity)
 
     async def identity(self, provider):
         try:

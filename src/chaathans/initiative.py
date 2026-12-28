@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import acp_workspace, experiment_patterns, experiment_results, watch_chats
-from .account_usage import FRESH_SECONDS
+from .account_usage import FRESH_SECONDS, windows_balance
 from .experiment_workspace import maintained_snapshot, suite_inputs
 from .orchestration import fingerprint, queue_watch
 from .store import Problem
@@ -81,7 +81,7 @@ def exhausted(windows):
 
 def expiring_windows(store, provider, current):
     report = store.setting("allowances", {}).get(provider, {})
-    if any(item.get("reset_eligible") is False for item in (report, report.get("last_event") or {})):
+    if windows_balance(report):
         return []
     windows = current_windows(store, provider, current)
     if exhausted(windows):

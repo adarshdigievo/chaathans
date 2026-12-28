@@ -192,6 +192,7 @@ class Host:
             disabled = self.disabled_providers()
             kwargs = {"disabled":disabled} if self.runtime is agent_runtime and disabled else {}
             rows = [dict(row) for row in await asyncio.to_thread(probe, **kwargs)]
+            await self.account_usage.reconcile_windows_accounts(rows)
             for row in rows:
                 provider_signin.annotate(self.store, row)
                 profile = row.pop("_catalog_profile", None)

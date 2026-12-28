@@ -1145,3 +1145,62 @@ def test_default_contributor_gets_suggestions_at_workspace_cadence_without_repos
             store.close()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("consumer", ["initiative", "planner"])
+@pytest.mark.parametrize("account", ["old", "new", None])
+def test_windows_exhaustion_is_rechecked_after_an_account_switch(tmp_path, consumer, account):
+    async def exercise():
+        store = Store(tmp_path)
+        native = Native()
+        native.account_tag = lambda identity: "tag-" + identity
+        native.allowance_identity = lambda provider: account
+        native.providers = lambda: [{"id": "claude", "available": True, "allowance_account": "tag-new"}]
+        host = Host(store, native)
+        instant = datetime.now(UTC)
+        host.record_allowance({
+            "provider": "claude", "observed_at": instant.timestamp(), "reset_eligible": False,
+            "windows": [{"name": "weekly", "remaining_percent": 0}],
+        }, "old")
+        try:
+            if consumer == "initiative":
+                await host.watches.providers()
+            else:
+                for text in ("Check the migration", "Verify the updated schema"):
+                    turn(store, None, instant - timedelta(minutes=45), text)
+                await host.suggestion_planner.scan({}, instant)
+                assert bool(native.calls) == (account == "new")
+            assert planner.exhausted(planner.current_windows(store, "claude", instant)) == (account != "new")
+        finally:
+            await host.stop()
+            store.close()
+
+    asyncio.run(exercise())
+
+
+def test_provider_discovery_keeps_a_newer_windows_balance(tmp_path):
+    async def exercise():
+        store = Store(tmp_path)
+        native = Native()
+        native.account_tag = lambda identity: "tag-" + identity
+        native.providers = lambda: [{"id": "claude", "available": True, "allowance_account": "tag-next"}]
+        host = Host(store, native)
+        report = {"provider": "claude", "observed_at": datetime.now(UTC).timestamp(),
+                  "reset_eligible": False, "windows": [{"name": "weekly", "remaining_percent": 0}]}
+        host.record_allowance(report, "old")
+
+        async def switched_again(provider):
+            host.record_allowance(report, "latest")
+            return "next"
+
+        native.allowance_identity = lambda provider: "next"
+        host.account_usage.identity = switched_again
+        try:
+            await host.providers()
+            assert store.setting("allowance_bindings", {}) == {"claude": "latest"}
+            assert store.setting("allowances", {})["claude"] == report
+        finally:
+            await host.stop()
+            store.close()
+
+    asyncio.run(exercise())
