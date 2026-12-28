@@ -1712,10 +1712,12 @@ class Session:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
-                if not named and self.pending_retry_error and not self.after_progress:
-                    # Untagged text may still be the provider's private error detail.
-                    # Only a new message ID, tool or thought can start another answer.
+                if (not named and self.pending_retry_error
+                        and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
+                    # Activity inside a split diagnostic does not end it. A new
+                    # ID or activity after its detail can start another answer.
                     self.pending_retry_error.consume(text)
+                    self.after_progress = False
                     self.record_progress()
                     return
                 if self.retry_prefix and named and (

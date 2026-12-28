@@ -1023,9 +1023,13 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
     assert "private" not in str(events)
 
 
-@pytest.mark.parametrize("tail", ["", "5", "5 ", "5 t", "5 tim", "5 time", "5 times L", "5 times\n", "5 times\r\n"])
+@pytest.mark.parametrize("tail", [
+    "", " ", " retr", " retried", " retried ", " retried 5", " retried 5 ", " retried 5 t",
+    " retried 5 tim", " retried 5 time", " retried 5 times L", " retried 5 times\n", " retried 5 times\r\n",
+    " \n", " retr\r\n",
+])
 @pytest.mark.parametrize("start", ["", "Partial answer\n"])
-def test_copilot_truncated_numeric_retry_is_not_an_answer(tmp_path, start, tail):
+def test_copilot_truncated_retry_header_is_not_an_answer(tmp_path, start, tail):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
@@ -1035,7 +1039,7 @@ def test_copilot_truncated_numeric_retry_is_not_an_answer(tmp_path, start, tail)
 
     async def request(*args, **kwargs):
         for text in ("Info: Request failed due to a transient API error. Retrying...",
-                     start + "Error: Failed to get response from the AI model; retried ", tail):
+                     start + "Error: Failed to get response from the AI model;", tail):
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})
@@ -1046,7 +1050,55 @@ def test_copilot_truncated_numeric_retry_is_not_an_answer(tmp_path, start, tail)
     with pytest.raises(AgentError, match="Copilot"):
         asyncio.run(session.request_prompt([]))
     assert "".join(session.text) == start.rstrip()
-    assert "retried" not in str(events)
+    assert "Failed to get response" not in str(events)
+
+
+@pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
+@pytest.mark.parametrize("status", ["502", "502 ", "502\r\n"])
+@pytest.mark.parametrize("recovery", ["none", "new_id", "later_activity"])
+def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activity, status, recovery):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(event_type, **fields):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": event_type, **fields,
+        }})
+
+    async def chunk(text, message=None):
+        await send("agent_message_chunk", messageId=message, content={"type": "text", "text": text})
+
+    async def request(*args, **kwargs):
+        await chunk("Info: Request failed due to a transient API error. Retrying...")
+        await chunk("Error: Failed to get response from the AI model; retried 5 times Last error: " + status)
+        if activity == "tool_call":
+            await send(activity, toolCallId="tool", title="Read", kind="read")
+        else:
+            await send(activity, content={"type": "text", "text": "Thinking"})
+        if recovery == "new_id":
+            await chunk("Clean answer", "new")
+        else:
+            await chunk(" private")
+            await chunk(" detail")
+            if recovery == "later_activity":
+                await send("agent_thought_chunk", content={"type": "text", "text": "Trying again"})
+                await chunk("Clean answer")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if recovery == "none":
+        with pytest.raises(AgentError, match="HTTP 502"):
+            asyncio.run(session.request_prompt([]))
+        assert not session.text
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Clean answer"
+    assert "private" not in str(events) and " detail" not in str(events)
 
 
 @pytest.mark.parametrize("first", ["5", "50"])

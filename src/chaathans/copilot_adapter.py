@@ -191,10 +191,14 @@ def diagnostic_start(text, retrying):
 
 
 def truncated_retry_failure(text):
-    # A held header can stop before the count or inside the word "times".
-    # A nonnumeric continuation such as "retried manually" is ordinary prose.
-    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (?:[0-9]+|\s*$)",
-                    text.lstrip())
+    # A retry can end anywhere after the diagnostic's identifying clause.
+    # Shorter fragments and continuations such as "retried manually" can be prose.
+    part = text.lstrip().rstrip("\r\n")
+    header = re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model;", part)
+    if not header:
+        return False
+    tail = part[header.end():]
+    return " retried ".startswith(tail) or bool(re.match(r" retried (?:[0-9]+|\s*$)", tail))
 
 
 class ResponseFailure:
@@ -204,10 +208,16 @@ class ResponseFailure:
         self.retries = retries
         self.code = ""
         self.reading_code = retries is not None
+        self.awaiting_detail = self.reading_code
 
     def consume(self, text):
         if not self.reading_code:
+            if text.strip():
+                self.awaiting_detail = False
             return
+        # A bare status, even with a trailing space, can precede a separate
+        # provider detail frame. Remember only whether that detail started.
+        remaining = 3 - len(self.code)
         prefix = self.code + text[:4]
         if re.fullmatch(r"[45][0-9]{0,2}", prefix):
             self.code = prefix
@@ -215,6 +225,7 @@ class ResponseFailure:
             match = re.match(r"([45][0-9]{2})\b", prefix)
             self.code = match[1] if match else ""
             self.reading_code = False
+            self.awaiting_detail = bool(match) and not text[remaining:].strip()
 
     def __str__(self):
         if self.retries is None:
