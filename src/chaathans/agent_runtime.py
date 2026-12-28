@@ -1544,14 +1544,21 @@ class Session:
         self.retry_indents.pop(None, None)
         self.after_progress = False
 
-    async def flush_retry_prefix(self):
+    async def flush_retry_prefix(self, *, continuing_answer=False):
         if self.retry_prefix:
             text, self.retry_prefix = self.retry_prefix, ""
             self.retry_activity = False
             from . import copilot_adapter
             if text.startswith("Error: Execution failed: ") or copilot_adapter.truncated_retry_failure(text):
-                self.mark_response_failure(copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure())
+                # A fragment interleaved with a truncated failure cannot by
+                # itself make end_turn successful. Replay it as a new answer
+                # only when another chunk actually continues that answer.
+                error = copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure()
+                if continuing_answer:
+                    self.mark_response_failure(error)
                 await self.replay_retry_chunks()
+                if not continuing_answer:
+                    self.mark_response_failure(error)
             else:
                 await self.replay_retry_chunks(text)
 
@@ -1682,7 +1689,7 @@ class Session:
                     from . import copilot_adapter
                     if not copilot_adapter.continues_diagnostic(self.retry_prefix, text, self.copilot_retrying):
                         progress = self.after_progress
-                        await self.flush_retry_prefix()
+                        await self.flush_retry_prefix(continuing_answer=bool(text.strip()))
                         self.after_progress = progress
                     self.retry_activity = False
                 if self.retry_prefix and not named:
@@ -1743,11 +1750,15 @@ class Session:
                     from . import copilot_adapter
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
-                    if bundle := copilot_adapter.bundled_retries(text):
-                        count, text = bundle
-                        self.copilot_retrying = True
-                        for _ in range(count):
-                            await self.emit({"type": "notice", "text": copilot_adapter.RETRY_NOTICE})
+                    if bundle := copilot_adapter.bundled_notices(text):
+                        notices, text = bundle
+                        if copilot_adapter.RETRY_NOTICE in notices:
+                            self.copilot_retrying = True
+                        for notice in notices:
+                            await self.emit({"type": "notice", "text": notice})
+                        if not text.strip():
+                            await self.replay_retry_chunks()
+                            return
                     if self.copilot_retrying and text.lstrip("\r\n").startswith("Error: Execution failed: "):
                         text = text.lstrip("\r\n")
                     error = copilot_adapter.response_failure(text)

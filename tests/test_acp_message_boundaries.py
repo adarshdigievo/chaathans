@@ -176,7 +176,7 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
     "current_before", "current_after", "current_after_tool", "current_after_thought", "recovery",
     "prior_thought", "late_then_answer", "new_id", "indent_id", "indent_id_untagged", "indent_id_error",
     "late_mid_header", "plan_mid_header", "thought_mid_header", "tool_mid_header",
-    "partial_tagged", "partial_untagged",
+    "partial_tagged", "partial_untagged", "truncated_with_delta",
 ])
 def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -207,6 +207,10 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
         if case == "prior_thought":
             await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
         header = "Error: Failed to get response from the AI model; retried 5 times "
+        if case == "truncated_with_delta":
+            await chunk(header)
+            await chunk("Partial", "c")
+            return {"stopReason": "end_turn"}
         if case.endswith("_mid_header"):
             await chunk(header)
             if case == "thought_mid_header":
@@ -249,7 +253,11 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case.startswith(("blank", "current")) or case in {
+    if case == "truncated_with_delta":
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "".join(session.message_texts["c"]) == "Partial"
+    elif case.startswith(("blank", "current")) or case in {
         "late_before", "late_after", "recovery", "prior_thought", "late_mid_header", "plan_mid_header",
         "partial_tagged", "partial_untagged", "indent_id_error", "indent_id_untagged",
         "thought_mid_header", "tool_mid_header",
@@ -273,6 +281,8 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
 def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path):
     notice = "Info: Request failed due to a transient API error. Retrying..."
     failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+
+    interrupted = "Info: Response was interrupted due to a server error."
 
     async def attempt(chunks, recover=False, first=None):
         session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -304,16 +314,23 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
                 await session.request_prompt([])
             if first:
                 assert events.pop(1 if chunks[0] == notice else 0)["text"] == first
-            assert events == [{"type": "notice", "text": notice}] * "".join(chunks).count(notice)
+            expected = [notice] * "".join(chunks).count(notice)
+            if interrupted in "".join(chunks):
+                expected.append(interrupted)
+            assert events == [{"type": "notice", "text": line} for line in expected]
             assert "".join(session.text) == (first or "")
 
     async def run():
         await attempt((notice, "    ", failure.split("Last error:")[0]), recover=True)
         await attempt((notice + "\n" + failure,))
-        await attempt((notice + "\n" + notice + "\n" + failure,))
-        await attempt((notice + "\r\n" + notice, failure))
-        await attempt((notice + "\n" + notice[:12], notice[12:] + "\n" + failure))
-        await attempt((notice[:10], notice[10:] + "\r\n" + failure[:23], failure[23:]))
+        await attempt((notice, interrupted + "\n" + failure))
+        await attempt((notice + "\n" + interrupted, failure))
+        for newline in ("\n", "\r\n"):
+            bundled = newline.join((notice, notice, failure))
+            await attempt((bundled,))
+            await attempt((newline.join((notice, "", notice, "")), failure))
+            for split in range(1, len(bundled)):
+                await attempt((bundled[:split], bundled[split:]))
         for i in range(1, len(notice)):
             await attempt((notice[:i], notice[i:], failure))
         for diagnostic in (failure, failure.replace("times Last", "times (total retry wait time: 14.65 seconds) Last")):
@@ -542,7 +559,7 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
     "exhausted", "wrapped", "wrapped_alone", "recovered", "quoted", "untagged", "split",
     "retry_quote", "blank", "fallback", "tagged", "wrapped_blank", "wrapped_tagged_blank",
     "wrapped_detail", "wrapped_status", "wrapped_prefix", "fallback_blank", "truncated",
-    "newline", "bundled_newline",
+    "newline", "bundled_newline", "interrupted_line",
 ])
 def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -577,6 +594,8 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
             chunks = ("Error: Execution failed: private-provider-detail", " private")
         if mode == "fallback_blank":
             chunks = (retry, "\n", "Error: Execution failed: private-provider-detail")
+        if mode == "interrupted_line":
+            chunks = ("Info: Response was interrupted due to a server error.\nError: Execution failed: private-provider-detail",)
         if mode in {"newline", "bundled_newline"}:
             chunks = (retry, "\nError: Execution failed: private-provider-detail")
             if mode == "bundled_newline":
@@ -602,10 +621,11 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if mode in {"fallback", "fallback_blank", "truncated", "newline", "bundled_newline"}:
+    if mode in {"fallback", "fallback_blank", "truncated", "newline", "bundled_newline", "interrupted_line"}:
         with pytest.raises(AgentError, match="Copilot") as failure:
             asyncio.run(session.request_prompt([]))
         assert "private-provider-detail" not in str(failure.value)
+        assert not any("private-provider-detail" in event.get("text", "") for event in events)
         assert [e["type"] for e in events] == ([] if mode == "fallback" else ["notice"])
         assert not session.text
     elif mode in {"exhausted", "blank"} or mode.startswith("wrapped"):

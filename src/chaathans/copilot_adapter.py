@@ -72,19 +72,27 @@ def retry_failure_prefix(text):
     return False
 
 
-def bundled_retries(text):
-    """Separate complete notice lines only when another diagnostic follows."""
-    part = text.lstrip()
-    if not part.startswith(RETRY_NOTICE):
+def bundled_notices(text):
+    """Separate complete notice lines from other notices or a diagnostic."""
+    if "\n" not in text or not text.lstrip().startswith(("Info:", "Warning:")):
         return None
-    lines = re.match(r"(?:" + re.escape(RETRY_NOTICE) + r"[ \t]*\r?\n)+", part)
-    if not lines:
+    notices = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        if not line.strip():
+            pos += len(line)
+            continue
+        if not is_notice(line.strip()):
+            break
+        notices.append(line.strip())
+        pos += len(line)
+    if not notices:
         return None
-    rest = part[lines.end():]
+    rest = text[pos:]
     tail = rest.lstrip()
-    if tail and (RETRY_NOTICE.startswith(tail) or retry_failure_prefix(rest)
-                 or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
-        return lines[0].count("\n"), rest
+    if (not tail or RETRY_NOTICE.startswith(tail.rstrip()) or retry_failure_prefix(rest)
+            or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
+        return notices, rest
     return None
 
 
@@ -103,7 +111,7 @@ def diagnostic_start(text, retrying):
     """A held fragment of prose must not mask a fresh provider frame."""
     part = text.lstrip()
     return bool(part) and (
-        RETRY_NOTICE.startswith(part) or is_notice(text) or bundled_retries(text) is not None
+        RETRY_NOTICE.startswith(part) or is_notice(text) or bundled_notices(text) is not None
         or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
         or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
     )
