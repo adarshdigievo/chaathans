@@ -19,7 +19,9 @@ from .desktop_browser import DesktopBrowser
 from .desktop_notices import DesktopSounds, finding_completed, issue_file_groups
 from .desktop_terminal import DesktopTerminal
 from .preview_services import PreviewServices
-from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline
+from .acp_transport import (
+    FORM_WITHDRAWN, PERMISSION_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline,
+)
 from . import experiment_patterns, experiment_results, experiment_workspace, goals, initiative, provider_signin
 from .interface_extensions import appearance_patch, settings_value
 from .models import DEFAULT_BACKGROUND_CONCURRENCY, Typography
@@ -2537,7 +2539,7 @@ class Host:
                 try:
                     return await future
                 except asyncio.CancelledError as exc:
-                    if exc.args == (FORM_WITHDRAWN,) and self.questions.get(identifier) is future:
+                    if exc.args in ((FORM_WITHDRAWN,), (PERMISSION_WITHDRAWN,)) and self.questions.get(identifier) is future:
                         current = store.get("run", identifier)
                         if current["status"] == "waiting" and not current.get("detached"):
                             with store.transaction():

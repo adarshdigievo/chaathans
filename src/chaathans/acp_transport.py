@@ -206,6 +206,7 @@ class Connection:
         self.elicitations = {}
         self.lock = asyncio.Lock()
         self.failure = None
+        self._reader_idle = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
 
     @property
@@ -235,7 +236,9 @@ class Connection:
             grant = message.get("result")
             if permission_prompt is not None and (
                 permission_prompt is not self._prompt_response or permission_prompt.done()
-                or (isinstance(grant, PermissionGrant) and not grant.still_allowed())
+                or (isinstance(grant, PermissionGrant) and (
+                    self.failure or not self._reader_idle.is_set() or not grant.still_allowed()
+                ))
             ):
                 message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
             wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
@@ -313,8 +316,10 @@ class Connection:
                 if type(identifier) in (int, str) and self.elicitations.get(identifier) is asyncio.current_task():
                     self.elicitations.pop(identifier)
             if isinstance(result, PermissionGrant):
-                # Let the reader apply buffered updates before revalidation.
-                await asyncio.sleep(0)
+                # A slow host notification may precede buffered evidence.
+                # Wait outside the writer lock, then recheck under it in send().
+                while not self._reader_idle.is_set():
+                    await self._reader_idle.wait()
             await self.send({"id": message["id"], "result": result}, permission_prompt=permission_prompt)
         except (KeyError, ValueError):
             await self.send(
@@ -349,7 +354,14 @@ class Connection:
 
     async def read(self):
         try:
-            while line := await self.process.stdout.readline():
+            while True:
+                # Buffered readline calls complete synchronously. A waiting
+                # grant observes idle only when the reader needs more data.
+                self._reader_idle.set()
+                line = await self.process.stdout.readline()
+                self._reader_idle.clear()
+                if not line:
+                    break
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
@@ -424,6 +436,7 @@ class Connection:
                 f"Could not read the ACP stream: {safe_message(exc)}"
             )
         finally:
+            self._reader_idle.set()
             for _, result in self.pending.values():
                 if not result.done():
                     result.set_exception(

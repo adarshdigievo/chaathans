@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server",
+    "location", "server", "name", "matching_server", "slow_notice",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -168,6 +168,13 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         stream = asyncio.StreamReader()
         replies = []
         ready, sent = asyncio.Event(), asyncio.Event()
+        paused, resume = asyncio.Event(), asyncio.Event()
+
+        async def notify(method, params):
+            if params["update"]["sessionUpdate"] == "plan":
+                paused.set()
+                await resume.wait()
+            await session.notify(method, params)
 
         async def handle(method, params):
             result = await session.handle_request(method, params)
@@ -179,7 +186,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
             sent.set()
 
         stdin = SimpleNamespace(write=write, drain=AsyncMock())
-        conn = session.conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), session.notify, handle)
+        conn = session.conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), notify, handle)
         conn._prompt_response = asyncio.get_running_loop().create_future()
         params = {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "Inspect", "rawInput": {"path": "shown"}},
                   "options": [{"optionId": "ok", "kind": "allow_once"}]}
@@ -190,7 +197,11 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         async with conn.lock:
             stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/request_permission",
                                          "id": 10, "params": params}).encode() + b"\n")
-            if change == "buffered":
+            if change == "slow_notice":
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s", "update": {"sessionUpdate": "plan", "entries": []},
+                }}).encode() + b"\n")
+            if change in {"buffered", "slow_notice"}:
                 stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
                     "sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t",
                                                    "rawInput": {"path": "other"}},
@@ -216,6 +227,11 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 if change in {"same", "changed"}:
                     update["rawInput"] = {"path": "shown" if change == "same" else "other"}
                 await session.notify("session/update", {"sessionId": "s", "update": update})
+        if change == "slow_notice":
+            await asyncio.wait_for(paused.wait(), 3)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            resume.set()
         await asyncio.wait_for(sent.wait(), 3)
         stream.feed_eof()
         await conn.reader
@@ -384,3 +400,32 @@ def test_permission_label_is_independent_of_decision_fields(secret, changed):
     assert isinstance(clean, RedactedTool) is changed
     if not changed:
         assert clean["options"] == [{"kind": "allow_once", "optionId": "choice", "name": "[redacted] once"}]
+
+
+@pytest.mark.parametrize("change", ["server", "input", "tool", "status"])
+def test_scheduled_search_rechecks_evidence_without_owner_tools(tmp_path, change):
+    from chaathans import serpapi_plugin
+
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, True, False, {
+            "scheduled_research": True, "scheduled_serpapi": {"name": serpapi_plugin.NAME},
+        })
+        session.id = "s"
+        session.work = tmp_path
+        session.emit = AsyncMock()
+        identity = {"toolName": "search", "mcpServer": {"name": serpapi_plugin.NAME}}
+        call = {"toolCallId": "t", "rawInput": {"query": "fixture"}, "_meta": {"claudeCode": identity}}
+        grant = await session.handle_request("session/request_permission", {
+            "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
+        })
+        assert grant.still_allowed()
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
+        if change == "input":
+            update["rawInput"] = {"query": "changed"}
+        elif change in {"server", "tool"}:
+            field = {"toolName": "other"} if change == "tool" else {"mcpServer": {"name": "other"}}
+            update["_meta"] = {"claudeCode": field}
+        await session.notify("session/update", {"sessionId": "s", "update": update})
+        assert grant.still_allowed() == (change == "status")
+
+    asyncio.run(run())

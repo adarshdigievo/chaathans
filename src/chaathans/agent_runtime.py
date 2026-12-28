@@ -1045,6 +1045,7 @@ class Session:
         self.extensions = extensions
         self.serpapi_unavailable = False
         self.tool_calls = {}
+        self.permission_evidence = {}
         self.terminals = {}
         self.provider = provider
         self.project = project
@@ -1650,21 +1651,28 @@ class Session:
                 self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
+            # Scheduled and review sessions can grant permission without owner
+            # tools. Revalidate their evidence under the same rules as live chats.
+            evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
+            values = permission_fields(update)
+            if self.provider == "codex" and "content" in update:
+                # A replacement without a diff withdraws the prior preview.
+                # A status-only update omits content and keeps it intact.
+                content = update["content"] if isinstance(update["content"], list) else []
+                values["content"] = content
+            # Observing a field for revocation must never make it available
+            # as an implicit input to a previously ineligible permission.
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):
                 details = self.tool_calls.setdefault(update["toolCallId"], {})
-                values = permission_fields(update)
-                if self.provider == "codex" and "content" in update:
-                    # A replacement without a diff withdraws the prior preview.
-                    # A status-only update omits content and keeps it intact.
-                    content = update["content"] if isinstance(update["content"], list) else []
-                    values["content"] = content
-                    details["diffs"] = [c for c in content if isinstance(c, dict) and c.get("type") == "diff"]
-                # An explicit repeat of an older input after a request for a
-                # different value is a change, even if the cache looks identical.
                 details.update(values)
-                details.setdefault("_versions", {}).update({key: object() for key in values})
+                if "content" in values:
+                    details["diffs"] = [c for c in values["content"] if isinstance(c, dict) and c.get("type") == "diff"]
+            # An explicit repeat of an older input after a request for a
+            # different value is a change, even if the cache looks identical.
+            evidence.update(values)
+            evidence.setdefault("_versions", {}).update({key: object() for key in values})
             from .browser_evidence import tool_images
 
             event, evidence = observe_tool(update, self.id, self.terminals)
@@ -1767,8 +1775,9 @@ class Session:
             # JSON distinguishes booleans from numbers even when Python's == does not.
             return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
-        versions = prior.get("_versions", {}).copy()
-        before = {key: snapshot(prior.get(key)) for key in fields}
+        tracked = self.permission_evidence.get(tool_id, {})
+        versions = tracked.get("_versions", {}).copy()
+        before = {key: snapshot(tracked.get(key, prior.get(key))) for key in fields}
         requested = permission_fields(call)
         for key in ("title", "kind", "name"):
             if not requested.get(key):
@@ -1782,7 +1791,7 @@ class Session:
         owner = self.ask
 
         def still_allowed():
-            current = self.tool_calls.get(tool_id, {})
+            current = {**self.tool_calls.get(tool_id, {}), **self.permission_evidence.get(tool_id, {})}
             if (self.emit is None or self.id != params.get("sessionId") or self.ask is not owner
                     or self.permissions_widened or current.get("redacted")):
                 return False
@@ -2504,6 +2513,7 @@ class Session:
         self.reset_response_text()
         self.usage = {}
         self.tool_calls.clear()
+        self.permission_evidence.clear()
         self.refused_operations.clear()
         self.tool_activity.clear()
         self.last_plan = None

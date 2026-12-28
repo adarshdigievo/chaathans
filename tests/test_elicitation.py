@@ -236,3 +236,33 @@ def test_withdrawn_forms_leave_the_turn_running_and_do_not_consume_a_later_answe
         (tmp_path / "finish").touch()
         result = eventually(lambda: r if (r := http.get(url).json())["status"] == "completed" else None)
         assert not result["question"] and len(result["answers"]) == 1
+
+
+def test_withdrawn_permission_clears_saved_question_while_turn_continues(tmp_path):
+    from chaathans.acp_transport import PERMISSION_WITHDRAWN
+
+    class Withdrawal(Runtime):
+        async def run_agent(self, *, ask, **kwargs):
+            decision = asyncio.create_task(ask({"kind": "permission", "message": "Allow?",
+                                                "requestedSchema": {"type": "object"}}))
+            while not (tmp_path / "withdraw").exists():
+                await asyncio.sleep(.01)
+            decision.cancel(PERMISSION_WITHDRAWN)
+            with pytest.raises(asyncio.CancelledError):
+                await decision
+            (tmp_path / "cleared").touch()
+            while not (tmp_path / "finish").exists():
+                await asyncio.sleep(.01)
+            return {"text": "Finished", "session_id": "native"}
+
+    with client(tmp_path / "host", Withdrawal()) as http:
+        _, url, question = ask(http)
+        try:
+            (tmp_path / "withdraw").touch()
+            eventually(lambda: (tmp_path / "cleared").exists())
+            run = http.get(url).json()
+            assert run["status"] == "running" and not run.get("question")
+            assert http.post(url + "/answer", json={"question_id": question["id"], "action": "cancel"}).status_code == 409
+        finally:
+            (tmp_path / "finish").touch()
+        eventually(lambda: http.get(url).json()["status"] == "completed")
