@@ -1012,12 +1012,12 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
     return updated
 
 
-def permission_fields(call):
+def permission_fields(call, known_server=None):
     """Values supplied by this frame, excluding progress and display metadata."""
     values = {k: call[k] for k in ("title", "rawInput", "kind", "name", "locations") if k in call}
     meta = call.get("_meta")
     if meta is None:
-        return values
+        meta = {}
     claude = meta.get("claudeCode") if isinstance(meta, dict) else None
     if (not isinstance(meta, dict) or (claude is not None and not isinstance(claude, dict))
             or (claude and claude.get("mcpServer") is not None and not isinstance(claude["mcpServer"], dict))):
@@ -1039,7 +1039,7 @@ def permission_fields(call):
             values["server"] = server
         if "toolName" in claude:
             native, reported = claude["toolName"], values.get("name")
-            server = values.get("server")
+            server = values.get("server", known_server)
             # Claude can use a qualified MCP name in just one of the two
             # fields. Reject contradictions before either name drives policy.
             if reported and native != reported and not (
@@ -1047,6 +1047,17 @@ def permission_fields(call):
             ):
                 values["conflicting_identity"] = True
             values["name"] = native
+    server = values.get("server", known_server)
+    if server and "name" in values:
+        name = values["name"]
+        if not isinstance(name, str) or not name.strip():
+            values["conflicting_identity"] = True
+        elif name.startswith("mcp__"):
+            prefix = f"mcp__{server}__"
+            if not name.startswith(prefix) or not name[len(prefix):].strip():
+                values["conflicting_identity"] = True
+            else:
+                values["name"] = name[len(prefix):]
     return values
 
 
@@ -1685,12 +1696,14 @@ class Session:
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
-            values = permission_fields(update)
+            values = permission_fields(update, evidence.get("server"))
             # A call's remote identity is immutable, even across updates
             # received before the first permission request.
             if (values.pop("conflicting_identity", False)
                     or any(key in values and key in evidence and evidence[key] != values[key]
-                           for key in ("server", "mcp"))):
+                           for key in ("server", "mcp"))
+                    or (evidence.get("server") and evidence.get("name") and "name" in values
+                        and evidence["name"] != values["name"])):
                 self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
             if self.provider == "codex" and "content" in update:
                 # A replacement without a diff withdraws the prior preview.
@@ -1832,6 +1845,9 @@ class Session:
             claude.pop("mcpServer", None)
         server = tracked.get("server", prior.get("server"))
         if server and server != requested.get("server"):
+            return denied
+        known_tool = tracked.get("name", prior.get("name"))
+        if server and known_tool and known_tool != requested.get("name"):
             return denied
         if isinstance(params, RedactedTool) or prior.get("redacted"):
             return denied

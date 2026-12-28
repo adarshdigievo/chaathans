@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "busy_tail",
+    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "busy_tail", "late_frame",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -171,7 +171,8 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         paused, resume = asyncio.Event(), asyncio.Event()
 
         async def notify(method, params):
-            if params["update"]["sessionUpdate"] == "plan":
+            if (params["update"]["sessionUpdate"] == "plan"
+                    or (change == "late_frame" and params["update"].get("status") == "pending")):
                 if paused.is_set() and change == "busy_tail":
                     await asyncio.wait_for(sent.wait(), 2)
                 paused.set()
@@ -209,12 +210,14 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                                                    "rawInput": {"path": "other"}},
                 }}).encode() + b"\n")
             await asyncio.wait_for(ready.wait(), 3)
-            if change in {"busy_reader", "busy_tail"}:
-                # Let the decision reach the already held lock before an
-                # unrelated notification temporarily occupies the reader.
+            if change in {"busy_reader", "busy_tail", "late_frame"}:
+                # Let the decision reach the already held lock before the
+                # next notification temporarily occupies the reader.
                 await asyncio.sleep(0)
+                activity = ({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "pending"}
+                            if change == "late_frame" else {"sessionUpdate": "plan", "entries": []})
                 stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
-                    "sessionId": "s", "update": {"sessionUpdate": "plan", "entries": []},
+                    "sessionId": "s", "update": activity,
                 }}).encode() + b"\n")
                 await asyncio.wait_for(paused.wait(), 3)
             if change == "mode_restored":
@@ -258,7 +261,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 "sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t",
                                                "rawInput": {"path": "other"}},
             }}).encode() + b"\n")
-        if change in {"slow_notice", "busy_reader", "busy_tail"}:
+        if change in {"slow_notice", "busy_reader", "busy_tail", "late_frame"}:
             await asyncio.wait_for(paused.wait(), 3)
             await asyncio.sleep(0)
             await asyncio.sleep(0)
@@ -266,6 +269,18 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
                     "sessionId": "s", "update": {"sessionUpdate": "plan", "entries": []},
                 }}).encode() + b"\n")
+            if change == "late_frame":
+                # Let the first notification finish, then queue another
+                # permission update before the writer reacquires its lock.
+                async with conn.lock:
+                    resume.set()
+                    await asyncio.sleep(0)
+                    await asyncio.sleep(0)
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t",
+                                                   "rawInput": {"path": "other"}},
+                }}).encode() + b"\n")
+                assert not sent.is_set()
             resume.set()
         await asyncio.wait_for(sent.wait(), 3)
         stream.feed_eof()
@@ -439,6 +454,7 @@ def test_permission_label_is_independent_of_decision_fields(secret, changed):
 
 @pytest.mark.parametrize("change", [
     "server", "input", "tool", "status", "conflicting_request", "conflicting_update", "qualified",
+    "prior_other", "prior_qualified", "later_qualified",
 ])
 def test_scheduled_search_rechecks_evidence_without_owner_tools(tmp_path, change):
     from chaathans import serpapi_plugin
@@ -452,6 +468,12 @@ def test_scheduled_search_rechecks_evidence_without_owner_tools(tmp_path, change
         session.emit = AsyncMock()
         identity = {"toolName": "search", "mcpServer": {"name": serpapi_plugin.NAME}}
         call = {"toolCallId": "t", "rawInput": {"query": "fixture"}, "_meta": {"claudeCode": identity}}
+        if change in {"prior_other", "prior_qualified"}:
+            name = "other" if change == "prior_other" else f"mcp__{serpapi_plugin.NAME}__search"
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "t", "kind": "other", "title": "Search",
+                "_meta": {"claudeCode": {**identity, "toolName": name}},
+            }})
         if change == "conflicting_request":
             call["name"] = "search"
             identity["toolName"] = "other"
@@ -460,20 +482,22 @@ def test_scheduled_search_rechecks_evidence_without_owner_tools(tmp_path, change
         grant = await session.handle_request("session/request_permission", {
             "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
         })
-        if change == "conflicting_request":
+        if change in {"conflicting_request", "prior_other"}:
             assert grant["outcome"]["outcome"] == "cancelled"
             return
         assert grant.still_allowed()
         update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
         if change == "conflicting_update":
             update.update(name="other", _meta={"claudeCode": identity})
+        if change == "later_qualified":
+            update["_meta"] = {"claudeCode": {**identity, "toolName": f"mcp__{serpapi_plugin.NAME}__search"}}
         if change == "input":
             update["rawInput"] = {"query": "changed"}
         elif change in {"server", "tool"}:
             field = {"toolName": "other"} if change == "tool" else {"mcpServer": {"name": "other"}}
             update["_meta"] = {"claudeCode": field}
         await session.notify("session/update", {"sessionId": "s", "update": update})
-        assert grant.still_allowed() == (change in {"status", "qualified"})
+        assert grant.still_allowed() == (change in {"status", "qualified", "prior_qualified", "later_qualified"})
 
     asyncio.run(run())
 

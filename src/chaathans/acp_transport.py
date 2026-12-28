@@ -207,7 +207,7 @@ class Connection:
         self.elicitations = {}
         self.lock = asyncio.Lock()
         self.failure = None
-        self._frames_read = self._frames_processed = 0
+        self._applying_evidence = False
         self._reader_progress = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
 
@@ -235,21 +235,20 @@ class Connection:
         grant = message.get("result")
         guarded = permission_prompt is not None and isinstance(grant, PermissionGrant)
         if guarded:
-            # Snapshot the current frame and complete lines already received
-            # when the writer first reaches the lock. StreamReader has no
-            # public peek. Fail closed if its byte buffer is unavailable.
+            # Wait outside the lock for an active permission update only.
+            # Its cancellation handler may need to write to this connection.
             async with self.lock:
-                buffer = getattr(self.process.stdout, "_buffer", None)
-                if isinstance(buffer, (bytes, bytearray)):
-                    through = self._frames_read + buffer.count(b"\n")
-                else:
-                    through = self._frames_read
-                    grant = None
-            # A mode change can itself require the writer for session/cancel.
-            # Later unrelated output must not extend the wait.
-            while self._frames_processed < through and not self.reader.done():
+                applying = self._applying_evidence
+            if applying and self._applying_evidence:
                 await self._reader_progress.wait()
         async with self.lock:
+            # No await between this check and write. StreamReader has no
+            # public peek: deny if another complete line has arrived, the
+            # buffer is unavailable, or another update is being applied.
+            if guarded:
+                buffer = getattr(self.process.stdout, "_buffer", None)
+                if self._applying_evidence or not isinstance(buffer, (bytes, bytearray)) or b"\n" in buffer:
+                    grant = None
             # A prompt can end before the decision reaches the write lock.
             # A later prompt may reuse the very same session.
             expired = permission_prompt is not None and (
@@ -366,13 +365,9 @@ class Connection:
     async def read(self):
         try:
             while True:
-                self._frames_processed = self._frames_read
-                self._reader_progress.set()
-                self._reader_progress.clear()
                 line = await self.process.stdout.readline()
                 if not line:
                     break
-                self._frames_read += 1
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
@@ -425,7 +420,17 @@ class Connection:
                         if isinstance(params, dict):
                             self.withdraw_form(params.get("requestId"))
                     else:
-                        await self.notify(msg["method"], msg.get("params", {}))
+                        update = (msg.get("params") or {}).get("update") or {}
+                        self._applying_evidence = msg["method"] == "session/update" and update.get("sessionUpdate") in {
+                            "tool_call", "tool_call_update", "current_mode_update", "config_option_update",
+                        }
+                        try:
+                            await self.notify(msg["method"], msg.get("params", {}))
+                        finally:
+                            if self._applying_evidence:
+                                self._applying_evidence = False
+                                self._reader_progress.set()
+                                self._reader_progress.clear()
                     continue
                 if result is None or result.done():
                     continue
