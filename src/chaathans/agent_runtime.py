@@ -1729,7 +1729,8 @@ class Session:
                             return
                         if message_id not in self.prior_message_ids:
                             self.has_new_message_id = True
-                        self.retry_activity = True
+                        if text.strip():
+                            self.retry_activity = True
                     self.retry_deltas.append((len(self.retry_prefix), message_id, text))
                     self.record_progress()
                     return

@@ -65,6 +65,9 @@ def retry_failure_prefix(text):
     if len(text) > 256:
         return False
     part = text.lstrip()
+    if truncated_retry_failure(part):
+        # A transport newline can follow an incomplete retry count.
+        part = part.rstrip("\r\n")
     for start in ("Error: ", "Error: Execution failed: "):
         prefix = start + "Failed to get response from the AI model; retried "
         if prefix.startswith(part):
@@ -188,9 +191,9 @@ def diagnostic_start(text, retrying):
 
 
 def truncated_retry_failure(text):
-    # The caller holds only a still-valid header. The stream can stop in
-    # the count or the word "times", before any provider detail arrives.
-    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried [0-9]+",
+    # A held header can stop before the count or inside the word "times".
+    # A nonnumeric continuation such as "retried manually" is ordinary prose.
+    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (?:[0-9]+|\s*$)",
                     text.lstrip())
 
 
