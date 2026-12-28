@@ -8,6 +8,7 @@ import {
   reviewerProfiles,
   type Project,
   type ReviewerProfile,
+  type ReviewLoop,
   type State,
 } from "./types";
 
@@ -152,6 +153,17 @@ export function ReviewProfiles({
             "",
           automatic: false,
         };
+  const loop = project?.review_loop ?? data.preferences.review_loop;
+  const limit = loop?.limit ?? 3;
+  const saveLoop = async (review_loop: ReviewLoop | null) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await save({ review_loop }, () => {});
+    } finally {
+      setSaving(false);
+    }
+  };
   const act = async (value: ReviewerProfile[] | null) => {
     if (saving) return;
     setSaving(true);
@@ -211,6 +223,32 @@ export function ReviewProfiles({
           </div>
         </div>
       ))}
+      <div className="settings-row">
+        <div>
+          <strong>Send feedback to the original writer</strong>
+          <p>When automatic reviewers request changes in a chat, let the writer revise the work and send it back for review. Each round uses additional agent turns.</p>
+          {project && (project.review_loop == null ? <p>Using workspace feedback settings</p> :
+            <button type="button" className="secondary" disabled={saving} onClick={() => saveLoop(null)}>
+              Use workspace feedback settings
+            </button>)}
+        </div>
+        <input type="checkbox" aria-label="Send feedback to the original writer"
+          checked={loop?.enabled ?? false} disabled={saving}
+          onChange={e => saveLoop({ enabled: e.target.checked, limit })}/>
+      </div>
+      {loop?.enabled && (
+        <div className="settings-row">
+          <div>
+            <strong>Maximum review rounds</strong>
+            <p>{limit === 1 ? "Report the first review without a revision." :
+              "Includes the first review. Stops early when all reviewers request no further changes."}</p>
+          </div>
+          <select aria-label="Maximum review rounds" disabled={saving} value={limit}
+            onChange={e => saveLoop({ enabled: true, limit: Number(e.target.value) })}>
+            {Array.from({ length: 10 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+          </select>
+        </div>
+      )}
       {selected && editing != null && (
         <ProfileForm
           key={editing}

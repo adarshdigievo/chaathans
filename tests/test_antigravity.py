@@ -110,7 +110,15 @@ def test_watch_and_reviewer_permissions_are_bound_to_the_private_workspace(tmp_p
     assert not permitted("other", "Run mcp_external_request_independent_review", {"profile":"check"})
     assert not permitted("read", "File source.txt", {"Path": str(project / "source.txt")})
     assert not permitted("execute", "Shell", {"CommandLine":"ls"})
+    reader = "Run mcp_chaathans-workspace_read_pr_file"
+    assert not permitted("other", reader, {"path": "extra.txt"})
+    session.extensions["pr_files"] = True
+    assert not permitted("other", reader, {"path": "extra.txt"})
+    session.extensions["verified_pr_source"] = True
+    assert permitted("other", reader, {"path": "extra.txt"})
+    assert not permitted("other", "Run mcp_chaathans-workspace_run_pr_tests", {"runner": "configured"})
     session.review = True
+    assert not permitted("other", reader, {"path": "extra.txt"})
     assert permitted("read", "File source.txt", {"Path": str(copy / "source.txt")})
     assert not permitted("edit", "File source.txt", {"Path": str(copy / "source.txt"), "Content":"hi"})
     assert not permitted("other", "Run mcp_chaathans-workspace_request_independent_review", {"profile":"check"})

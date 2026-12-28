@@ -180,6 +180,19 @@ export async function fixtureResponse(path: string, method: string, body: Record
   method = method.toUpperCase();
   body ||= {};
   if (resource === "state") return json(fixtureState());
+  if (resource === "responses" && id === "recent" && method === "GET") {
+    const runs = new Map(state.runs.map(run => [run.id,run]));
+    const replies = state.chats.filter(chat => !chat.archived).flatMap(chat =>
+      (conversations[chat.id] ?? []).flatMap(message => {
+        if (message.role !== "assistant" || message.imported || !message.content.trim()) return [];
+        const run = message.run_id ? runs.get(message.run_id) : undefined;
+        if (message.run_id && run?.status !== "completed") return [];
+        if (run?.final_message_id && run.final_message_id !== message.id) return [];
+        return [{id:message.id, chat_id:chat.id, preview:message.content.trim().slice(0,200),
+          at:run?.finished_at ?? message.created_at}];
+      }));
+    return json(replies.sort((a,b) => b.at.localeCompare(a.at)).slice(0,30));
+  }
   if (resource === "memories" && !id && method === "GET") return json(state.memories);
   if (resource === "suggestions" && method === "POST") {
     const suggestion = state.suggestions?.find(s => s.id === id);

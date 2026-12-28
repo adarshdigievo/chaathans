@@ -531,11 +531,8 @@ def collect(watch, login, item, since, cursor):
             "content": acp_workspace.SECRET.sub("[redacted]", str(row.get("body") or ""))[:6000],
         },
     ]
-    tracks_reviews = (
-        kind == "pr"
-        and user.casefold() == login.casefold()
-        and (contributor or watch["inbox_mode"] == "maintainer")
-    )
+    owner_authored = kind == "pr" and user.casefold() == login.casefold()
+    tracks_reviews = owner_authored and (contributor or watch["inbox_mode"] == "maintainer")
     if tracks_reviews and cursor.get("delivery"):
         responses, cursor = cursor["delivery"], {"pages": cursor["pages"], "etags": cursor.get("etags", {})}
     else:
@@ -578,6 +575,7 @@ def collect(watch, login, item, since, cursor):
         "row": row,
         "head": head,
         "author": user,
+        "owner_authored": owner_authored,
         "assignment": assignment,
     }
 
@@ -728,6 +726,7 @@ def record_event(store, watch, project, item, report, scope, group, material, fi
         subject_number=item["number"],
         remote_kind=item["kind"],
         github_event=github_event,
+        owner_authored=report["owner_authored"],
         github_work="feedback_fix" if entries else "pr_review" if item["kind"] == "pr" else "issue_fix",
         review_id=primary.get("review_id"),
         reviewer=primary.get("reviewer"),

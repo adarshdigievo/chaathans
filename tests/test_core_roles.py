@@ -6,7 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from chaathans import github_inbox, github_roles
+import pytest
+
+from chaathans import github_inbox, github_roles, github_task_status
+from chaathans.store import now
 from test_core_api import Runtime, client, post, project
 from test_core_orchestration import done
 
@@ -103,6 +106,7 @@ class Github:
 
 def test_maintainer_pins_pr_fixture_runs_and_deduplicates(tmp_path, monkeypatch):
     source = Github()
+    source.actor = "contributor"
     monkeypatch.setattr(github_inbox, "gh_json", source)
     runtime = Runtime()
     with client(tmp_path / "host", runtime) as http:
@@ -130,6 +134,9 @@ def test_maintainer_pins_pr_fixture_runs_and_deduplicates(tmp_path, monkeypatch)
         }
         assert post(http, "/watches/" + watch["id"] + "/check")["status"] == "unchanged"
         assert not any("foreign" in url for url in source.calls)
+        source.calls.clear()
+        http.portal.call(github_task_status.refresh, http.app.state.host.store, stamp(601))
+        assert any("/pulls/7/reviews?" in url for url in source.calls)
 
 
 def test_mismatched_blob_is_withheld_and_never_uses_checkout(tmp_path, monkeypatch):
@@ -450,6 +457,10 @@ def test_maintainers_also_receive_external_feedback_on_their_own_pr(tmp_path, mo
         gh.reviews.append(published(78, "copilot[bot]", stamp(600)))
         later = post(http, "/watches/" + w["id"] + "/check")["results"]
         assert len(later) == 1 and later[0]["run"]["review_id"] == 78
+        gh.calls.clear()
+        http.portal.call(github_task_status.refresh, http.app.state.host.store, stamp(601))
+        assert f"/repos/{gh.repo}/pulls/7" in gh.calls
+        assert not any("/pulls/7/reviews?" in url for url in gh.calls)
 
 
 def test_managed_fork_resolves_upstream_and_discards_review_if_role_is_changed(tmp_path, monkeypatch):
@@ -682,7 +693,8 @@ def test_workspace_and_manual_checks_report_shared_reset_without_moving_other_cu
         assert restored["role_cursors"] == cursor
 
 
-def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwriting_original(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retired_question", [False, True])
+def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwriting_original(tmp_path, monkeypatch, retired_question):
     gh = Github()
     author = {"login": "reviewer"}
     discussion = f"https://api.github.com/repos/{gh.repo}/issues/7"
@@ -695,9 +707,21 @@ def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwr
         row, headers = gh(endpoint, modified)
         if endpoint == f"/repos/{gh.repo}/pulls/7":
             row.update(commits=1, comments=len(gh.discussion))
+            row["head"].update(ref="feature", repo={"full_name":gh.repo})
         return row, headers
     monkeypatch.setattr(github_inbox, "gh_json", read)
-    runtime = Runtime()
+
+    class Reassessment(Runtime):
+        async def run_agent(self, *, emit, **kwargs):
+            if self.calls:
+                await emit({"type": "experiment_edit", "path": "sample.json",
+                            "base_sha256": hashlib.sha256(gh.content).hexdigest(), "content": "{}"})
+                await emit({"type": "workspace_proposal", "proposal": {"tool": "draft_github_reply",
+                            "arguments": {"action": "comment", "repository": gh.repo, "number": 7,
+                                          "body": "Verified this revision."}}})
+            return await super().run_agent(emit=emit, **kwargs)
+
+    runtime = Reassessment()
     with client(tmp_path / "host", runtime) as http:
         p = project(http, tmp_path)
         watch = post(http, "/watches", {"kind": "github_notifications", "inbox_mode": "contributor",
@@ -709,6 +733,15 @@ def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwr
         sensor_path = "/api/runs/" + first["source_run_id"]
         original = http.get(sensor_path).json()
         gh.head = "e" * 40
+        if retired_question:
+            store = http.app.state.host.store
+            store.update("run", first["source_run_id"], manual_trigger=False)
+            store.update("run", first["id"], status="waiting", manual_trigger=False,
+                         question={"kind": "elicitation", "id": "question"})
+            http.portal.call(github_task_status.refresh, store, now())
+            assert store.get("run", first["id"])["status"] == "cancelled"
+            assert store.get("run", original["id"])["github_resolved"]
+            http.patch(f"/api/chats/{first['chat_id']}", json={"archived":False}).raise_for_status()
         rerun = post(http, f"/runs/{first['id']}/retry")["run"]
         assert rerun["source_run_id"] != first["source_run_id"]
         assert post(http, f"/runs/{first['id']}/retry")["run"]["id"] == rerun["id"]
@@ -719,3 +752,20 @@ def test_reassess_feedback_fetches_reviewer_commit_and_discussion_without_overwr
         items = fresh["evidence"]
         assert any(e["kind"] == "history" and "by reviewer" in e["content"] and gh.head in e["content"] for e in items)
         assert any(e["kind"] == "discussion" and "Back button loses state" in e["content"] for e in items)
+
+        store = http.app.state.host.store
+        def decisions():
+            return {a["kind"]: a["status"] for a in store.items("approval", run_id=rerun["id"])}
+        # The original head is obsolete. The reassessment is still current.
+        http.portal.call(github_task_status.refresh, store, now())
+        assert decisions() == {"file_edit": "pending", "workspace_change": "pending"}
+        def merged(endpoint):
+            row, headers = read(endpoint)
+            if endpoint.endswith("/pulls/7"):
+                row.update(state="closed", merged_at=now())
+            return row, headers
+        monkeypatch.setattr(github_inbox, "gh_json", merged)
+        http.portal.call(github_task_status.refresh, store, stamp(601))
+        assert decisions() == {"file_edit": "stale", "workspace_change": "stale"}
+        assert not store.get("chat", first["chat_id"])["archived"]
+        assert store.get("run", fresh["id"])["evidence"] == items

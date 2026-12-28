@@ -6,7 +6,7 @@ Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64000)]
 LocalPath = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
 Initiative = Literal["no", "medium", "high"]
-DEFAULT_BACKGROUND_CONCURRENCY = 3
+MAX_BACKGROUND_TURNS = 100
 PermissionMode = Literal["auto", "ask", "full"]
 DEFAULT_PROJECT_ROLE = "Contributor"
 
@@ -42,6 +42,11 @@ class SuggestionCreate(Input):
 
 class SuggestionDismiss(Input):
     feedback: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1200)] | None = None
+
+
+class ReviewLoop(Input):
+    enabled: bool = Field(strict=True)
+    limit: int = Field(default=3, ge=1, le=10, strict=True)
 
 
 class ReviewerProfile(Input):
@@ -80,6 +85,7 @@ class SourceCheckout(Input):
 
 
 class ProjectEdit(Input):
+    review_loop: ReviewLoop | None = None
     local_experiments: Literal["inherit", "on", "off"] = "inherit"
     github_role_watch: bool = Field(default=True, strict=True)
     sidebar_hidden: bool = Field(default=False, strict=True)
@@ -257,6 +263,7 @@ class ProviderAvailability(Input):
 
 
 class Preferences(Input):
+    review_loop: ReviewLoop | None = None
     chat_image_previews: bool | None = None
     dynamic_chat_ui: bool = Field(default=False, strict=True)
     appshot_read_text: bool | None = None
@@ -281,7 +288,8 @@ class Preferences(Input):
     reviewer_provider: str | None = Field(default=None, max_length=240)
     reviewer_model: str | None = Field(default=None, max_length=240)
     reviewer_effort: str | None = Field(default=None, max_length=240)
-    background_concurrency: int = Field(default=DEFAULT_BACKGROUND_CONCURRENCY, ge=1, le=3)
+    background_concurrency: int = Field(default=MAX_BACKGROUND_TURNS, ge=1, le=MAX_BACKGROUND_TURNS)
+    unlimited_concurrent_experiments: bool = Field(default=False, strict=True)
     background_daily_limit: int | None = Field(default=None, ge=0, le=1000)
     theme: Literal["system", "light", "dark", "custom"] | None = None
     show_top_tabs: bool = True

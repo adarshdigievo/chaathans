@@ -80,13 +80,20 @@ def repair_retry_failures(store):
             store.update("message", message_id, touch=False, mode="run_failure", content=summary)
             run = store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
                                summary=summary, review_digest=None)
-            # Each queued review owns a copy of the original packet. Neither
-            # manual nor configured reviewers should dispatch that old answer.
-            for review in store.items("run", review_of=run_id, status="queued"):
+            # Reviews and revisions depend on the invalid answer. Waiting
+            # questions can requeue them after restart. Helpers share review_of
+            # but have their own assignments and do not use the review packet.
+            for child in store.items("run", chat_id=run["chat_id"]):
+                if child["status"] not in {"queued", "waiting"} or child.get("helper_of"):
+                    continue
+                if not any(child.get(key) == run_id for key in ("review_of", "review_parent_id", "revision_of")):
+                    continue
                 reason = "Review cancelled because the original Copilot turn failed."
-                store.update("run", review["id"], touch=False, status="cancelled", finished_at=now(),
-                             summary=reason, review_digest=None, network_retry_at=None)
-                store.event(review["id"], {"type": "status", "status": "cancelled", "text": reason})
+                store.update("run", child["id"], touch=False, status="cancelled", finished_at=now(),
+                             summary=reason, review_digest=None, network_retry_at=None, question=None, detached=False)
+                store.event(child["id"], {"type": "status", "status": "cancelled", "text": reason})
+                if run.get("revision_run_id") == child["id"]:
+                    store.update("run", run_id, touch=False, revision_run_id=None)
             # Match Host.finish without changing timestamps, sending alerts
             # or replacing the status of a newer schedule check.
             if (run.get("schedule_owner_chat_id") and run.get("source_run_id") and run.get("watch_id")

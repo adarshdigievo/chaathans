@@ -502,6 +502,24 @@ def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, t
         assert "inspect the files" in replies[0]["content"]
 
 
+def test_writer_gate_runs_after_startup_before_prompt_delivery(native):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+
+    async def emit(_event):
+        pass
+
+    def revoke():
+        raise RuntimeError("Owner disabled revisions")
+
+    with pytest.raises(RuntimeError, match="Owner disabled revisions"):
+        asyncio.run(runtime.run_agent(**native, prompt="Private correction", emit=emit, before_prompt=revoke))
+    wire = (native["session_dir"] / "wire.jsonl").read_text()
+    methods = [json.loads(line)["method"] for line in wire.splitlines()]
+    assert "session/new" in methods and "session/prompt" not in methods
+
+
 def test_prompt_ownership_on_a_reused_stdio_connection(native):
     async def run():
         session_id = None

@@ -14,6 +14,10 @@ Look for the installer for your system on [GitHub Releases](https://github.com/a
 | Windows (x64, alpha) | Run the unsigned Setup executable, then open **Chaathans** from Start. The separate MSIX is available for package testing and Store submissions. |
 | Linux (alpha) | Install the Debian package or make the AppImage executable and open it. On Debian, if the AppImage reports that `fusermount` is missing, run `sudo apt install fuse3` and open it again. |
 
+To use Codex on Windows, turn on **Developer Mode** in Windows Settings. Chaathans needs it to share your Codex sign-in with each session.
+
+If Chaathans reports a hard link after an upgrade, close other Codex sessions, sign out of Codex and sign in again. Older sessions can keep a hard link to the account file, which prevents Codex from saving a refreshed sign-in. Chaathans leaves those files in place and checks the account again when you retry.
+
 Open **Settings → Updates** to compare your desktop version with the latest stable GitHub release. When **Update and restart** is available, Chaathans waits for work to finish and backs up your workspace before restarting. Close any open terminals to let it continue. Other builds offer a verified installer or a link to the release. Microsoft Store installations update through the Store.
 
 Launch the desktop app with `--background` to start its watches without opening the workspace window. On macOS, use `open -gj -a Chaathans --args --background`. Open Chaathans normally when you want to see the results.
@@ -118,6 +122,10 @@ Claude and Codex offer Ask. Copilot starts with Auto and adds Ask and Full acces
 
 Give reviewers names in **Settings → Agents**. Each profile has a provider, model, effort and automatic or on-request mode. At the end of a turn the writer decides whether the work needs a second opinion. Substantial code changes, complex PR reviews, and consequential decisions can go to all automatic reviewers. Routine replies and simple edits usually skip review. Projects can override the list. Ask a writer to send two independent questions to named reviewers in parallel. Each helper gets its own session and the project excerpts selected for its question. You can also request a review of the finished turn using its recorded evidence.
 
+Turn on **Send feedback to the original writer** under **Settings → Agents → Independent reviewers** for automatic reviews of chat turns. Projects can override this setting independently of the reviewer list. The first review counts as round one. The default limit of three allows two writer revisions and three reviews. Choose a limit from 1 to 10. A limit of one reports the first review without another writer turn.
+
+Chaathans waits for every automatic reviewer in the round. If any requests a change, the original writer gets the reports together with the request, previous answer and recorded evidence in a fresh session. Each revision uses additional agent turns and keeps approval requirements. Full access does not carry over. The loop stops when all reviewers request no further changes or the chat reports the limit and any outstanding requests. Incomplete reviews, a newer turn or file edits awaiting approval also stop automatic revisions. Manual reviews, watches and goals keep their existing behavior.
+
 ### Git
 
 Review the actual paths, message, commit or destination before an approved Git action. You can save a project rule for commit trailers. GitHub replies show their exact text and PR reviews recheck the head revision before posting.
@@ -161,7 +169,11 @@ At Medium or High initiative, your signed-in agent can suggest a task, watch, re
 
 ### Background concurrency
 
-Up to three background agents can run alongside a chat you start. Your availability controls notifications. To lower the limit, open **Settings → Workspace → Background runs at once**.
+Independent chats can run at the same time without a workspace-wide limit. Messages in the same chat still run in order. Background runs have a separate limit of 100 by default.
+
+To change the background limit, open **Settings → Workspace → Background run limits → At once** and choose 1–100. Existing workspaces keep their saved limit. Lower it if your computer or provider cannot handle that many simultaneous runs. Your availability controls notifications.
+
+Turn on **Unlimited concurrent experiments** in the same section to let every eligible project run an experiment at once. These experiments use no shared slots and still count toward **Per day**. Each project runs one experiment at a time. Running many agents can increase memory use and consume provider quota. Turning this option off restores normal scheduling without stopping active work.
 
 ### Sleep
 

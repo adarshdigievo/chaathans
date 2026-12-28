@@ -3,133 +3,210 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#7d1418">
-    <title>Chaathans | Proactive coding agent</title>
-    <meta name="description" content="Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.">
+    <meta name="theme-color" content="#c9efe3">
+    <title>Chaathans | Proactive coding workspace</title>
+    <meta name="description" content="A proactive coding workspace. It starts work on new issues, reviews and pull requests with your own Codex, Claude Code, Copilot or Antigravity subscription. You approve the result.">
     <link rel="canonical" href="https://adarshdigievo.github.io/chaathans/">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Chaathans">
-    <meta property="og:title" content="Chaathans | Proactive coding agent">
-    <meta property="og:description" content="Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.">
+    <meta property="og:title" content="Chaathans | Proactive coding workspace">
+    <meta property="og:description" content="A proactive coding workspace. It starts work on new issues, reviews and pull requests with your own Codex, Claude Code, Copilot or Antigravity subscription. You approve the result.">
     <meta property="og:url" content="https://adarshdigievo.github.io/chaathans/">
     <meta property="og:image" content="https://adarshdigievo.github.io/chaathans/assets/social.jpg">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="A shadow puppet imp tending a tree, above the words Proactive coding agent.">
+    <meta property="og:image:alt" content="A tiny 3D office full of small round workers, next to the words A proactive coding workspace.">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Chaathans | Proactive coding agent">
-    <meta name="twitter:description" content="Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.">
+    <meta name="twitter:title" content="Chaathans | Proactive coding workspace">
+    <meta name="twitter:description" content="A proactive coding workspace. It starts work on new issues, reviews and pull requests with your own Codex, Claude Code, Copilot or Antigravity subscription. You approve the result.">
     <meta name="twitter:image" content="https://adarshdigievo.github.io/chaathans/assets/social.jpg">
-    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Chaathans", "description": "Chaathans is a proactive coding agent for your GitHub projects. It puts Codex, Claude Code or GitHub Copilot to work on reviews, issues and pull requests, then waits for your yes.", "url": "https://adarshdigievo.github.io/chaathans/", "image": "https://adarshdigievo.github.io/chaathans/assets/social.jpg", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "downloadUrl": "https://github.com/adarshdigievo/chaathans/releases/latest", "license": "https://github.com/adarshdigievo/chaathans/blob/main/LICENSE", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/adarshdigievo/chaathans", "https://pypi.org/project/chaathans/"]}</script>
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Chaathans", "description": "A proactive coding workspace. It starts work on new issues, reviews and pull requests with your own Codex, Claude Code, Copilot or Antigravity subscription. You approve the result.", "url": "https://adarshdigievo.github.io/chaathans/", "image": "https://adarshdigievo.github.io/chaathans/assets/social.jpg", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "downloadUrl": "https://github.com/adarshdigievo/chaathans/releases/latest", "license": "https://github.com/adarshdigievo/chaathans/blob/main/LICENSE", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/adarshdigievo/chaathans", "https://pypi.org/project/chaathans/"]}</script>
     <link rel="icon" href="assets/watchful-imp.svg">
+    <link rel="preload" href="assets/baloo-chettan-2-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="base.css">
     <link rel="stylesheet" href="site.css">
-    <script defer src="icons.js"></script>
-    <script defer src="menu.js"></script>
-    <script defer src="theatre.js"></script>
-    <script defer src="site.js"></script>
+    <!-- js: panel controls work. folds: the phone menu can close. room: show the 3D scene. Each one is removed if its script fails. -->
+    <script>document.documentElement.className = "js folds room";</script>
+    <script defer src="menu.js" onerror="document.documentElement.classList.remove('folds', 'room')"></script>
+    <script defer src="vendor/three.js"></script>
+    <script defer src="office.js"></script>
+    <script defer src="site.js" onerror="document.documentElement.classList.remove('js', 'room')"></script>
   </head>
   <body>
-    <a tabindex="0" class="skip" href="#needs">Skip the play</a>
+    <a tabindex="0" class="skip" href="#post">Skip to the tour</a>
+    <canvas id="c" aria-hidden="true"></canvas>
     <header class="bar">
-      <a class="b" href="#top"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill-rule="evenodd" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.800C33.2 33.2 27.5 36 20 36S6.800 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.800Zm5.3 17.8c2.9-4.1 6.2-5.7 10.2-5.7 3.9 0 7.4 1.9 9.7 5.5-2.6 3.9-6.2 5.8-10.1 5.8-3.7 0-7.1-1.800-9.8-5.6Z"/><circle cx="21.4" cy="22.2" r="2.9"/></svg>Chaathans</a>
-      <button tabindex="0" class="menu-btn" type="button" hidden aria-expanded="false" aria-controls="menu" aria-label="Menu"><i data-icon="menu"></i><i data-icon="x"></i></button>
+      <a tabindex="0" class="home" href="#top"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#imp"/></svg>Chaathans</a>
+      <button class="menu-btn" type="button" aria-expanded="false" aria-controls="menu" aria-label="Menu"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-menu"/></svg><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-x"/></svg></button>
       <nav id="menu" aria-label="Main">
-        <a tabindex="0" class="name" href="name/index.html">The name</a>
-        <a tabindex="0" class="ic" href="https://github.com/adarshdigievo/chaathans" aria-label="GitHub"><i data-icon="github"></i><span>GitHub</span></a>
-        <a tabindex="0" class="ic dl" href="#get" aria-label="Download"><i data-icon="download"></i><span>Download</span></a>
+        <ul>
+          <li><a tabindex="0" href="#get"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-download"/></svg>Download</a></li>
+          <li><a tabindex="0" href="https://github.com/adarshdigievo/chaathans"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-github"/></svg>GitHub</a></li>
+          <li><a tabindex="0" href="name/index.html"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#imp"/></svg>About the name</a></li>
+        </ul>
       </nav>
     </header>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs>
-    <path id="l-imp" fill-rule="evenodd" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.8C33.2 33.2 27.5 36 20 36S6.8 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.8Zm5.3 17.8c2.9-4.1 6.2-5.7 10.2-5.7 3.9 0 7.4 1.9 9.7 5.5-2.6 3.9-6.2 5.8-10.1 5.8-3.7 0-7.1-1.800-9.8-5.6Z"/>
-    <path id="l-head" d="M5 4.5l10 6.3a22 22 0 0 1 10 0L35 4.5l-1 13.6c1 2.4 1.2 6.3.4 9.800C33.2 33.2 27.5 36 20 36S6.800 33.2 5.6 27.9c-.8-3.5-.6-7.4.4-9.800Z"/>
-    <path id="l-eye" d="M10.300 22.300c2.900-4.100 6.200-5.700 10.200-5.700 3.900 0 7.400 1.900 9.700 5.500-2.600 3.900-6.200 5.800-10.100 5.800-3.700 0-7.100-1.800-9.800-5.600Z"/>
-    <g id="l-ros"><circle r="13"/><g fill="var(--c2)"><circle cy="-7" r="3.600"/><circle cy="7" r="3.600"/><circle cx="-7" r="3.600"/><circle cx="7" r="3.600"/></g><circle r="2.600" fill="var(--c2)"/></g>
-  </defs>
-</svg>
+    <main>
+      <section class="hero" id="top">
+        <div>
+          <h1>A proactive coding workspace.</h1>
+          <p>It is a tiny office in your computer. It sees new issues and reviews, and starts work automatically. You approve the result.</p>
+          <div class="own"><b>Use your own subscriptions</b><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#codex"/></svg>Codex</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#claude"/></svg>Claude Code</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#copilot"/></svg>Copilot</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#antigravity"/></svg>Antigravity</span></div>
+          <div class="row"><a tabindex="0" class="btn" href="#get"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-download"/></svg>Download free</a><a tabindex="0" class="btn w" href="#post">Look around</a></div>
+        </div>
+        <nav class="pins off" id="pins" aria-label="Around the office">
+          <a class="pin" href="#post" data-at="-5.4,5.1,-4.5"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-bell"/></svg>New work</a>
+          <a class="pin" href="#role" data-at="-8.2,3.9,-1.8"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-users"/></svg>Your role</a>
+          <a class="pin" href="#bench" data-at="0,3.2,-4.6"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-pencil"/></svg>Workshop</a>
+          <a class="pin" href="#check" data-at="-4.8,3.1,2.2"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-eye"/></svg>Second check</a>
+          <a class="pin" href="#level" data-at="-1.75,2.7,3.9"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-gauge"/></svg>Initiative</a>
+          <a class="pin" href="#race" data-at="5.4,2.9,-3.6"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-timer"/></svg>Racetrack</a>
+          <a class="pin" href="#glass" data-at="0.5,3.3,1.7"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-box"/></svg>Glass box</a>
+          <a class="pin" href="#desk" data-at="6.3,3.35,3.2"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Your desk</a>
+        </nav>
+      </section>
 
+      <section id="post">
+        <div class="panel">
+          <h2>New work arrives. It starts automatically.</h2>
+          <ul class="list">
+            <li class="it r"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-bug"/></svg><b>New issue</b><span>It finds the cause.</span></li>
+            <li class="it"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-message-square"/></svg><b>New review on your code</b><span>It prepares a fix.</span></li>
+            <li class="it y"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-git-pull-request"/></svg><b>New contribution</b><span>It tests the code and drafts a review.</span></li>
+          </ul>
+        </div>
+      </section>
 
-<main id="top">
-<div class="play" id="play"><div class="house">
-  <div class="screen"><svg id="stage" viewBox="0 0 1440 560" preserveAspectRatio="xMidYMax slice" role="img" aria-label="A shadow puppet play. An imp with one large eye looks after a tree that stands for your project."></svg>
-  </div>
-  <div class="band">
-    <div class="cues" id="cues" role="group" aria-label="Scenes"></div>
-    <section class="cap on"><h1>Proactive coding agent</h1>
-          <div><p>Chaathans watches your GitHub projects and puts your coding agent on new reviews, issues and pull requests. You approve the result.</p>
-          <div class="cta"><a tabindex="0" class="btn" href="#get"><i data-icon="download"></i>Download</a><a tabindex="0" class="btn l" href="https://github.com/adarshdigievo/chaathans"><i data-icon="github"></i>GitHub</a></div></div></section>
-    <section class="cap"><h2>Someone reviews your code.</h2>
-          <div><p>Chaathans spots it. If you maintain the project, it spots new issues and pull requests too.</p>
-          </div></section>
-    <section class="cap"><h2>Your agent works on a copy.</h2>
-          <div><p>It finds the problem and writes a fix with a test. Your own files don’t change.</p>
-          </div></section>
-    <section class="cap"><h2>It tries ideas while you’re away.</h2>
-          <div><p>It runs your benchmark on the old code and the new, and shows you both numbers.</p>
-          </div></section>
-    <section class="cap"><h2>Another agent checks the work.</h2>
-          <div><p>A second agent or model can review the change before you see it.</p>
-          </div></section>
-    <section class="cap"><h2>Then you decide.</h2>
-          <div><p id="line">A fix is ready. The app no longer crashes on empty files.</p>
-          <div class="cta"><button tabindex="0" class="btn" id="ok"><i data-icon="check"></i><span>Apply the fix</span></button><button tabindex="0" class="btn l" id="no"><i data-icon="x"></i>Decline</button></div></div></section>
-  </div>
-</div></div>
+      <section id="role">
+        <div class="panel">
+          <h2>Contributor or maintainer?</h2>
+          <div class="seg act" id="roles" role="group" aria-label="Your role"><button type="button" aria-pressed="false" value="contributor">Contributor</button><button type="button" aria-pressed="true" value="maintainer">Maintainer</button></div>
+          <p class="tx role-summary">Contributors get help with reviews and replies on their own pull requests. Maintainers also get help with new issues and other people’s pull requests.</p>
+          <div class="stack tx" id="role-say" aria-live="polite">
+            <p data-for="maintainer" class="on">You run the project. It watches:</p>
+            <p data-for="contributor">You send changes. It watches:</p>
+          </div>
+          <ul class="wat" id="watches">
+            <li><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-message-square"/></svg><b>Reviews on your pull requests</b><span>It checks them and prepares a fix.</span></li>
+            <li><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-mail"/></svg><b>Replies on your pull requests</b><span>It reads them and drafts an answer.</span></li>
+            <li data-m><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-bug"/></svg><svg class="i off" aria-hidden="true"><use href="assets/icons.svg#i-x"/></svg><b>New issues</b><span>It finds the cause.</span><span class="off">Not watched</span></li>
+            <li data-m><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-git-pull-request"/></svg><svg class="i off" aria-hidden="true"><use href="assets/icons.svg#i-x"/></svg><b>Pull requests from other people</b><span>It tests the code and drafts a review.</span><span class="off">Not watched</span></li>
+          </ul>
+        </div>
+      </section>
 
-<section class="needs" id="needs" data-left="5"><div class="sec">
-  <div class="t"><h2><span id="num">Five things<br>need you.</span></h2>
-    <p>Finished work waits here for your yes or no. These five are samples, so try them.</p>
-    <p>The built-in GitHub actions can’t merge, approve or force push. An agent you chat with can still edit files and run Git itself.</p></div>
-  <div class="queue" role="group" aria-label="Sample Needs you list">
-    <div id="sample-status" role="status"></div>
-    <div class="qhead">Needs you <span class="count" id="count">5</span><small id="hint">Sample list</small><button class="reset" id="reset" hidden><i data-icon="rotate-ccw"></i> Start over</button></div>
-    <div class="item open" data-yes="Applied. Not pushed yet." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="file-diff"></i><span class="what">Fix double charges on retry</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">A reviewer said a retried payment webhook can charge a customer twice. The agent reproduced it on a copy and wrote this fix.</p>
-        <div class="code" tabindex="0" aria-label="The change"><div class="f">billing/webhooks.py</div><div> def handle(event):</div><div class="a">+    if already_handled(event.id):</div><div class="a">+        return</div><div>     charge = find_charge(event)</div></div>
-        <p class="ev">214 tests passed, including a new one for the retry. A second agent found no problems.</p>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply the fix</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="message-square"></i><span class="what">Reply to an out-of-date review comment</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">Copilot asked you to close the export file on cancel. Your last commit already does, so the agent wrote a reply.</p>
-        <div class="say">Fixed in <code>3f2a91c</code>. The file is closed in a <code>finally</code> block, and <code>test_cancelled_download</code> covers it.</div>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post the reply</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Posted." data-no="Declined. Nothing was posted."><button class="row" disabled><i data-icon="git-pull-request"></i><span class="what">Review a pull request that adds single sign-on</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">Someone sent this to a project you maintain. The agent ran the tests, and 2 of 131 failed.</p>
-        <div class="say"><code>auth/callback.py</code>, line 48: the <code>state</code> value from the login link is never checked, so an old link can sign in again. Both failing tests are about this.</div>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Applied to 2 files." data-no="Declined. Your files didn’t change."><button class="row" disabled><i data-icon="timer"></i><span class="what">Speed up search with a cache</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">While you were away, the agent tried a cache on a copy. Search is faster but uses more memory.</p>
-        <table class="res"><tr><th></th><th>Old</th><th>New</th></tr><tr><td>Typical search</td><td>120 ms</td><td>74 ms</td></tr><tr><td>Slowest searches</td><td>480 ms</td><td>455 ms</td></tr><tr><td>Memory</td><td>210 MB</td><td>262 MB</td></tr><tr><td>Tests</td><td>Passed</td><td>Passed</td></tr></table>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Apply 2 files</button><button class="act no" data-d="no"><i data-icon="x"></i>Decline</button></div></div></div></div></div>
-    <div class="item" data-yes="Posted." data-no="Dismissed. Nothing was posted."><button class="row" disabled><i data-icon="circle-dot"></i><span class="what">Answer an issue: large exports time out</span><span class="out"></span></button>
-      <div class="panel"><div><div class="in"><p class="why">A user said exporting 10,000 orders times out. The agent reproduced it and wrote this answer.</p>
-        <div class="say">Thanks for the report. The export runs one database query per order. Loading 500 orders at a time cut it from 94 seconds to 6 in my test. I’ll open a pull request.</div>
-        <div class="acts"><button class="act" data-d="yes"><i data-icon="check"></i>Post to GitHub</button><button class="act no" data-d="no"><i data-icon="x"></i>Dismiss</button></div></div></div></div></div>
-  </div>
-</div></section>
+      <section id="bench">
+        <div class="panel">
+          <h2>It works on a copy, not on your files.</h2>
+          <div class="seg act" id="files" role="group" aria-label="Which files"><button type="button" aria-pressed="false" value="yours">Your files</button><button type="button" aria-pressed="true" value="copy">The copy</button></div>
+          <div class="stack" id="code">
+            <div data-for="yours">
+              <pre class="code" tabindex="0" role="region" aria-label="Your remind.py"><span>def remind(user, at):</span><span>    send(user, at)</span></pre>
+              <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-shield"/></svg>Nothing changes here until you agree</span></div>
+            </div>
+            <div data-for="copy" class="on">
+              <pre class="code" tabindex="0" role="region" aria-label="The copy of remind.py"><span>def remind(user, at):</span><span class="d">-   send(user, at)</span><span class="a">+   local = at.astimezone(user.zone)</span><span class="a">+   send(user, local)</span></pre>
+              <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Bug found</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Fixed</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>89 tests pass</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-<section class="why8" id="reasons"><div class="sec">
-  <h2>Eight reasons to try it</h2>
-  <div class="grid" id="grid">
-          <article class="lbl"><h3>It watches GitHub for you</h3><p>It picks up new reviews, issues and pull requests without being asked.</p></article>
-          <article class="lbl"><h3>It leaves your files alone</h3><p>It works on a copy. Your files change when you say yes.</p></article>
-          <article class="lbl"><h3>It times its own ideas</h3><p>You see your benchmark before and after. Needs macOS or Linux.</p></article>
-          <article class="lbl"><h3>Agents can check each other</h3><p>Let Claude Code review what Codex wrote, or the other way round.</p></article>
-          <article class="lbl"><h3>It tests strangers’ code safely</h3><p>Pull request tests can run in an isolated Linux VM or container.</p></article>
-          <article class="lbl"><h3>You control the Git steps</h3><p>In the built-in Git controls, you approve staging, committing and pushing separately.</p></article>
-          <article class="lbl"><h3>It uses your subscriptions</h3><p>Sign in with the coding agent you already pay for.</p></article>
-          <article class="lbl"><h3>It can work tonight</h3><p>Leave it a list or set a schedule. Keep the computer awake.</p></article>
-  </div>
-</div></section>
+      <section id="check">
+        <div class="panel">
+          <h2>A second agent checks the work.</h2>
+          <div class="chat">
+            <p><svg class="i" aria-hidden="true"><use href="assets/icons.svg#codex"/></svg>Reminders now use the reader’s own time zone.</p>
+            <p class="y">What happens when the clocks change?<svg class="i" aria-hidden="true"><use href="assets/icons.svg#claude"/></svg></p>
+            <p><svg class="i" aria-hidden="true"><use href="assets/icons.svg#codex"/></svg>It sent two. I fixed it and added a test.</p>
+          </div>
+          <div class="seg act" id="seconds" role="group" aria-label="When to get a second check"><button type="button" aria-pressed="true" value="big">On big changes</button><button type="button" aria-pressed="false" value="ask">When I ask</button></div>
+        </div>
+      </section>
 
-<section class="get" id="get" tabindex="-1"><div class="sec">
-  <h2>Download</h2>
-  <p class="own">Use your existing Codex, Claude Code, GitHub Copilot or Google Antigravity subscription. Chaathans connects to your agent through ACP.</p>
-  <div class="os"><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>macOS</b>Apple Silicon or Intel</a><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Windows</b>64-bit, alpha</a><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/releases/latest"><i data-icon="download"></i><b>Linux</b>.deb or AppImage, alpha</a></div>
-  <div class="cli"><p>Or run it in your browser with Python 3.11+, Node.js 22+, npm and uv. Open the private link it prints, on the same computer.</p><pre tabindex="0">uv tool install chaathans
+      <section id="level">
+        <div class="panel">
+          <h2>Choose how much it does alone.</h2>
+          <div class="seg act" id="levels" role="group" aria-label="Initiative"><button type="button" aria-pressed="false" value="0">Off</button><button type="button" aria-pressed="true" value="1">Medium</button><button type="button" aria-pressed="false" value="2">High</button></div>
+          <div class="stack tx" id="level-say" aria-live="polite">
+            <p data-for="0"><b>Initiative off.</b> Automatic work stops. You start each task.</p>
+            <p data-for="1" class="on"><b>Medium initiative.</b> It works on new issues, reviews and pull requests. After 30 quiet minutes, it can suggest a task.</p>
+            <p data-for="2"><b>High initiative.</b> It suggests a task after 10 quiet minutes. In projects you maintain, it can also test improvements on macOS and Linux.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="race">
+        <div class="panel">
+          <h2>It also tests improvements.</h2>
+          <p>Local benchmarks need macOS or Linux with Bubblewrap. Here’s an example.</p>
+          <div class="bars" id="bars"><div>Old<i style="--w: 100">94 s</i></div><div class="n">New<i style="--w: 36">31 s</i></div></div>
+          <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Site builds 3× faster</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>Tests pass</span><span class="bad"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-arrow-up"/></svg>Download is 40 KB bigger</span></div>
+          <div class="act">
+            <div class="row" id="keep"><button type="button" class="btn" value="yes">Keep it</button><button type="button" class="btn g" value="no">Skip it</button></div>
+            <p class="say" id="keep-say" tabindex="-1" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="paint">
+        <div class="panel">
+          <h2>Change the app. Just ask.</h2>
+          <p class="tx only3d">Try it on this office:</p>
+          <div class="says only3d act" id="says" role="group" aria-label="Change this office"><button type="button" aria-pressed="false" value="blue">“Paint the walls blue.”</button><button type="button" aria-pressed="false" value="hats">“Give everyone a hat.”</button><button type="button" aria-pressed="false" value="dark">“Turn off the lights.”</button><button type="button" value=""><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-undo-2"/></svg>Undo all</button></div>
+          <p class="tx">In the app, ask for a new look, a new button or a new tool. You check each change first. You can undo it.</p>
+        </div>
+      </section>
+
+      <section id="glass">
+        <div class="panel">
+          <h2>Run pull request tests in an isolated Linux workspace.</h2>
+          <div class="it y"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-git-pull-request"/></svg><b>Add calendar sync</b><span>from ravi-dev, 14 files</span></div>
+          <div class="facts"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg>88 tests pass</span><span class="bad"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-x"/></svg>1 fails</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-shield"/></svg>No access to your home folder</span></div>
+          <div class="row only3d act"><button type="button" class="btn" id="toss"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-trash-2"/></svg>Bin the box</button><span id="toss-say" role="status">Every run gets a new one.</span></div>
+        </div>
+      </section>
+
+      <section id="crowd">
+        <div class="panel">
+          <h2>Many jobs at the same time.</h2>
+          <p class="count" aria-hidden="true"><span class="num" id="n">6</span><b>chats running<br>at once</b></p>
+          <span id="jobs-status" role="status" aria-atomic="true">6 chats running at once</span>
+          <div class="jobs" id="jobs" aria-hidden="true"></div>
+          <div class="row act" id="more"><button type="button" class="btn" value="1"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-plus"/></svg>Add a job</button><button type="button" class="btn g" value="10">Add ten</button></div>
+        </div>
+      </section>
+
+      <section id="desk">
+        <div class="panel">
+          <h2>You approve the result.</h2>
+          <ul class="list">
+            <li class="it"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-check"/></svg><b>Fix for reminder times</b><span>3 files, all tests pass</span></li>
+            <li class="it r"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-message-square"/></svg><b>Reply to Ravi</b><span>“One test fails. This is the cause.”</span></li>
+          </ul>
+          <div class="act">
+            <div class="row" id="approve"><button type="button" class="btn" value="yes">Approve both</button><button type="button" class="btn g" value="no">Not today</button></div>
+            <p class="say" id="approve-say" tabindex="-1" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="get">
+        <div class="panel">
+          <div class="title"><h2>Get Chaathans.</h2><span>Free, MIT</span></div>
+          <div class="os" id="os">
+            <a tabindex="0" data-os="mac" href="https://github.com/adarshdigievo/chaathans/releases/latest"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-download"/></svg>macOS<span>Apple Silicon or Intel</span></a>
+            <a tabindex="0" data-os="win" href="https://github.com/adarshdigievo/chaathans/releases/latest"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-download"/></svg>Windows<span>64-bit, alpha</span></a>
+            <a tabindex="0" data-os="linux" href="https://github.com/adarshdigievo/chaathans/releases/latest"><svg class="i" aria-hidden="true"><use href="assets/icons.svg#i-download"/></svg>Linux<span>.deb or AppImage, alpha</span></a>
+          </div>
+          <div class="marks"><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#codex"/></svg>Codex</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#claude"/></svg>Claude Code</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#copilot"/></svg>GitHub Copilot</span><span><svg class="i" aria-hidden="true"><use href="assets/icons.svg#antigravity"/></svg>Google Antigravity</span></div>
+          <details class="cli"><summary>Run it in a browser instead</summary><p>You need uv, Python 3.11 or later, Node.js 22 or later and npm.</p><pre tabindex="0">uv tool install chaathans
 chaathans agents install
-chaathans serve</pre></div>
-  <footer><span>Chaathans</span><a href="https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md">All features</a><a href="https://github.com/adarshdigievo/chaathans">GitHub</a><a href="name/index.html">The story behind the name</a></footer>
-</div></section>
-</main>
+chaathans serve</pre></details>
+          <div class="links"><a tabindex="0" href="https://github.com/adarshdigievo/chaathans/blob/main/docs/FEATURES.md">Every feature</a><a tabindex="0" href="https://github.com/adarshdigievo/chaathans">GitHub</a><a tabindex="0" href="name/index.html">About the name</a></div>
+        </div>
+      </section>
+    </main>
+    <div class="hush" id="hush" role="status"></div>
   </body>
 </html>

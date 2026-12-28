@@ -66,13 +66,15 @@ async function main() {
       if(await toggle.getAttribute('aria-expanded')==='false') await toggle.click();
       await page.getByRole('button',{name:'Inspect run'}).click();
       const panel=page.getByRole('complementary',{name:'Inspector'});
-      await expect(panel.getByRole('tab',{name:'Browser'})).toHaveAttribute('aria-selected','true');
+      await expect(panel.getByRole('tab',{name:'Previews'})).toHaveAttribute('aria-selected','true');
       await expect(panel.getByLabel('Preview URL')).toHaveCount(0);
       return panel;
     }
     let inspector=await inspect();
-    await inspector.getByText('Browser check',{exact:true}).click();
+    await inspector.getByRole('tab',{name:'Output'}).click();
+    await expect(inspector.getByRole('heading',{name:'Browser check'})).toBeVisible();
     await expect(inspector.getByText('Delivered on retry.')).toBeVisible();
+    await inspector.getByRole('tab',{name:'Previews'}).click();
     await expect(inspector.getByRole('img',{name:'Retry screenshot'})).toBeVisible();
     await expect(inspector.getByRole('button',{name:/Retry screenshot/})).toHaveAttribute('aria-pressed','true');
     await inspector.getByRole('button',{name:'Point and ask'}).click();

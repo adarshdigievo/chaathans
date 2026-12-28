@@ -1326,3 +1326,58 @@ def test_copilot_split_skill_budget_warning(tmp_path, split):
     asyncio.run(session.request_prompt([]))
     assert [event["type"] for event in events] == ["notice", "delta"]
     assert "".join(session.text) == "Clean answer"
+
+
+@pytest.mark.parametrize("outcome", ["end", "tagged", "thought", "mismatch", "disconnect", "timeout",
+                                     "cancel", "notice", "backtick"])
+@pytest.mark.parametrize("error", ["Error: Execution failed: private",
+                                   "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"])
+def test_unclosed_fence_preserves_separate_diagnostic_frames(tmp_path, outcome, error):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def update(text, kind="agent_message_chunk", **fields):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, **fields,
+        }})
+
+    async def request(*args, **kwargs):
+        await update("Info: Request failed due to a transient API error. Retrying...")
+        await update("`" if outcome == "backtick" else "~~~python\nprint(1)")
+        if outcome == "notice":
+            await update("Info: Request failed due to a transient API error. Retrying...")
+        await update(error)
+        session.conn.prompt_open = outcome not in {"disconnect", "timeout", "cancel"}
+        if outcome == "disconnect":
+            raise AgentError("Disconnected")
+        if outcome == "timeout":
+            raise TimeoutError
+        if outcome == "cancel":
+            raise asyncio.CancelledError("Cancelled")
+        if outcome == "tagged":
+            await update("Recovered", messageId="new")
+        elif outcome == "thought":
+            await update("Thinking", "agent_thought_chunk")
+            await update("Recovered")
+        elif outcome == "mismatch":
+            await update("\n```")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    interrupted = {"disconnect": "Disconnected", "timeout": "stopped reporting", "cancel": "Cancelled"}
+    if outcome in interrupted:
+        with pytest.raises(asyncio.CancelledError if outcome == "cancel" else AgentError, match=interrupted[outcome]):
+            asyncio.run(session.request_prompt([]))
+        assert [e["text"] for e in events if e["type"] == "delta"] == ["~~~python\nprint(1)"]
+    elif outcome in ("end", "mismatch", "notice", "backtick"):
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Recovered"
+    assert "private" not in str(events)

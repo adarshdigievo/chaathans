@@ -286,6 +286,7 @@ async def execute(
     images=None,
     files=None,
     has_handoff=False,
+    before_prompt=None,
     verified_pr_inputs=None,
     review_packet_inputs=None,
     **_,
@@ -349,6 +350,7 @@ async def execute(
                 "handoff" if has_handoff else "new",
                 images,
                 files,
+                **({"before_prompt": before_prompt} if before_prompt else {}),
             )
 
         task = asyncio.create_task(turn())

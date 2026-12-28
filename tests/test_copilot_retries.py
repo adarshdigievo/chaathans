@@ -227,6 +227,8 @@ def test_repair_cancels_only_queued_reviews_of_the_failed_writer(tmp_path, reque
         queued = review(writer["id"], "queued")
         done = review(writer["id"], "completed")
         other = review("another", "queued")
+        helper = store.add("run", chat_id=writer["chat_id"], origin="helper", helper_of=writer["id"],
+                           review_of=writer["id"], status="queued")
 
     with closing(Store(tmp_path)) as store:
         cancelled = store.get("run", queued["id"])
@@ -234,4 +236,27 @@ def test_repair_cancels_only_queued_reviews_of_the_failed_writer(tmp_path, reque
         assert not cancelled["review_digest"] and cancelled["updated_at"] == queued["updated_at"]
         assert store.events(queued["id"])[-1]["status"] == "cancelled"
         assert store.get("run", done["id"]) == done
+        assert store.get("run", other["id"]) == other
+        assert store.get("run", helper["id"]) == helper
+
+
+@pytest.mark.parametrize("origin", ["user", "watch"])
+@pytest.mark.parametrize("status", ["queued", "waiting"])
+def test_repair_stops_pending_revision_of_failed_writer(tmp_path, origin, status):
+    with closing(Store(tmp_path)) as store:
+        writer, _ = save_legacy_turn(store)
+        link = "review_parent_id" if origin == "user" else "revision_of"
+        revision = store.add("run", chat_id=writer["chat_id"], origin=origin, status=status,
+                             question={"message": "Continue?"} if status == "waiting" else None,
+                             detached=status == "waiting", **{link: writer["id"]})
+        other = store.add("run", chat_id=writer["chat_id"], origin=origin, status="queued",
+                          **{link: "another"})
+        store.update("run", writer["id"], origin=origin, revision_run_id=revision["id"] if origin == "watch" else None)
+
+    with closing(Store(tmp_path)) as store:
+        cancelled = store.get("run", revision["id"])
+        assert cancelled["status"] == "cancelled" and cancelled["finished_at"]
+        assert not cancelled.get("question") and not cancelled.get("detached")
+        assert store.events(revision["id"])[-1]["status"] == "cancelled"
+        assert not store.get("run", writer["id"]).get("revision_run_id")
         assert store.get("run", other["id"]) == other

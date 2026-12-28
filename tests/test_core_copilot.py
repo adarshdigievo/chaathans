@@ -271,6 +271,7 @@ def test_skill_budget_is_configurable_only_for_owner_chat(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize(("title", "search", "git"), [
     (True, True, True), (True, False, False), (False, True, False), (False, False, True),
+    ("listed", False, False),
 ])
 def test_copilot_grants_only_registered_chat_tools(tmp_path, monkeypatch, title, search, git):
     from chaathans import agent_runtime
@@ -293,7 +294,7 @@ def test_copilot_grants_only_registered_chat_tools(tmp_path, monkeypatch, title,
     # An old marker from a previous launch must be rechecked against the checkout.
     (inbox / "checkout-capable").touch()
     if title:
-        (inbox / "chat-title-capable").touch()
+        (inbox / ("chat-title-listed" if title == "listed" else "chat-title-capable")).touch()
     extensions = {
         "native_owner_tools": True, "search_project_chats": search,
         "mcp_servers": [{"name": "docs", "type": "http", "url": "https://example.invalid/docs"}],

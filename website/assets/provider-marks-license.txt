@@ -1,4 +1,4 @@
-@lobehub/icons-static-svg 1.104.0 — codex.svg, claudecode.svg, antigravity.svg
+@lobehub/icons-static-svg 1.104.0 — codex.svg, claudecode.svg, antigravity.svg (combined in icons.svg)
 https://github.com/lobehub/lobe-icons/tree/5c966bad55cda839d0db663e02a2df169003ff4e
 
 MIT License
@@ -23,6 +23,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-GitHub Copilot icon (black and white): GitHub, Inc. Used to identify GitHub Copilot.
+GitHub Copilot icon (black and white, in icons.svg): GitHub, Inc. Used to identify GitHub Copilot.
 https://brand.github.com/GitHub_Logos.zip
 https://brand.github.com/brand-identity/copilot

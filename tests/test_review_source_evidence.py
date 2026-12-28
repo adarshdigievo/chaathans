@@ -83,7 +83,7 @@ def test_copilot_file_tools_confined_to_prepared_review(tmp_path, monkeypatch):
     session.mkdir()
     (project / "evidence.md").write_text("visible evidence")
     (project / ".env").write_text("excluded file")
-    argv, _, setup = copilot_adapter.launch("/path/to/copilot", session, project, read_only=True)
+    argv, _, setup = copilot_adapter.launch(str(tmp_path / "copilot.exe"), session, project, read_only=True)
     work = session / "workspace"
     assert setup["cwd"] == str(work) and not setup["mcpServers"]
     assert argv[argv.index("--available-tools")+1:argv.index("--available-tools")+4] == ["view", "glob", "grep"]

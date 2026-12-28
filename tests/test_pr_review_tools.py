@@ -94,10 +94,11 @@ def test_workspace_mcp_limits_test_tool_to_an_active_maintainer_turn(tmp_path, s
         child = await asyncio.create_subprocess_exec(
             server["command"], *server["args"], stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         )
-        async def rpc(i, method, params):
+        async def rpc(i, method, params, *, expect_error=False):
             child.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode() + b"\n")
             await child.stdin.drain()
-            return json.loads(await asyncio.wait_for(child.stdout.readline(), 10))["result"]
+            reply = json.loads(await asyncio.wait_for(child.stdout.readline(), 10))
+            return reply["error" if expect_error else "result"]
 
         try:
             await rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
@@ -113,8 +114,21 @@ def test_workspace_mcp_limits_test_tool_to_an_active_maintainer_turn(tmp_path, s
                 result = await rpc(4, "tools/call", call)
                 assert json.loads(result["content"][0]["text"])["outcome"] == "passed"
             assert (await rpc(5, "tools/call", call))["isError"]
+
+            async def read(event):
+                assert event == {"type": "read_pr_file", "arguments": {"path": "missing.py"}}
+                return {"text": "pinned file"}
+
+            agent_runtime.session_servers(tmp_path, {"pr_files": True}, True, False, False)
+            tools = {t["name"] for t in (await rpc(8, "tools/list", {}))["tools"]}
+            assert "read_pr_file" in tools and "run_pr_tests" not in tools
+            async with peers.handle_calls(tmp_path, read, enabled=False, pr_files=True):
+                assert "code" in await rpc(9, "tools/call", call, expect_error=True)
+                page = await rpc(10, "tools/call", {"name": "read_pr_file", "arguments": {"path": "missing.py"}})
+                assert json.loads(page["content"][0]["text"]) == {"text": "pinned file"}
             agent_runtime.session_servers(tmp_path, {}, True, False, False)
-            assert "run_pr_tests" not in {t["name"] for t in (await rpc(6, "tools/list", {}))["tools"]}
+            tools = {t["name"] for t in (await rpc(11, "tools/list", {}))["tools"]}
+            assert tools.isdisjoint({"read_pr_file", "run_pr_tests"})
         finally:
             child.stdin.close()
             await child.wait()

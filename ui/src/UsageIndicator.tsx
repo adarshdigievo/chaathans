@@ -2,6 +2,7 @@ import { Gauge } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type AllowanceReport, type AllowanceResult, type AllowanceWindow, type Provider } from "./types";
+import { useComposerPopup } from "./useComposerPopup";
 import "./usage-indicator.css";
 
 const compactNames: Record<string, string> = {copilot: "Copilot", antigravity: "Antigravity"};
@@ -181,6 +182,8 @@ export function UsageIndicator({ providers, selected, anchor, visible }: {
   const keyboardFocus = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  useComposerPopup(panel, open && !!anchor);
   const leaveTimer = useRef<number | undefined>(undefined);
   const id = useId();
   const accounts = accountsFor(providers).sort((a,b) => Number(b.id === selected) - Number(a.id === selected));
@@ -223,7 +226,7 @@ export function UsageIndicator({ providers, selected, anchor, visible }: {
       <Gauge aria-hidden="true" /><span>Usage</span>
       {summary && <span className="quota-summary" id={id+"-value"}><span className="quota-provider">{active?.name}</span>{" "}<span className="quota-value">{summary}</span></span>}
     </button>
-    {open && <section className="quota-popover" role="region" aria-label="Provider quotas" id={id} tabIndex={0}>
+    {open && <section ref={panel} className="quota-popover" role="region" aria-label="Provider quotas" id={id} tabIndex={0}>
       <h2>Usage limits</h2>
       {accounts.length ? accounts.map(account => <QuotaGroup key={account.key} account={account} result={reports.get(account.key)?.value} now={now} />)
         : <p className="meta">Connect a provider to see its limits.</p>}

@@ -13,7 +13,10 @@
 .surface-menu button .surface-check {width:12px;height:12px;color:var(--muted)}
 .surface-menu button kbd {margin-left:auto;font-size:calc(var(--text-ui) - 2px);color:var(--muted)}
 .inspector-heading {flex:1;min-width:0}
-.inspector-header {gap:4px}
+/* Bound the review and compact Side chat menus to the Inspector header. */
+.inspector-header {gap:4px;position:relative}
+.inspector-tools .surface-menu-wrap {position:static}
+.inspector-tools .surface-menu {top:calc(100% + 4px);right:12px;max-height:calc(100dvh - 100% - 16px);overflow-y:auto}
 .surface-body {min-height:0;flex:1;display:flex;flex-direction:column}
 .surface-body .surface-modes {flex:none;padding:8px 12px;gap:4px;border-bottom:1px solid var(--border)}
 .surface-modes button {padding:4px 8px;min-height:30px;color:var(--muted);font-size:var(--text-small)}

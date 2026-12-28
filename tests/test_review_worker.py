@@ -171,6 +171,34 @@ def test_mac_uses_apple_first_and_migrates_enabled_profiles(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple virtualization workspace")
+def test_apple_gateway_keeps_custom_trust_out_of_guest_commands(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from chaathans import review_apple_worker
+
+    worker = review_apple_worker.AppleWorker(tmp_path)
+    monkeypatch.setattr(review_engine, "status", lambda root: {"state": "ready"})
+    monkeypatch.setattr(review_engine, "command", AsyncMock())
+    monkeypatch.setattr(worker.vm, "boot", AsyncMock())
+    monkeypatch.setattr(worker.vm, "ready", AsyncMock())
+    monkeypatch.setattr(worker.vm, "close", AsyncMock())
+    monkeypatch.setattr(review_apple_worker, "socket_directory", lambda run: tmp_path / "sockets")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    trust = {"SSL_CERT_FILE": "/custom/roots.pem", "SSL_CERT_DIR": "/custom/roots"}
+    for key, value in trust.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("UNRELATED_SECRET", "private")
+    launch = AsyncMock(side_effect=OSError("stop at gateway launch"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    with pytest.raises(OSError, match="stop at gateway"):
+        asyncio.run(worker.start({}))
+    assert "--review-gateway" in launch.call_args.args
+    env = launch.call_args.kwargs["env"]
+    assert trust.items() <= env.items()
+    assert "UNRELATED_SECRET" not in env
+    assert trust.keys().isdisjoint(review_engine.environment(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Apple virtualization workspace")
 def test_recovery_only_discards_released_vm_disks(tmp_path, monkeypatch):
     import fcntl
     from chaathans import review_apple_worker

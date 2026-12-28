@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -13,7 +14,7 @@ from test_github_maintainer_edits import BASE, FORK, pull
 @pytest.mark.parametrize("source", ["upstream", "matching-fork", "missing-commit", "unrelated-remote"])
 def test_pinned_source_supplements_feedback_without_touching_checkout(repo, tmp_path, monkeypatch, source):
     git(repo, "switch", "-c", "contributor-topic")
-    (repo / "utils.py").write_text("from_reviewed_commit = True\n")
+    (repo / "utils.py").write_bytes(b"from_reviewed_commit = True\n")
     (repo / "build.sh").write_text("#!/bin/sh\n")
     (repo / "build.sh").chmod(0o755)
     git(repo, "add", "utils.py", "build.sh")
@@ -29,6 +30,8 @@ def test_pinned_source_supplements_feedback_without_touching_checkout(repo, tmp_
         git(repo, "add", "alias.py")
     git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "Contribution")
     head = git(repo, "rev-parse", "HEAD")
+    # Match the reviewed blob exactly, even with Windows newline conversion disabled.
+    original = subprocess.check_output(["git", "-C", str(repo), "show", "HEAD:a.py"])
     git(repo, "switch", "main")
     (repo / "unrelated.py").write_text("other_branch = True")
     git(repo, "add", "unrelated.py")
@@ -40,7 +43,7 @@ def test_pinned_source_supplements_feedback_without_touching_checkout(repo, tmp_
     git(repo, "remote", "add", "origin", f"https://github.com/{remote}.git")
     status = git(repo, "status", "--porcelain")
     revision = "1" * 40 if source == "missing-commit" else head
-    snapshot = {"a.py": pr_checks.source_record(b"original\n")}
+    snapshot = {"a.py": pr_checks.source_record(original)}
     row = pull()
     row["head"]["sha"] = revision
     def read(endpoint):

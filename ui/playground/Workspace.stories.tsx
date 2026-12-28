@@ -126,6 +126,7 @@ function ComposeCanvas({ inFlight = false }: { inFlight?: boolean }) {
   const [seed,setSeed] = useState<{key:number;text:string;appendTo:string} | null>(null);
   const append = (text:string) => setSeed(previous=>({key:(previous?.key || 0)+1,text,appendTo:id}));
   const root = useInitialControl(inFlight ? expandRun : undefined);
+  const openingFocus = useRef<Element | null>(null);
   return (
     <EvidenceDraftContext.Provider value={(chatId,text)=>{ if(chatId===id) append(text); }}>
     <div ref={root} style={{ width: "100%", maxWidth: 850, margin: "0 auto", padding: "12px 0 32px" }}>
@@ -136,7 +137,7 @@ function ComposeCanvas({ inFlight = false }: { inFlight?: boolean }) {
       {inFlight && <div className="transcript" style={{ paddingBottom: 4 }}>
         {data.runs.filter(r => r.chat_id === id).map(r => <RunDetails key={r.id} run={r} data={data} changed={sync} />)}
       </div>}
-      <ChatComposer scope={id} providers={data.providers} provider={provider} onProvider={setProvider}
+      <ChatComposer openingFocus={openingFocus} scope={id} providers={data.providers} provider={provider} onProvider={setProvider}
         running={running} seed={seed} busy={false} projects={data.projects} projectId={detail.project_id} related={data.chats.filter(c => c.id !== id)}
         send={async (content, mode, context, files, selection) => {
           await sendWithFiles(id, files, content, (attachment_ids,body)=>api("/chats/" + id + "/messages", "POST", { content:body, mode, provider, ...selection, attachment_ids, context_chat_ids: context })); sync();

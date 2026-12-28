@@ -28,6 +28,8 @@ def tool(name, description, fields, required):
 STRING = {"type": "string"}
 READ = tool("read_pr_file", "Read additional source at the pinned pull request revision.",
             {"path": STRING, "offset": {"type": "integer"}}, ["path"])
+FEEDBACK = tool("read_github_feedback", "Read this review's captured comments. Follow next to read the remaining text.",
+                {"index": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0}}, [])
 DRAFT = tool("draft_github_reply", "Save a local review draft for the owner.",
              {"repository": STRING, "number": {"type": "integer"}, "body": STRING,
               "action": {"enum": ["comment", "review"]}, "revision": STRING}, ["repository", "number", "body", "action"])
@@ -69,7 +71,30 @@ def candidate(inputs, delta):
     return result
 
 
+def feedback_page(rows, args):
+    """Keep the same bounded, per-review cursor as the local workspace tool."""
+    index, offset = args.get("index", 0), args.get("offset", 0)
+    if (args.keys() - {"index", "offset"} or type(index) is not int or not 0 <= index < len(rows)
+            or type(offset) is not int or not 0 <= offset <= len(rows[index]["content"])):
+        return {"error": "Choose a valid feedback index and offset."}
+    items, remaining = [], 12000
+    while index < len(rows) and remaining and len(items) < 8:
+        row = rows[index]
+        content = row["content"][offset:offset + remaining]
+        items.append({"index": index, "offset": offset, "id": row.get("source_id"),
+                      "reviewer": row.get("reviewer"), "title": row.get("title"),
+                      "url": row.get("url"), "content": content, "truncated": bool(row.get("truncated"))})
+        remaining -= len(content)
+        offset += len(content)
+        if offset == len(row["content"]):
+            index, offset = index + 1, 0
+    cursor = {"index": index, "offset": offset} if index < len(rows) else None
+    return {"items": items, "count": len(rows), "next": cursor}
+
+
 class ReviewSession:
+    github_feedback = None
+
     async def connect_gateway(self, model, token, emit, review):
         self.proc.stdin.write(json.dumps({"model": model, "token": token}).encode() + b"\n")
         await self.proc.stdin.drain()
@@ -79,6 +104,8 @@ class ReviewSession:
 
     async def serve(self, emit, review):
         tools = [READ] if review else [READ, DRAFT, REVIEW]
+        if not review and self.github_feedback:
+            tools.append(FEEDBACK)
         while raw := await self.proc.stdout.readline():
             req = json.loads(raw)
             rpc = req["call"]
@@ -101,7 +128,12 @@ class ReviewSession:
                 event = {"type": name, "arguments": args} if name == "read_pr_file" else {
                     "type": "workspace_proposal", "proposal": {"tool": name, "arguments": args}}
                 try:
-                    value = await emit(event) if isinstance(args, dict) else {"error": "Expected an object"}
+                    if not isinstance(args, dict):
+                        value = {"error": "Expected an object"}
+                    elif name == "read_github_feedback":
+                        value = feedback_page(self.github_feedback, args)
+                    else:
+                        value = await emit(event)
                 except Exception:
                     value = {"error": "The workspace could not complete this request."}
                 reply["result"] = {"isError": isinstance(value, dict) and "error" in value,

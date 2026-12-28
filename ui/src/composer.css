@@ -209,6 +209,22 @@ button.attachment-preview {
   object-fit:contain;
 }
 .message .attachment-preview img { width:108px; height:72px; }
+.markdown .inline-image {
+  display:inline-flex;
+  flex-direction:column;
+  align-items:start;
+  vertical-align:top;
+  gap:4px;
+  max-width:100%;
+  margin-block:4px;
+}
+.markdown .inline-image .attachment-preview { max-width:100%; }
+.markdown .inline-image .attachment-preview img {
+  width:auto;
+  height:auto;
+  max-width:100%;
+  max-height:min(360px, 50vh);
+}
 .dialog:has(.attachment-full-image) { width:fit-content; max-width:calc(100vw - 32px); }
 .dialog .attachment-full-image { display:block; width:auto; max-width:100%; max-height:72dvh; object-fit:contain; margin:auto; }
 .message-files li:has(.attachment-preview) { display:flex; flex-direction:column; align-items:start; max-width:100%; }
@@ -217,10 +233,11 @@ button.attachment-preview {
 .composer:has(.composer-command-menu) { position:relative; }
 .composer-command-menu {
   position:absolute; z-index:12; inset:auto 0 calc(100% + 5px);
-  overflow:auto; max-height:min(260px,36dvh); padding:4px;
+  overflow:auto; max-height:min(260px,36dvh,var(--popup-space,100dvh)); padding:4px;
   background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:8px;
   box-shadow:0 6px 25px #0003;
 }
+.composer-command-menu[data-below] { inset:calc(100% + 5px) 0 auto; }
 .composer-command-menu [role=option] {
   display:flex; justify-content:space-between; align-items:center; gap:12px; width:100%;
   padding:6px 8px; border:0; border-radius:4px; background:transparent; text-align:start; color:inherit;
