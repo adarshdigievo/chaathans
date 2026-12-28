@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime, timezone
 
+import pytest
+
 from chaathans import schedules, watch_chats
 from chaathans.store import Store
 from test_core_api import Runtime, client, eventually, post, project
@@ -133,3 +135,43 @@ def test_schedule_retirement_respects_checks_active_runs_legacy_chats_and_user_f
             assert http.patch("/api/watches/"+identifier,json={"prompt":"Later"}).status_code == 409
             assert http.delete("/api/watches/"+identifier).status_code == 409
         assert http.delete("/api/watches/"+identifier).is_success
+
+
+@pytest.mark.parametrize("case", ["newer", "paused", "deleted", "requested", "stale_revision", "failed", "completed"])
+def test_schedule_retry_only_delivers_the_current_report(tmp_path, monkeypatch, case):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        chat = post(http, "/chats")
+        watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1", "timezone": "UTC"})
+        report = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        job = store.update("run", report["id"], status="failed", requested_schedule=case == "requested",
+                           manual_trigger=case == "requested")
+        if case == "newer":
+            store.update("watch", watch["id"], last_run_id="new-source")
+        if case == "deleted":
+            store.remove("watch", watch["id"])
+        if case in ("paused", "requested"):
+            store.update("watch", watch["id"], enabled=False)
+        if case == "stale_revision":
+            writer = store.add("run", chat_id=chat["id"], status="completed", final_message_id="original",
+                               source_run_id=job["source_run_id"], watch_id=watch["id"], revision_run_id="replacement")
+            job = store.update("run", job["id"], revision_of=writer["id"])
+        response = http.post(f"/api/runs/{job['id']}/retry")
+        if case in {"newer", "paused", "deleted", "stale_revision"}:
+            assert response.status_code == 409
+            assert store.get("run", job["id"])["status"] == "failed"
+            return
+        assert response.status_code == 200 and response.json()["run"]["id"] == job["id"]
+        if case == "requested":
+            return
+        # The occurrence can change after the retry leaves the queue.
+        active = store.update("run", job["id"], status="running")
+        store.update("watch", watch["id"], last_run_id="new-source", last_status="completed")
+        store.update("chat", chat["id"], latest_result_id="newest", seen_result_id="newest")
+        host.finish(active, case, "Old result")
+        saved = store.get("chat", chat["id"])
+        assert saved["latest_result_id"] == saved["seen_result_id"] == "newest"
+        assert store.get("watch", watch["id"])["last_status"] == "completed"

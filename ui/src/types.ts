@@ -246,6 +246,7 @@ export interface Run {
   watch_kind?: string;
   watch_name?: string;
   manual_trigger?: boolean;
+  requested_schedule?: boolean;
   tonight_id?: string;
   experiment_focus?: string;
   background_provider_reason?: string;

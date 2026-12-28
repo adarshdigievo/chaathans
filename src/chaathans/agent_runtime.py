@@ -1822,14 +1822,21 @@ class Session:
                               and not self.pending_retry_error)
                 if quoted and not named:
                     from . import copilot_adapter
-                    if self.retry_fence.spelled_header(self.retry_prefix, text) and not self.retry_deltas:
+                    # A plan or tool result can be replayed in order without
+                    # interrupting character-by-character code examples.
+                    if (self.retry_fence.spelled_header(self.retry_prefix, text)
+                            and all(mid is None and item is not None for _, mid, item in self.retry_deltas)):
                         self.record_progress()
                         header, self.retry_prefix = self.retry_prefix + text, ""
                         await self.replay_retry_chunks(header)
                         return
-                    if not self.retry_prefix and not copilot_adapter.fenced_diagnostic(text):
+                    # A pending closing marker may receive its newline with
+                    # the next frame. Classify the remainder outside the quote.
+                    end = self.retry_fence.closing_offset(text) if not self.retry_prefix else 0
+                    closes_first = end and not text[:end].strip()
+                    if not self.retry_prefix and (closes_first or not copilot_adapter.fenced_diagnostic(text)):
                         self.record_progress()
-                        end = self.retry_fence.closing_offset(text) or len(text)
+                        end = end or len(text)
                         await self.replay_retry_chunks(text[:end])
                         if end == len(text):
                             return
@@ -1868,7 +1875,11 @@ class Session:
                     # A tool or thought can separate two parts of a diagnostic.
                     # Only split off a new answer if it cannot finish the header.
                     from . import copilot_adapter
-                    if not copilot_adapter.continues_diagnostic(self.retry_prefix, text, self.copilot_retrying or quoted):
+                    # A tagged fragment alone cannot terminate an explicit
+                    # provider error, even if its remaining detail is free text.
+                    explicit = self.retry_prefix.startswith("Error: Execution failed: ")
+                    if ((not explicit or self.retry_recovery()[0])
+                            and not copilot_adapter.continues_diagnostic(self.retry_prefix, text, self.copilot_retrying or quoted)):
                         await self.flush_retry_prefix(continuing_answer=bool(text.strip()))
                         if self.pending_retry_error is not None:
                             # This chunk followed activity and did not finish

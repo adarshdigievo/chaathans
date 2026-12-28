@@ -854,7 +854,7 @@ export function RunDetails({
   const working = inTranscript && r.status === "running";
   const worked = inTranscript && r.status === "completed" && Number.isFinite(Date.parse(r.started_at ?? "")) &&
     Number.isFinite(Date.parse(r.finished_at ?? ""));
-  const schedule = (inTranscript || r.revision_of) && r.origin === "watch" && r.watch_id
+  const schedule = r.origin === "watch" && r.watch_id
     ? data?.watches.find(w => w.id === r.watch_id && w.kind === "schedule") : undefined;
   const triggered = worked && schedule && !r.provider && !r.source_run_id;
   const missingReport = inTranscript && r.watch_kind === "schedule" && r.status === "completed" && !inspectorSlot && !r.summary?.trim();
@@ -882,9 +882,12 @@ export function RunDetails({
   const originalReport = r.revision_of ? data?.runs.find(run => run.id === r.revision_of) : undefined;
   const currentRevision = originalReport?.status === "completed" && originalReport.final_message_id &&
     originalReport.revision_run_id === r.id && originalReport.chat_id === r.chat_id &&
-    originalReport.watch_id === r.watch_id && originalReport.source_run_id === r.source_run_id &&
-    schedule?.enabled && (schedule.last_run_id == null || schedule.last_run_id === r.source_run_id);
-  const canRetrySchedule = r.origin === "watch" && r.watch_kind === "schedule" && r.source_run_id &&
+    originalReport.watch_id === r.watch_id && originalReport.source_run_id === r.source_run_id;
+  const initiative = data?.projects.find(project => project.id === r.project_id)?.initiative ?? data?.preferences.initiative;
+  const canRetrySchedule = r.watch_kind === "schedule" && r.source_run_id && schedule &&
+    schedule.last_run_id === r.source_run_id && (schedule.project_id ?? null) === (r.project_id ?? null) &&
+    (schedule.chat_id ?? null) === (r.schedule_owner_chat_id ?? null) && (!schedule.chat_id || schedule.chat_id === r.chat_id) &&
+    (r.requested_schedule || schedule.enabled && initiative !== "no") &&
     !r.tonight_id && (!r.revision_of || currentRevision) && !r.review_of && !r.retry_run_id;
   const canRetryReview = isReview && (!r.helper_of || !r.retry_run_id || retryActive);
   const retryInReport = inTranscript && r.experiment_result && r.experiment_pattern && !r.experiment_pattern.original_chat_id;

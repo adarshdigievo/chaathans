@@ -668,7 +668,7 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
 
 
 @pytest.mark.parametrize("boundary", ["thought", "tool", "message", "published"])
-@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer",
+@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer", "wrapped_detail",
                                   "split_i_answer", "split_e_answer"])
 def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
     from chaathans import agent_runtime
@@ -696,10 +696,15 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
             "two_digits": (header + "Last error: 50", "2 private"),
             "answer": (header + "Last error: 5", "Clean answer"),
             "wrapped_answer": (wrapped, "Clean answer"),
+            "wrapped_detail": ("Error: Execution failed: Failed to get response from the AI model", "; private outage"),
             "split_i_answer": (header + "Last error: 5", "I fixed it."),
             "split_e_answer": (header + "Last error: 50", "Everything passed."),
         }[split]
-        await update("agent_message_chunk", "Info: Request failed due to a transient API error. Retrying...")
+        if split == "wrapped_detail" and boundary in ("tool", "thought"):
+            # These boundaries can start a new answer after an explicit error.
+            last = "Clean answer"
+        if split != "wrapped_detail":
+            await update("agent_message_chunk", "Info: Request failed due to a transient API error. Retrying...")
         await update("agent_message_chunk", first)
         if boundary == "tool":
             await session.notify("session/update", {"sessionId": session.id, "update": {
@@ -719,13 +724,14 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if split.endswith("answer"):
+    wrapped = split in {"wrapped_answer", "wrapped_detail"}
+    if (boundary in ("thought", "tool") if wrapped else split.endswith("answer")):
         asyncio.run(session.request_prompt([]))
         answer = {"split_i_answer": "I fixed it.", "split_e_answer": "Everything passed."}
         prefix = "Partial " if boundary in ("message", "published") else ""
         assert "".join(session.text) == prefix + answer.get(split, "Clean answer")
     else:
-        with pytest.raises(AgentError, match="Copilot" if split == "wrapper" else "HTTP 502"):
+        with pytest.raises(AgentError, match="Copilot" if wrapped or split == "wrapper" else "HTTP 502"):
             asyncio.run(session.request_prompt([]))
     assert not any("private" in e.get("text", "") for e in events)
 
@@ -1520,7 +1526,7 @@ def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("case", ["newline", "newline_split", "tagged", "prior", "fenced_header", "fenced_early", "fenced_notice",
                                   "short_status", "partial_status", "bare_status", "held", "thought", "tool",
-                                  "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split"])
+                                  "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first"])
 def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1536,11 +1542,15 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
         if case == "prior":
             session.prior_message_ids.add("old")
             chunks = [(retry, None), (header + "502 private", None), ("!", "old")]
+        elif case.startswith("bundle"):
+            error = header + "502 private" if case == "bundle_unwrapped" else execution
+            cut = 1 if case == "bundle_first" else 40
+            chunks = [("~~~text\n", None), (retry[:cut], None), (retry[cut:] + "\n" + error, None), ("\n~~~", None)]
         elif case == "held":
             chunks = [("I", None), ("\r\n" + execution, None)]
         elif case in ("thought", "tool"):
             chunks = [("\r\nError: Execution ", None), ("activity", None), ("failed: private", None)]
-        elif case in ("tagged_open", "interleaved_code", "split_first", "split_two", "indent_split"):
+        elif case in ("tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first"):
             chunks = [("~~~python\n", "a")]
             if case == "interleaved_code":
                 chunks.extend([("print(", None), ("1)\n", "a")])
@@ -1632,16 +1642,19 @@ def test_skill_notice_with_first_answer_line(tmp_path, quoted):
     assert [e["text"] for e in events if e["type"] == "notice"] == ([] if quoted else [warning])
 
 
-@pytest.mark.parametrize("case", ["inline", "indent", "later", "characters", "tagged_quote"])
+@pytest.mark.parametrize("case", ["inline", "indent", "later", "later_lf", "later_crlf", "characters", "characters_plan", "tagged_quote"])
 def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
     events = []
     notice = "Info: Request failed due to a transient API error. Retrying..."
     chunks = ["~~~js\n", "throw new", "\r\n    Error" if case == "indent" else " Error", '("x")\n', "~~~\n"]
-    if case == "later":
-        chunks.append("Error: Failed to get response from the AI model; retried 5 times Last error: 502 quoted")
-    if case == "characters":
+    if case.startswith("later"):
+        separator = {"later": "", "later_lf": "\n", "later_crlf": "\r\n"}[case]
+        if separator:
+            chunks[-1] = "~~~"
+        chunks.append(separator + "Error: Failed to get response from the AI model; retried 5 times Last error: 502 quoted")
+    if case.startswith("characters"):
         chunks = list("Hi\n~~~\nError: Execution failed: example\n~~~")
     if case == "tagged_quote":
         chunks = ["~~~\n", "Error: Execution failed: example", "\n~~~"]
@@ -1650,7 +1663,11 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
         events.append(event)
 
     async def request(*args, **kwargs):
-        for text in ([notice] if case == "characters" else []) + chunks:
+        for text in ([notice] if case.startswith("characters") else []) + chunks:
+            if text == "x" and case == "characters_plan":
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "plan", "entries": [{"content": "Check", "status": "in_progress"}],
+                }})
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "messageId": "a" if case == "tagged_quote" else None,
                 "content": {"type": "text", "text": text},

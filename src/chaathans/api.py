@@ -1026,6 +1026,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 return {"chat_id": run["chat_id"], "run": queued}
             project = db().get("project", run["project_id"]) if run.get("project_id") else {}
             chat = db().get("chat", run["chat_id"]) if run.get("schedule_owner_chat_id") else {}
+            if run.get("watch_kind") == "schedule":
+                schedule = schedules.current_report_watch(db(), run)
+                if not schedule:
+                    raise Problem(409, "Only the current scheduled report can be retried.")
+                if not run.get("requested_schedule") and not orchestration.watch_enabled(schedule, project, host().preferences()):
+                    raise Problem(409, "Enable the schedule and workspace initiative before retrying.")
             if chat:
                 watch = db().get("watch", run["watch_id"])
                 if chat.get("archived") or chat.get("project_id") != run.get("project_id") or watch.get("chat_id") != chat["id"]:

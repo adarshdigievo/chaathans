@@ -950,6 +950,10 @@ class Host:
                     if run.get("revision_of") and watch.get("last_run_id") not in (None, run["source_run_id"]):
                         self.finish(run, "cancelled", "A newer watch result superseded this revision.")
                         continue
+                    if (run.get("owner_retried") and run.get("watch_kind") == "schedule"
+                            and not schedules.current_report_watch(self.store, run)):
+                        self.finish(run, "cancelled", "This report no longer belongs to the current schedule.")
+                        continue
                     requested_schedule = watch.get("kind") == "schedule" and run.get("requested_schedule")
                     if not requested_schedule and not orchestration.watch_enabled(watch, project, prefs):
                         self.finish(run, "cancelled", "This watch or its workspace paused the automatic turn.")
@@ -1775,6 +1779,10 @@ class Host:
                 question=None,
                 **details,
             )
+            # An occurrence may have changed after dispatch. Retain its
+            # transcript without overwriting the newer report or unread state.
+            current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
+                              or bool(schedules.current_report_watch(store, finished)))
             review_report_saved = details.get("review_outcome") in {"unavailable", "unconfirmed"} and details.get("final_message_id")
             if status != "completed" and not review_report_saved:
                 notice = store.add(
@@ -1783,7 +1791,7 @@ class Host:
                 )
                 if finished.get("schedule_owner_chat_id") and status in {"failed", "blocked", "interrupted"}:
                     finished = store.update("run", run["id"], final_message_id=notice["id"])
-                    if not finished.get("manual_trigger") and not finished.get("revision_of"):
+                    if current_result and not finished.get("manual_trigger") and not finished.get("revision_of"):
                         store.update("chat", run["chat_id"], latest_result_id=run["id"])
                 if finished.get("tonight_id"):
                     finished = store.update("run", run["id"], final_message_id=notice["id"])
@@ -1812,7 +1820,7 @@ class Host:
                     WHERE kind='watch' AND id=? AND json_extract(data,'$.last_run_id')=?
                 """, (status, now(), run["watch_id"], run["source_run_id"]))
                 # A retry keeps its run ID, but delivers a distinct result.
-                if (not finished.get("manual_trigger") and finished.get("final_message_id")
+                if (current_result and not finished.get("manual_trigger") and finished.get("final_message_id")
                         and finished["final_message_id"] != current.get("final_message_id")):
                     store.db.execute("""
                         UPDATE objects SET data=json_remove(data,'$.seen_result_id')
@@ -1820,7 +1828,7 @@ class Host:
                     """, (run["chat_id"], run["id"]))
             finding = False
             if finished.get("revision_of"):
-                if status == "completed" and chat.get("latest_result_id") == finished["revision_of"]:
+                if current_result and status == "completed" and chat.get("latest_result_id") == finished["revision_of"]:
                     store.update("chat", run["chat_id"], latest_result_id=finished["id"])
                     notices = store.setting("proactive-notices", [])
                     if any(n.get("run") == finished["revision_of"] for n in notices):
@@ -1828,7 +1836,8 @@ class Host:
                             {**n, "run": finished["id"]} if n.get("run") == finished["revision_of"] else n
                             for n in notices])
             elif status == "completed" and finished.get("source_run_id"):
-                finding = finding_completed(store, finished)
+                if current_result:
+                    finding = finding_completed(store, finished)
                 if finished.get("notebook_target"):
                     from .notebook_pages import deliver
                     deliver(store, finished)

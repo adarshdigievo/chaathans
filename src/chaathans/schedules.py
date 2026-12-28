@@ -122,6 +122,30 @@ def same_instruction(run, watch):
 NETWORK_RETRY_MINUTES = (1, 2, 4, 8) + (15,) * 7
 
 
+def current_report_watch(store, run):
+    """Return the schedule only while this occurrence still owns its report."""
+    if not run.get("watch_id") or not run.get("source_run_id"):
+        return None
+    try:
+        watch = store.get("watch", run["watch_id"])
+        if run.get("revision_of"):
+            writer = store.get("run", run["revision_of"])
+            if (writer["status"] != "completed" or not writer.get("final_message_id")
+                    or writer.get("revision_run_id") != run["id"]
+                    or any(writer.get(k) != run.get(k) for k in ("chat_id", "watch_id", "source_run_id"))):
+                return None
+    except Problem as exc:
+        if exc.status in {404, 410}:
+            return None
+        raise
+    if (watch.get("kind") != "schedule" or watch.get("last_run_id") != run["source_run_id"]
+            or watch.get("project_id") != run.get("project_id")
+            or watch.get("chat_id") != run.get("schedule_owner_chat_id")
+            or (watch.get("chat_id") and watch["chat_id"] != run.get("chat_id"))):
+        return None
+    return watch
+
+
 def defer_offline(store, run):
     if (run.get("provider") != "copilot" or run.get("watch_kind") != "schedule"
             or not run.get("source_run_id") or run.get("manual_trigger") or run.get("owner_retried")

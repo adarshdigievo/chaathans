@@ -192,10 +192,13 @@ class StreamingFence:
     def spelled_header(self, prefix, text):
         """Only a header spelled entirely one character at a time is quoted code."""
         if not prefix:
-            self.character_header = text == "E"
+            self.character_header = text in ("E", "I")
         elif len(text) != 1:
             self.character_header = False
-        return self.character_header and prefix + text in (
+        if not self.character_header:
+            return False
+        header = prefix + text
+        return is_retry_notice(header) or header in (
             "Error: Execution failed: ", "Error: Failed to get response from the AI model",
         )
 
@@ -242,7 +245,7 @@ class StreamingFence:
 def fenced_diagnostic(text):
     """A separate CLI frame outranks a quotation. Single-character quotes still stream."""
     part = text.lstrip()
-    if is_retry_notice(part.partition("\n")[0]) or bundled_notices(part):
+    if retry_notice_prefix(part) or is_retry_notice(part.partition("\n")[0]) or bundled_notices(part):
         return True
     return part.startswith("E") and (
         part.startswith("Error: Execution failed: ") or retry_failure_prefix(part)
