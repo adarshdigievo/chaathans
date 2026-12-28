@@ -778,17 +778,29 @@ def prepare(
         )
         auth = home / "auth.json"
         source_auth = codex_auth_file().absolute()
-        if os.name == "nt" and source_auth.is_file() and not auth.is_symlink():
+        if os.name == "nt" and source_auth.is_file():
+            # A legacy session can keep even a new session's target multiply
+            # linked. Do not let Codex spend a refresh token it cannot save.
+            if source_auth.stat().st_nlink > 1:
+                raise AgentError(
+                    "The Codex sign-in still has a hard link. Close other Codex sessions, "
+                    "sign out of Codex and sign in again, then retry."
+                )
             if not auth.exists() or not auth.samefile(source_auth):
-                # A hard link also works when Windows Developer Mode is off. Rename it
-                # atomically so refreshed credentials never leave a stale partial copy.
+                # Codex refuses to save refreshed credentials while its account file has
+                # a hard link, and a copy would go stale because refresh tokens work once.
                 temp = home / "auth-link.tmp"
                 temp.unlink(missing_ok=True)
                 try:
-                    os.link(source_auth, temp)
+                    temp.symlink_to(source_auth)
                     temp.replace(auth)
                 except OSError as exc:
-                    raise AgentError("Codex needs its account file and the Chaathans profile on the same drive.") from exc
+                    if exc.winerror == 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                        raise AgentError(
+                            "Chaathans needs Windows Developer Mode to share your Codex sign-in. "
+                            "Turn on Developer Mode in Windows Settings, then try again."
+                        ) from exc
+                    raise AgentError(f"Could not share your Codex sign-in with this session: {exc.strerror}") from exc
         elif not auth.is_symlink() and not auth.exists() and os.name != "nt":
             auth.symlink_to(source_auth)
     else:
