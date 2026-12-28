@@ -1594,6 +1594,12 @@ class Session:
                                 if isinstance(o, dict) and o.get("id") == option_id), None)
             if isinstance(current, str):
                 self.reported_permission = current
+                if self.permissions_widened:
+                    # A mode change invalidates every pending decision, even
+                    # if the adapter restores its mode during cancellation.
+                    for evidence in self.permission_evidence.values():
+                        for recheck in tuple(evidence.get("_guards", ())):
+                            recheck()
                 if self.permissions_widened and self.conn and self.conn.prompt_open:
                     await self.conn.send({"method": "session/cancel", "params": {"sessionId": self.id}})
                     if self.emit:

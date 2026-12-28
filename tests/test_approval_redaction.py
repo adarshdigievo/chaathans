@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server", "slow_notice", "busy_reader",
+    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -215,7 +215,22 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                     "sessionId": "s", "update": {"sessionUpdate": "plan", "entries": []},
                 }}).encode() + b"\n")
                 await asyncio.wait_for(paused.wait(), 3)
-            if change == "wider":
+            if change == "mode_restored":
+                # The real writer remains queued behind the held lock.
+                # Simulate the provider resetting its mode during cancellation.
+                async def cancel(message):
+                    assert message["method"] == "session/cancel"
+                    await session.notify("session/update", {"sessionId": "s", "update": {
+                        "sessionUpdate": "current_mode_update", "currentModeId": "default",
+                    }})
+
+                session.conn = SimpleNamespace(prompt_open=True, send=cancel)
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "current_mode_update", "currentModeId": "acceptEdits",
+                }})
+                assert not session.permissions_widened
+                session.conn = conn
+            elif change == "wider":
                 session.reported_permission = "acceptEdits"
             else:
                 update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
