@@ -1086,6 +1086,7 @@ class Session:
         self.copilot_retrying = False
         self.pending_retry_error = None
         self.retry_prefix = ""
+        self.retry_quote = ""
         self.retry_indents = {}
         self.retry_activity = False
         self.retry_deltas = []
@@ -1534,6 +1535,8 @@ class Session:
                 async with self.retry_lock:
                     self.stop_retry_timer()
                     await self.flush_retry_prefix()
+                    if self.retry_quote and result.get("stopReason") == "end_turn":
+                        await self.continue_retry_quote("", final=True)
                 if self.pending_retry_error and result.get("stopReason") == "end_turn":
                     raise AgentResponseError(str(self.pending_retry_error))
                 return result
@@ -1544,6 +1547,7 @@ class Session:
             self.pending_retry_error = None
             self.copilot_retrying = False
             self.retry_prefix = ""
+            self.retry_quote = ""
             self.retry_indents.clear()
             self.retry_activity = False
             self.retry_deltas.clear()
@@ -1647,9 +1651,27 @@ class Session:
         if text[start:]:
             await self.append_message_chunk(indent + text[start:], None, False)
 
-    def mark_response_failure(self, error):
+    async def continue_retry_quote(self, text, *, final=False):
+        # Only a closing line can confirm an error embedded in the previous
+        # frame as quoted code. Never include another diagnostic or activity.
+        held, self.retry_quote = self.retry_quote, ""
+        joined = held + text
+        end = self.retry_fence.closing_offset(joined + ("\n" if final else ""))
+        if text[:end - len(held) if end else None].strip(" \t\r\n`~"):
+            return text
+        if not end:
+            if len(joined) <= 8192:
+                self.retry_quote = joined
+            return text
+        self.pending_retry_error = None
+        await self.append_message_chunk(joined[:end], None, False)
+        return joined[end:]
+
+    def mark_response_failure(self, error, *, quote=""):
         self.pending_retry_error = error
-        self.retry_fence = None
+        self.retry_quote = quote
+        if not quote:
+            self.retry_fence = None
         self.retry_indents.pop(None, None)
         self.after_progress = False
 
@@ -1801,6 +1823,8 @@ class Session:
             return
         if not self.emit:
             return
+        if self.retry_quote and (kind != "agent_message_chunk" or update.get("messageId")):
+            self.retry_quote = ""
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
                                   or (kind == "agent_message_chunk" and update.get("messageId"))):
             # A tagged reply or activity cannot extend a notice's optional
@@ -1819,6 +1843,11 @@ class Session:
                         and message_id in self.prior_message_ids and message_id not in self.message_texts):
                     # A late ID from the previous prompt is not fresh recovery.
                     return
+                if self.retry_quote:
+                    text = await self.continue_retry_quote(text)
+                    if not text:
+                        self.record_progress()
+                        return
                 quoted = bool(self.retry_fence and self.retry_fence.quoted and not self.after_progress
                               and not self.pending_retry_error)
                 if quoted and not named:
@@ -1866,9 +1895,12 @@ class Session:
                     from . import copilot_adapter
                     # A tagged fragment alone cannot terminate an explicit
                     # provider error, even if its remaining detail is free text.
-                    explicit = self.retry_prefix.startswith("Error: Execution failed: ")
+                    # Match a split wrapper with the same indentation rules
+                    # as a complete line. Keep the actual code unchanged.
+                    prefix = self.retry_prefix.lstrip() if quoted else self.retry_prefix
+                    explicit = prefix.startswith("Error: Execution failed: ")
                     if ((not explicit or self.retry_recovery()[0])
-                            and not copilot_adapter.continues_diagnostic(self.retry_prefix, text, self.copilot_retrying or quoted)):
+                            and not copilot_adapter.continues_diagnostic(prefix, text, self.copilot_retrying or quoted)):
                         await self.flush_retry_prefix(continuing_answer=bool(text.strip()))
                         if self.pending_retry_error is not None:
                             # This chunk followed activity and did not finish
@@ -1883,7 +1915,7 @@ class Session:
                     from . import copilot_adapter
                     combined = self.retry_prefix + text
                     retrying = self.copilot_retrying or quoted
-                    if not copilot_adapter.diagnostic_start(combined, retrying):
+                    if not copilot_adapter.diagnostic_start(combined.lstrip() if quoted else combined, retrying):
                         # A trailing "I" or "E" can be ordinary prose just
                         # before a new notice or error, even a split one.
                         for split in range(len(self.retry_prefix), 0, -1):
@@ -1959,8 +1991,9 @@ class Session:
                     return
                 if self.provider == "copilot" and not message_id:
                     from . import copilot_adapter
-                    # A later answer can supersede a retry error. Only retain
-                    # the local summary, never the untagged provider payload.
+                    # A separate untagged error always stays private. Only an
+                    # embedded line can still be part of a quoted example.
+                    quote = ""
                     if embedded := copilot_adapter.embedded_retry_notice(text):
                         partial, separator, text = embedded
                         await self.replay_retry_chunks(partial)
@@ -1989,6 +2022,9 @@ class Session:
                             # Restore the original separator if a short prefix
                             # like "E" turns out to start ordinary prose.
                             self.retry_indents[None] = newline
+                            if (self.retry_fence and self.retry_fence.quoted and not self.retry_fence.closing_offset(newline)
+                                    and len(text) <= 8192 and "\n" not in text.rstrip("\r\n")):
+                                quote = newline + text
                     # A tentative " Error" in ordinary code must replay with
                     # whitespace intact. Strip only a confirmed wrapper.
                     wrapper = text.lstrip() if quoted else text.lstrip("\r\n")
@@ -2003,7 +2039,7 @@ class Session:
                             self.retry_prefix = text
                             return
                         await self.replay_retry_chunks()
-                        self.mark_response_failure(error)
+                        self.mark_response_failure(error, quote=quote)
                         return
                     part = text.lstrip()
                     if ((text.strip() and "Error: Execution failed: ".startswith(text.lstrip("\r\n")))
@@ -2017,7 +2053,7 @@ class Session:
                     continuing = self.text and not self.after_progress
                     if execution_failure:
                         await self.replay_retry_chunks()
-                        self.mark_response_failure(copilot_adapter.ResponseFailure())
+                        self.mark_response_failure(copilot_adapter.ResponseFailure(), quote=quote)
                         return
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
                         await self.replay_retry_chunks()

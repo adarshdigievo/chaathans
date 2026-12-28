@@ -1525,7 +1525,7 @@ def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("case", ["newline", "newline_split", "tagged", "prior", "fenced_header", "fenced_early", "fenced_notice",
-                                  "short_status", "partial_status", "bare_status", "held", "thought", "tool",
+                                  "short_status", "partial_status", "bare_status", "held", "thought", "tool", "indent_thought", "indent_tool", "indent_named",
                                   "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first", "code_tail", "code_unwrapped",
                                   "closed_E", "closed_I", "closed_Error"])
 def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
@@ -1554,6 +1554,10 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
             chunks = [("~~~text\n", None), (retry[:cut], None), (retry[cut:] + "\n" + error, None), ("\n~~~", None)]
         elif case == "held":
             chunks = [("I", None), ("\r\n" + execution, None)]
+        elif case in ("indent_thought", "indent_tool", "indent_named"):
+            interleaved = ("Partial", "c") if case == "indent_named" else ("activity", None)
+            chunks = [("~~~python\n", None), ("  Error: Execution ", None), interleaved,
+                      ("failed: private", None), ("\n~~~", None)]
         elif case in ("thought", "tool"):
             chunks = [("\r\nError: Execution ", None), ("activity", None), ("failed: private", None)]
         elif case in ("tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first"):
@@ -1587,7 +1591,7 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
         for text, mid in chunks:
             if text == "activity":
                 await session.notify("session/update", {"sessionId": session.id, "update": {
-                    "sessionUpdate": "tool_call" if case == "tool" else "agent_thought_chunk",
+                    "sessionUpdate": "tool_call" if case in ("tool", "indent_tool") else "agent_thought_chunk",
                     "content": {"type": "text", "text": "Thinking"}, "toolCallId": "t", "title": "Read", "kind": "read",
                 }})
                 continue
@@ -1690,3 +1694,61 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     asyncio.run(session.request_prompt([]))
     assert "".join(session.text) == "".join(chunks)
     assert "".join(event["text"] for event in events if event["type"] == "delta") == "".join(chunks)
+
+
+@pytest.mark.parametrize("opener", [True, False])
+@pytest.mark.parametrize("outcome", ["quote", "split", "end", "open", "mismatch", "another", "tagged", "progress", "after"])
+def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, opener, outcome):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    opening = "Example:\n~~~text"
+    line = "Error: Execution failed: example" if opener else (
+        "Error: Failed to get response from the AI model; retried 5 times Last error: 502 example")
+    start = [opening + "\n" + line] if opener else [opening + "\n", "print(1)\n" + line]
+    close = ["\n~~~\nExplanation."]
+    if outcome == "split":
+        close = ["\r", "\n~~", "~", "\r\nExplanation."]
+    if outcome == "end":
+        close = ["\n~~~"]
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, **fields):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, **fields,
+        }})
+
+    async def request(*args, **kwargs):
+        await send("Info: Request failed due to a transient API error. Retrying...")
+        for chunk in start:
+            await send(chunk)
+        assert "example" not in str(events)
+        if outcome == "progress":
+            await send("Thinking", sessionUpdate="agent_thought_chunk")
+        if outcome == "tagged":
+            await send("Recovered", messageId="fresh")
+        if outcome == "another":
+            await send("Error: Execution failed: private")
+        if outcome == "mismatch":
+            await send("\n```")
+        elif outcome == "after":
+            await send("\n~~~\nError: Execution failed: private")
+        elif outcome != "open":
+            for chunk in close:
+                await send(chunk)
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if outcome in {"open", "mismatch", "another", "after"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+    if outcome in {"quote", "split", "end"}:
+        assert "".join(session.text) == "".join(start + close)
+    elif outcome != "after":
+        assert "example" not in str(events)
+    assert "private" not in str(events)
