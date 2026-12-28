@@ -30,21 +30,19 @@ def _recorded_failure(store, run_id, first, content):
 def repair_retry_failures(store):
     # A message alone could be a quoted log. Require the original untagged
     # frames, the unchanged final message and its matching completion event.
-    candidates = store.db.execute("""
-        SELECT r.id, m.id, json_extract(m.data,'$.first_event_seq'), json_extract(m.data,'$.content')
-        FROM objects r JOIN objects m ON m.kind='message' AND m.id=json_extract(r.data,'$.final_message_id')
-        WHERE r.kind='run' AND json_extract(r.data,'$.status')='completed'
-          AND json_extract(r.data,'$.provider')='copilot' AND json_extract(r.data,'$.stop_reason')='end_turn'
-          AND json_extract(r.data,'$.summary') LIKE ?
-          AND json_extract(r.data,'$.summary')=substr(json_extract(m.data,'$.content'),1,200)
-          AND json_extract(m.data,'$.run_id')=r.id
-          AND json_extract(m.data,'$.chat_id')=json_extract(r.data,'$.chat_id')
-          AND json_extract(m.data,'$.mode') IS NULL AND json_extract(m.data,'$.proposal') IS NULL
-          AND json_extract(m.data,'$.role')='assistant' AND NOT coalesce(json_extract(m.data,'$.imported'),0)
-    """, (RETRY_NOTICE + "%",)).fetchall()
-    if not candidates:
-        return
     with store.transaction():
+        candidates = store.db.execute("""
+            SELECT r.id, m.id, json_extract(m.data,'$.first_event_seq'), json_extract(m.data,'$.content')
+            FROM objects r JOIN objects m ON m.kind='message' AND m.id=json_extract(r.data,'$.final_message_id')
+            WHERE r.kind='run' AND json_extract(r.data,'$.status')='completed'
+              AND json_extract(r.data,'$.provider')='copilot' AND json_extract(r.data,'$.stop_reason')='end_turn'
+              AND json_extract(r.data,'$.summary') LIKE ?
+              AND json_extract(r.data,'$.summary')=substr(json_extract(m.data,'$.content'),1,200)
+              AND json_extract(m.data,'$.run_id')=r.id
+              AND json_extract(m.data,'$.chat_id')=json_extract(r.data,'$.chat_id')
+              AND json_extract(m.data,'$.mode') IS NULL AND json_extract(m.data,'$.proposal') IS NULL
+              AND json_extract(m.data,'$.role')='assistant' AND NOT coalesce(json_extract(m.data,'$.imported'),0)
+        """, (RETRY_NOTICE + "%",)).fetchall()
         for run_id, message_id, first, content in candidates:
             failure = _recorded_failure(store, run_id, first, content)
             if not failure:
@@ -53,6 +51,15 @@ def repair_retry_failures(store):
             # Running Host.finish here would also trigger normal delivery actions.
             summary = str(failure)
             store.update("message", message_id, touch=False, mode="run_failure", content=summary)
-            store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
-                         summary=summary, review_digest=None)
+            run = store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
+                               summary=summary, review_digest=None)
+            # Match Host.finish without changing timestamps, sending alerts
+            # or replacing the status of a newer schedule check.
+            if (run.get("schedule_owner_chat_id") and run.get("source_run_id") and run.get("watch_id")
+                    and not run.get("tonight_id") and not run.get("revision_of")):
+                store.db.execute("""
+                    UPDATE objects SET data=json_set(data,'$.last_status','failed')
+                    WHERE kind='watch' AND id=? AND json_extract(data,'$.last_run_id')=?
+                      AND json_extract(data,'$.last_status')='completed'
+                """, (run["watch_id"], run["source_run_id"]))
             store.event(run_id, {"type": "status", "status": "failed", "text": summary})

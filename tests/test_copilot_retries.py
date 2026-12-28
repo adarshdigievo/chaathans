@@ -142,3 +142,19 @@ def test_reopen_leaves_unconfirmed_diagnostics_alone(tmp_path, case):
         assert store.events(run["id"]) == events
         assert store.get("run", run["id"]) == run
         assert store.get("message", message["id"]) == message
+
+
+@pytest.mark.parametrize("case", ["latest", "superseded", "revision", "tonight", "checking"])
+def test_repair_updates_only_the_matching_completed_schedule(tmp_path, case):
+    with closing(Store(tmp_path)) as store:
+        run, _ = save_legacy_turn(store)
+        watch = store.add("watch", last_run_id="later" if case == "superseded" else "source",
+                          last_status="checking" if case == "checking" else "completed")
+        store.update("run", run["id"], watch_id=watch["id"], schedule_owner_chat_id=run["chat_id"],
+                     source_run_id="source", revision_of="original" if case == "revision" else None,
+                     tonight_id="tonight" if case == "tonight" else None)
+
+    with closing(Store(tmp_path)) as store:
+        assert store.get("run", run["id"])["status"] == "failed"
+        expected = {**watch, "last_status": "failed"} if case == "latest" else watch
+        assert store.get("watch", watch["id"]) == expected
