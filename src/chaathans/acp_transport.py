@@ -281,7 +281,10 @@ class Connection:
         params = message.get("params")
         if (self.session_id_redacted and isinstance(params, dict)
                 and params.get("sessionId") == self._local_session):
-            message = {**message, "params": {**params, "sessionId": self._wire_session}}
+            # The queued stdout frames and the outbound prompt both use
+            # the exact wire identity, even when its display alias collides.
+            params = {**params, "sessionId": self._wire_session}
+            message = {**message, "params": params}
         grant = message.get("result")
         guarded = permission_prompt is not None and isinstance(grant, PermissionGrant)
         notify_owner = grant.notify_owner if guarded else None

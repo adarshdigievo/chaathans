@@ -1300,12 +1300,15 @@ def test_trailing_tool_update_is_displayed_without_permission_evidence(tmp_path)
 
 
 @pytest.mark.parametrize("case", ["mode", "config", "partial", "unrelated"])
-def test_prompt_cannot_overtake_buffered_permission_change(tmp_path, case):
+@pytest.mark.parametrize("redacted", [False, True])
+def test_prompt_cannot_overtake_buffered_permission_change(tmp_path, case, redacted):
     from chaathans.acp_transport import AgentError
 
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {})
-        session.id = "s"
+        wire_id = "synthetic-one" if redacted else "s"
+        session.id = "[redacted]-one" if redacted else wire_id
+        other_id = session.id if redacted else "other"
         session.expected_permission = session.reported_permission = "default"
         paused, resume = asyncio.Event(), asyncio.Event()
         stream = asyncio.StreamReader()
@@ -1324,15 +1327,17 @@ def test_prompt_cannot_overtake_buffered_permission_change(tmp_path, case):
             stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}\n')
 
         proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
-        conn = session.conn = Connection(proc, notify, session.handle, check_prompt=session.check_prompt_permissions)
+        conn = session.conn = Connection(proc, notify, session.handle, credential="synthetic",
+                                         check_prompt=session.check_prompt_permissions)
         stream.feed_data(b'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan"}}}\n')
         await asyncio.wait_for(paused.wait(), 2)
+        conn._wire_session, conn._local_session = wire_id, session.id
         change = {"sessionUpdate": "current_mode_update", "currentModeId": "bypassPermissions"}
         if case == "config":
             change = {"sessionUpdate": "config_option_update",
                       "configOptions": [{"id": "mode", "currentValue": "bypassPermissions"}]}
         frame = json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
-            "sessionId": "other" if case == "unrelated" else "s", "update": change,
+            "sessionId": other_id if case == "unrelated" else wire_id, "update": change,
         }}).encode() + b"\n"
         stream.feed_data(frame[:24] if case == "partial" else frame)
         try:
