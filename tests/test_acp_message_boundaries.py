@@ -920,6 +920,49 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_path, ending):
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+
+    async def attempt(first, last, expected):
+        session = Session("copilot", tmp_path, tmp_path, True, False, {})
+        session.id = "qa"
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        async def request(*args, **kwargs):
+            for text in ("Partial answer" + ending + first, last):
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                }})
+            return {"stopReason": "end_turn"}
+
+        session.emit = emit
+        session.conn = SimpleNamespace(request=request, prompt_open=True)
+        if expected is None:
+            with pytest.raises(AgentError, match="HTTP 502"):
+                await session.request_prompt([])
+            assert [event["text"] for event in events] == ["Partial answer", notice]
+        else:
+            await session.request_prompt([])
+            assert "".join(session.text) == "Partial answer" + ending + expected
+        assert "private" not in str(events)
+
+    async def exercise():
+        for split in range(1, len(notice) + 1):
+            await attempt(notice[:split], notice[split:] + ending + error, None)
+        for split in range(1, len(notice) + 1):
+            await attempt(notice[:split], notice[split:] + ending + "After", "After")
+        await attempt(notice + ending + "After", "!", "After!")
+        await attempt("I", " agree.", "I agree.")
+        await attempt("Info: ", "Example", "Info: Example")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
 @pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1029,7 +1072,7 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 
 
 @pytest.mark.parametrize("tail", [
-    "", " ", " retr", " retried", " retried ", " retried 5", " retried 5 ", " retried 5 t",
+    None, "", " ", " retr", " retried", " retried ", " retried 5", " retried 5 ", " retried 5 t",
     " retried 5 tim", " retried 5 time", " retried 5 times L", " retried 5 times\n", " retried 5 times\r\n",
     " \n", " retr\r\n",
 ])
@@ -1044,7 +1087,7 @@ def test_copilot_truncated_retry_header_is_not_an_answer(tmp_path, start, tail):
 
     async def request(*args, **kwargs):
         for text in ("Info: Request failed due to a transient API error. Retrying...",
-                     start + "Error: Failed to get response from the AI model;", tail):
+                     start + "Error: Failed to get response from the AI model", "" if tail is None else ";" + tail):
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})

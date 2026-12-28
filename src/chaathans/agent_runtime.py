@@ -1811,8 +1811,12 @@ class Session:
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
                     if embedded := copilot_adapter.embedded_retry_notice(text):
-                        partial, text = embedded
+                        partial, separator, text = embedded
                         await self.replay_retry_chunks(partial)
+                        # Keep one original line break if the reply resumes.
+                        # A terminal diagnostic clears pending indentation.
+                        if "\n" in text or not copilot_adapter.is_retry_notice(text):
+                            self.retry_indents[None] = separator
                     if bundle := copilot_adapter.bundled_notices(text):
                         notices, remaining = bundle
                         # Activity offsets refer to the original frame. Anything

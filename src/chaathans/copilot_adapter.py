@@ -145,12 +145,12 @@ def closed_code_fences(text):
 
 
 def embedded_retry_notice(text):
-    """Find a full retry line after untagged prose, outside quoted logs."""
-    if "\nInfo:" not in text or text.lstrip().startswith(("Info:", "Warning:", "Error: ")):
+    """Find a full or split retry line after prose, outside quoted logs."""
+    if "\nI" not in text or text.lstrip().startswith(("Info:", "Warning:", "Error: ")):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
-    for match in re.finditer(r"\r?\n(Info:|Error: )[^\n]*", text):
+    for match in re.finditer(r"\r?\n(I|Error: )[^\n]*", text):
         start = match.start(1)
         while fence and start >= fence[1]:
             fence = next(fences, None)
@@ -160,7 +160,11 @@ def embedded_retry_notice(text):
             # Never split a notice out of the provider's error detail.
             return None
         if is_retry_notice(match[0]):
-            return text[:match.start()], text[start:]
+            return text[:match.start()], text[match.start():start], text[start:]
+        if match.end() == len(text) and retry_notice_prefix(text[start:]):
+            # Hold the separator too. If the next chunk turns "I" into
+            # ordinary prose, replay the original line break verbatim.
+            return text[:match.start()], text[match.start():start], text[start:]
     return None
 
 
@@ -214,11 +218,11 @@ def truncated_retry_failure(text):
     # A retry can end anywhere after the diagnostic's identifying clause.
     # Shorter fragments and continuations such as "retried manually" can be prose.
     part = text.lstrip().rstrip("\r\n")
-    header = re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model;", part)
+    header = re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model", part)
     if not header:
         return False
     tail = part[header.end():]
-    return " retried ".startswith(tail) or bool(re.match(r" retried (?:[0-9]+|\s*$)", tail))
+    return "; retried ".startswith(tail) or bool(re.match(r"; retried (?:[0-9]+|\s*$)", tail))
 
 
 class ResponseFailure:
