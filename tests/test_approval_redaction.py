@@ -949,7 +949,8 @@ def test_queued_prompt_cannot_receive_an_old_approval():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same", "meta", "marker", "options", "duplicate", "kind", "removed", "reorder", "completed", "failed"])
+@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same", "meta", "marker", "options", "duplicate", "kind", "removed", "reorder", "completed", "failed",
+                                    "completed_key", "completed_value", "failed_key", "failed_value"])
 @pytest.mark.parametrize("pending", [False, True])
 def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending):
     async def run():
@@ -988,16 +989,21 @@ def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending
         replacement = {**call, change: changed[change]} if change in changed else call
         menus = {"kind": [{**choices[0], "kind": "allow_always"}, choices[1]],
                  "removed": choices[:1], "reorder": choices[::-1]}
-        if change in {"completed", "failed"}:
-            await session.notify("session/update", {"sessionId": "s", "update": {
-                "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": change,
-            }})
+        status, _, collision = change.partition("_")
+        if status in {"completed", "failed"}:
+            params = {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": status,
+            }}
+            if collision:
+                params = redact_payload({"method": "session/update", "params": params},
+                                        "params", None, "status" if collision == "key" else status)
+            await session.notify("session/update", params)
         fields = {"options": menus[change]} if change in menus else malformed.get(change, {})
         second = asyncio.create_task(request(replacement, **fields))
         await asyncio.sleep(0)
         release.set()
         old, new = await asyncio.wait_for(asyncio.gather(first, second), 2)
-        if change in {"locations", "completed", "failed", "kind"} or change in malformed:
+        if status in {"completed", "failed"} or change in {"locations", "kind"} or change in malformed:
             # This edit cannot accept a persistent grant or an invalid preview.
             assert new["outcome"]["outcome"] == "cancelled"
         else:
@@ -1006,5 +1012,62 @@ def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending
             assert old["outcome"]["outcome"] == "cancelled"
         else:
             assert old.still_allowed() == (change in {"same", "reorder"})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("frame", ["update", "request"])
+def test_scrubbed_id_cannot_withdraw_a_different_calls_grant(tmp_path, frame):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, True, False, {
+            "mcp_servers": [{"name": "fixture", "enabled_tools": ["read"]}],
+        })
+        session.id = "s"
+        session.emit = AsyncMock()
+        stream = asyncio.StreamReader()
+        stdin = SimpleNamespace(write=lambda data: None, drain=AsyncMock())
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), session.notify, session.handle,
+                          credential="synthetic")
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+        call = {"toolCallId": "[redacted]-one", "_meta": {"claudeCode": {
+            "toolName": "read", "mcpServer": {"name": "fixture"}}}}
+        params = {"sessionId": "s", "options": [{"kind": "allow_once", "optionId": "ok"}], "toolCall": call}
+        grant = await session.handle_request("session/request_permission", params)
+        assert grant.still_allowed()
+        if frame == "update":
+            message = {"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "synthetic-one", "status": "completed",
+            }}}
+        else:
+            message = {"method": "session/request_permission", "id": 20, "params": {
+                **params, "toolCall": {**call, "toolCallId": "synthetic-one"}}}
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        stream.feed_eof()
+        await conn.reader
+        assert grant.still_allowed()
+        assert "synthetic-one" not in str(session.emit.await_args_list)
+
+    asyncio.run(run())
+
+
+def test_claude_missing_name_revokes_the_existing_grant(tmp_path):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, True, False, {
+            "mcp_servers": [{"name": "fixture", "enabled_tools": ["read"]}],
+        })
+        session.id = "s"
+        session.emit = AsyncMock()
+        identity = {"toolName": "read", "mcpServer": {"name": "fixture"}}
+        call = {"toolCallId": "t", "_meta": {"claudeCode": identity}}
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            **call, "sessionUpdate": "tool_call", "kind": "other", "title": "Inspect",
+        }})
+        params = {"sessionId": "s", "options": [{"kind": "allow_once", "optionId": "ok"}], "toolCall": call}
+        grant = await session.handle_request("session/request_permission", params)
+        assert grant.still_allowed()
+        identity.pop("toolName")
+        denied = await session.handle_request("session/request_permission", params)
+        assert denied["outcome"]["outcome"] == "cancelled"
+        assert not grant.still_allowed()
 
     asyncio.run(run())

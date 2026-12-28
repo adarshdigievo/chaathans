@@ -1717,13 +1717,14 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
+            tool_key = getattr(update, "approval_key", update["toolCallId"])
             if isinstance(update, RedactedTool):
-                self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
+                self.tool_calls.setdefault(tool_key, {})["redacted"] = True
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.after_progress = True
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
-            evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
+            evidence = self.permission_evidence.setdefault(tool_key, {})
             if update.get("status") in ("completed", "failed"):
                 evidence["_terminal"] = True
             values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"))
@@ -1736,7 +1737,7 @@ class Session:
                            for key in ("server", "mcp"))
                     or (evidence.get("server") and evidence.get("name") and "name" in values
                         and evidence["name"] != values["name"])):
-                self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
+                self.tool_calls.setdefault(tool_key, {})["redacted"] = True
             if self.provider == "codex" and "content" in update:
                 # A replacement without a diff withdraws the prior preview.
                 # A status-only update omits content and keeps it intact.
@@ -1747,7 +1748,7 @@ class Session:
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
             ):
-                details = self.tool_calls.setdefault(update["toolCallId"], {})
+                details = self.tool_calls.setdefault(tool_key, {})
                 details.update(values)
                 if "content" in values:
                     details["diffs"] = [c for c in values["content"] if isinstance(c, dict) and c.get("type") == "diff"]
@@ -1854,6 +1855,7 @@ class Session:
         # A later tool update must be able to withdraw even an interactive approval.
         if not isinstance(tool_id, str) or not tool_id.strip():
             return denied
+        tool_id = getattr(params, "approval_key", tool_id)
         prior = self.tool_calls.get(tool_id, {})
 
         # notify() replaces these fields as complete JSON values. Ignore
@@ -1895,10 +1897,10 @@ class Session:
             claude.pop("mcpServer", None)
         server = tracked.get("server", prior.get("server"))
         if server and server != requested.get("server"):
-            return denied
+            return reject_conflict()
         known_tool = tracked.get("name", prior.get("name"))
         if server and known_tool and known_tool != requested.get("name"):
-            return denied
+            return reject_conflict()
         if isinstance(params, RedactedTool) or prior.get("redacted"):
             return reject_conflict()
         # Normalize the optional metadata envelope once, before applying

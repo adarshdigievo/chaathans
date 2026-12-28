@@ -136,6 +136,10 @@ def redact_payload(message, field, request_method, secret):
             clean["sessionUpdate"] = kind
             clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
             fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content", "locations")
+            # Scrubbing either the status key or its terminal value must
+            # still revoke permission for the finished call.
+            if update.get("status") in ("completed", "failed"):
+                fields += ("status",)
             missing = object()
             if isinstance(update, RedactedTool) or any(clean.get(k, missing) != update.get(k, missing) for k in fields):
                 clean = RedactedTool(clean)
@@ -203,6 +207,7 @@ class Connection:
         self.sequence = 0
         self.pending = {}
         self._wire_session = self._local_session = None
+        self._private_calls = {}
         self._prompt_response = None
         self.serving = set()
         self.elicitations = {}
@@ -301,6 +306,7 @@ class Connection:
             wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
             if message.get("method") == "session/prompt":
                 # Until the prompt is written, late callbacks cannot belong to it.
+                self._private_calls.clear()
                 self._prompt_response = self.pending[message["id"]][1]
             self.process.stdin.write(wire.encode() + b"\n")
             await self.process.stdin.drain()
@@ -446,6 +452,21 @@ class Connection:
                         if field in msg:
                             for secret in self.credentials:
                                 msg[field] = redact_payload(msg, field, request_method, secret)
+                if (update or msg.get("method") == "session/request_permission") and isinstance(params, dict):
+                    # A display ID containing a substitution can coincide with
+                    # a literal ID. Keep the distinction private to this turn.
+                    field = "update" if update else "toolCall"
+                    original = params.get(field)
+                    shown = msg["params"].get(field)
+                    raw_id = original.get("toolCallId") if isinstance(original, dict) else None
+                    if (isinstance(raw_id, str) and isinstance(shown, dict)
+                            and shown.get("toolCallId") != raw_id):
+                        target = RedactedTool(shown if update else msg["params"])
+                        target.approval_key = self._private_calls.setdefault(raw_id, object())
+                        if update:
+                            msg["params"]["update"] = target
+                        else:
+                            msg["params"] = target
                 if routing:
                     msg["params"]["sessionId"] = self._local_session if matches else None
                 if (isinstance(created, dict) and isinstance(created.get("sessionId"), str)
