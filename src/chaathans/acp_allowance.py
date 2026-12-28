@@ -558,6 +558,13 @@ async def finish_cleanup(operation):
         raise cancelled
 
 
+async def spawn_reader(*argv, **kwargs):
+    if os.name == "nt":
+        from .windows_probe import gated_command
+        argv = gated_command(argv)
+    return await asyncio.create_subprocess_exec(*argv, **kwargs)
+
+
 async def inspect(provider, cli, node, agents, env, auth_file):
     if provider == "copilot":
         with tempfile.TemporaryDirectory(prefix="chaathans-quota-") as tmp:
@@ -612,12 +619,9 @@ async def inspect(provider, cli, node, agents, env, auth_file):
             ]
         process = job = None
         launch = process_group()
-        if os.name == "nt":
-            from . import windows_probe
-            launch["creationflags"] |= windows_probe.CREATE_SUSPENDED
         try:
             async with asyncio.timeout(12):
-                process = await asyncio.create_subprocess_exec(
+                process = await spawn_reader(
                     *argv,
                     cwd=tmp,
                     env=env,
@@ -627,7 +631,10 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                     **launch,
                 )
                 if os.name == "nt":
+                    from . import windows_probe
                     job = windows_probe.start(process.pid)
+                    process.stdin.write(b"!")
+                    await process.stdin.drain()
                 if provider == "claude":
                     process.stdin.close()
                     stdout = bytearray()

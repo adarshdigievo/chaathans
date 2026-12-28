@@ -585,7 +585,7 @@ def test_probe_teardown_survives_caller_cancellation(monkeypatch):
 
 
 def test_oversized_usage_output_cannot_block_process_teardown(tmp_path, monkeypatch):
-    spawn = asyncio.create_subprocess_exec
+    spawn = acp_allowance.spawn_reader
     children = []
 
     async def probe(*argv, **kwargs):
@@ -606,7 +606,7 @@ def test_oversized_usage_output_cannot_block_process_teardown(tmp_path, monkeypa
         assert await task is None
         assert len(children) == 1 and children[0].returncode is not None
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    monkeypatch.setattr(acp_allowance, "spawn_reader", probe)
     asyncio.run(exercise())
 
 
@@ -617,7 +617,7 @@ def test_probe_stops_group_even_after_wrapper_exit(tmp_path, monkeypatch):
     # A separate lock avoids treating an already reaped or zombie child as alive.
     ready = tmp_path / "ready"
     lock = tmp_path / "child.lock"
-    spawn = asyncio.create_subprocess_exec
+    spawn = acp_allowance.spawn_reader
 
     async def probe(*argv, **kwargs):
         child = """
@@ -655,8 +655,30 @@ print('{"five_hour":{"utilization":23}}')
                     await asyncio.sleep(0.01)
         pytest.fail("SDK process still owns the lock")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    monkeypatch.setattr(acp_allowance, "spawn_reader", probe)
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job cleanup")
+def test_windows_probe_exits_if_host_disappears_before_assignment(tmp_path, monkeypatch):
+    spawn = asyncio.create_subprocess_exec
+    exits = []
+
+    async def disconnect(*argv, **kwargs):
+        child = await spawn(*argv, **kwargs)
+        try:
+            # A host exit closes the sole writer before a job can be assigned.
+            child.stdin.close()
+            exits.append(await asyncio.wait_for(child.wait(), 4))
+        finally:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+        raise OSError("host left")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", disconnect)
+    asyncio.run(acp_allowance.inspect("claude", "fixture", sys.executable, tmp_path, dict(os.environ), None))
+    assert exits == [0]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job cleanup")
@@ -664,7 +686,7 @@ def test_windows_probe_reaps_sdk_child_after_wrapper_exit(tmp_path, monkeypatch)
     import _winapi
 
     pid = tmp_path / "sdk-child"
-    spawn = asyncio.create_subprocess_exec
+    spawn = acp_allowance.spawn_reader
 
     async def probe(*argv, **kwargs):
         script = """
@@ -677,7 +699,7 @@ print('{"five_hour":{"utilization":23}}')
 """
         return await spawn(sys.executable, "-I", "-c", script, str(pid), **kwargs)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    monkeypatch.setattr(acp_allowance, "spawn_reader", probe)
     env = dict(os.environ)
     result = asyncio.run(acp_allowance.inspect("claude", "fake", sys.executable, tmp_path, env, None))
     assert result["windows"][0]["remaining_percent"] == 77
@@ -881,7 +903,7 @@ def test_native_usage_from_provider_list_to_footer(tmp_path, monkeypatch, provid
     monkeypatch.setattr(agent_runtime, "agents_dir", lambda: tmp_path)
     monkeypatch.setattr(agent_runtime, "codex_auth_file", lambda: auth)
     run = subprocess.run
-    spawn = asyncio.create_subprocess_exec
+    spawn = acp_allowance.spawn_reader
     probes = []
 
     def status(argv, **kwargs):
@@ -918,7 +940,7 @@ for line in sys.stdin:
         return await spawn(sys.executable, "-I", "-c", script, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", status)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
+    monkeypatch.setattr(acp_allowance, "spawn_reader", probe)
     with client(tmp_path / "host", agent_runtime) as http:
         row, = http.get("/api/state").json()["providers"]
         assert row["allowance_supported"] and row["allowance_account"]
