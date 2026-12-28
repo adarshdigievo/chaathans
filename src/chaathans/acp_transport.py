@@ -87,9 +87,10 @@ PERMISSION_MODES = ("default", "auto", "acceptEdits", "bypassPermissions", "plan
 class PermissionGrant(dict):
     """Keep a local validity check alongside a JSON-serializable ACP reply."""
 
-    def __init__(self, option, still_allowed):
+    def __init__(self, option, still_allowed, notify_owner=None):
         super().__init__(outcome={"outcome": "selected", "optionId": option})
         self.still_allowed = still_allowed
+        self.notify_owner = notify_owner
 
 
 class RedactedTool(dict):
@@ -260,6 +261,7 @@ class Connection:
             message = {**message, "params": {**params, "sessionId": self._wire_session}}
         grant = message.get("result")
         guarded = permission_prompt is not None and isinstance(grant, PermissionGrant)
+        notify_owner = grant.notify_owner if guarded else None
         if guarded:
             # An immediate background decision can run before read() has
             # dispatched the next line in the same batch. Give the reader
@@ -284,11 +286,19 @@ class Connection:
             expired = permission_prompt is not None and (
                 permission_prompt is not self._prompt_response or permission_prompt.done()
             )
-            if expired or (guarded and (self.failure or self.reader.done() or grant is None or not grant.still_allowed())):
+            cancelled = expired or (guarded and (
+                self.failure or self.reader.done() or grant is None or not grant.still_allowed()
+            ))
+            if cancelled:
                 message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
             wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
             self.process.stdin.write(wire.encode() + b"\n")
             await self.process.stdin.drain()
+        if cancelled and notify_owner:
+            # The submitted decision remains in the transcript. Report the
+            # final disposition separately, outside the transport write lock.
+            with contextlib.suppress(Exception):
+                await notify_owner({"type": "notice", "text": "Your permission choice was cancelled before delivery."})
 
     @property
     def prompt_open(self):

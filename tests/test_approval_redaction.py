@@ -293,6 +293,10 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         stream.feed_eof()
         await conn.reader
         outcome = replies[0]["result"]["outcome"]["outcome"]
+        if change in {"changed", "same", "queued_frame"}:
+            cancellations = [args.args[0] for args in session.emit.await_args_list
+                             if args.args[0].get("type") == "notice" and "before delivery" in args.args[0]["text"]]
+            assert len(cancellations) == int(outcome == "cancelled")
         assert outcome == ("selected" if change in {"same", "status", "matching_server", "busy_reader", "busy_tail", "busy_batch"} else "cancelled")
 
     asyncio.run(run())
@@ -909,7 +913,7 @@ def test_native_executable_named_mcp_is_not_a_qualified_mcp_title(tmp_path):
     assert reply["outcome"]["outcome"] == "selected"
 
 
-@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same"])
+@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same", "meta", "marker", "options", "duplicate"])
 @pytest.mark.parametrize("pending", [False, True])
 def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending):
     async def run():
@@ -932,21 +936,24 @@ def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending
         changed = {"rawInput": {"path": "next"}, "locations": [{"path": "next"}],
                    "content": [{"type": "diff", "path": "notes", "newText": "second"}]}
 
-        async def request(tool):
+        async def request(tool, **fields):
             return await session.handle_request("session/request_permission", {
-                "sessionId": "s", "toolCall": tool, "options": [{"kind": "allow_once", "optionId": "ok"}],
+                "sessionId": "s", "toolCall": tool, "options": [{"kind": "allow_once", "optionId": "ok"}], **fields,
             })
 
         if not pending:
             release.set()
         first = asyncio.create_task(request(call))
         await asyncio.wait_for(entered.wait(), 2)
-        second = asyncio.create_task(request(call if change == "same" else {**call, change: changed[change]}))
+        malformed = {"meta": {"_meta": []}, "marker": {"_meta": {"is_mcp_tool_approval": 1}},
+                     "options": {"options": [None]}, "duplicate": {"options": [{"optionId": "x"}] * 2}}
+        replacement = {**call, change: changed[change]} if change in changed else call
+        second = asyncio.create_task(request(replacement, **malformed.get(change, {})))
         await asyncio.sleep(0)
         release.set()
         old, new = await asyncio.wait_for(asyncio.gather(first, second), 2)
-        if change == "locations":
-            # The new request names a path missing from the patch.
+        if change == "locations" or change in malformed:
+            # Mismatched patch locations and malformed requests are invalid.
             assert new["outcome"]["outcome"] == "cancelled"
         else:
             assert new.still_allowed()

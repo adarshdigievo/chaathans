@@ -1845,12 +1845,6 @@ class Session:
         denied = {"outcome": {"outcome": "cancelled"}}
         if not self.id or not self.emit or params.get("sessionId") != self.id or self.permissions_widened:
             return denied
-        options = params.get("options") or []
-        if not isinstance(options, list) or any(not isinstance(o, dict) or not isinstance(o.get("optionId"), str) for o in options):
-            return denied
-        if len({o["optionId"] for o in options}) != len(options):
-            return denied
-        once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
         call = params.get("toolCall")
         if not isinstance(call, dict):
             return denied
@@ -1879,6 +1873,13 @@ class Session:
                 recheck()
             return denied
 
+        options = params.get("options")
+        if (not isinstance(options, list) or not options
+                or any(not isinstance(o, dict) or not isinstance(o.get("optionId"), str)
+                       or not o["optionId"].strip() for o in options)
+                or len({o["optionId"] for o in options}) != len(options)):
+            return reject_conflict()
+        once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
         requested = permission_fields(call)
         if (requested.get("conflicting_identity")
                 or self.provider == "claude" and not bind_claude_identity(tracked, requested, request=True)):
@@ -1902,7 +1903,7 @@ class Session:
             params = {**params, "_meta": {}}
         meta = params.get("_meta", {})
         if not isinstance(meta, dict) or not isinstance(meta.get("is_mcp_tool_approval", False), bool):
-            return denied
+            return reject_conflict()
         mcp = meta.get("is_mcp_tool_approval", False)
         if self.provider == "codex":
             if "mcp" in requested and requested["mcp"] is not mcp:
@@ -2223,7 +2224,7 @@ class Session:
                 dialog = None
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
-            PermissionGrant(choice, still_allowed)
+            PermissionGrant(choice, still_allowed, self.emit)
             if choice in ids and still_allowed()
             else denied
         )
