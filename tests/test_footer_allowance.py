@@ -519,7 +519,20 @@ def test_probe_requires_safe_login_sharing(tmp_path, monkeypatch, case):
 
         monkeypatch.setattr(os, "symlink", refuse)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("Unsafe probe"))
-    assert asyncio.run(acp_allowance.inspect("codex", sys.executable, None, None, {}, auth)) is None
+
+    class WindowsQuota(Quota):
+        async def provider_allowance(self, provider):
+            self.reads.append(provider)
+            return await acp_allowance.inspect(provider, sys.executable, None, None, {}, auth)
+
+    runtime = WindowsQuota()
+    with client(tmp_path / "host", runtime) as http:
+        for _ in range(2):
+            result = http.get("/api/allowances/codex").json()
+            assert result["status"] == "unsupported" and result["report"] is None
+            assert ("Developer Mode" if case == "no_symlinks" else "hard link") in result["detail"]
+            assert str(tmp_path) not in result["detail"]
+    assert runtime.reads == ["codex"]
     assert auth.read_text() == "fixture"
     assert not (tmp_path / ".chaathans-usage" / "probe").exists()
 

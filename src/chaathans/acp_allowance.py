@@ -14,6 +14,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import __version__
+from .account_usage import UsageUnsupported
 from .acp_transport import process_group, stop_process_group
 
 
@@ -585,11 +586,17 @@ async def inspect(provider, cli, node, agents, env, auth_file):
                 # Codex cannot replace a multiply linked Windows account file.
                 try:
                     if (await asyncio.to_thread(auth_file.stat)).st_nlink != 1:
-                        return None
+                        raise UsageUnsupported(
+                            "The Codex sign-in has a hard link. Close other Codex sessions, "
+                            "sign out of Codex and sign in again to check usage."
+                        )
                     await finish_cleanup(asyncio.to_thread(link.symlink_to, auth_file))
-                except OSError:
-                    # No Developer Mode or symlink privilege. Leave usage
-                    # unavailable instead of copying or hard-linking the login.
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) == 1314 or isinstance(exc, PermissionError):
+                        raise UsageUnsupported(
+                            "Codex usage requires permission to create symbolic links. "
+                            "Check Windows Developer Mode and folder permissions."
+                        ) from exc
                     return None
             else:
                 link.symlink_to(auth_file.absolute())

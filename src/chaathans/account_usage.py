@@ -12,6 +12,10 @@ STALE_SECONDS = 900
 BACKOFF = 30
 
 
+class UsageUnsupported(RuntimeError):
+    """A local prerequisite is missing. Only pass fixed, user-facing messages."""
+
+
 def response(provider, status, checked, retry, detail, report=None):
     return {
         "provider": provider, "status": status, "checked_at": checked,
@@ -125,11 +129,15 @@ class AccountUsage:
         report = self.saved(provider, identity)
         attempt = self.attempts.get(provider)
         if attempt and attempt[0] == identity and now < attempt[2]:
-            return self.result(provider, report, attempt[1], attempt[2], attempt[3])
+            return self.result(provider, report, *attempt[1:])
         if report and report["source"] != "Claude ACP rate-limit event" and now < self.expiry(report):
             return self.result(provider, report, report["observed_at"], self.expiry(report), True)
+        prerequisite = None
         try:
             observed = await asyncio.wait_for(self.host.runtime.provider_allowance(provider), 15)
+        except UsageUnsupported as exc:
+            observed = None
+            prerequisite = str(exc)
         except (TimeoutError, OSError, RuntimeError, ValueError):
             observed = None
         checked = self.clock()
@@ -143,8 +151,8 @@ class AccountUsage:
             self.host.record_allowance(observed, identity)
         report = self.saved(provider, identity)
         retry_at = max(checked + 1, self.expiry(observed)) if success else checked + BACKOFF
-        self.attempts[provider] = (identity, checked, retry_at, success)
-        return self.result(provider, report, checked, retry_at, success)
+        self.attempts[provider] = (identity, checked, retry_at, success, prerequisite)
+        return self.result(provider, report, checked, retry_at, success, prerequisite)
 
     @staticmethod
     def expiry(report):
@@ -152,8 +160,10 @@ class AccountUsage:
         resets = [w["resets_at"] for w in report["windows"] if w.get("resets_at", 0) > stamp]
         return min(stamp + FRESH_SECONDS, *resets) if resets else stamp + FRESH_SECONDS
 
-    def result(self, provider, report, checked, retry_at, success):
+    def result(self, provider, report, checked, retry_at, success, prerequisite=None):
         now = self.clock()
+        if prerequisite and not report:
+            return response(provider, "unsupported", checked, retry_at - now, prerequisite)
         if (report and (success or report["observed_at"] > checked or report["source"] == "Claude ACP rate-limit event")
                 and now < self.expiry(report)):
             return response(provider, "fresh", checked, min(retry_at, self.expiry(report)) - now, "", report)
