@@ -811,3 +811,48 @@ def test_malformed_background_permission_is_denied_with_safe_evidence(tmp_path, 
     }))
     assert reply["outcome"]["outcome"] == "cancelled"
     assert session.emit.await_args.args[0]["title"] == "Tool request"
+
+
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("change", ["request", "update", "restored", "matching", "late", "repeat"])
+def test_codex_mcp_title_is_bound_to_the_call(tmp_path, background, change):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, background, False, {
+            "mcp_servers": [{"name": "fixture", "enabled_tools": ["read"]}],
+        })
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+
+        async def notify(title):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "title": title,
+                "rawInput": {"path": "notes"}, "_meta": {"is_mcp_tool_call": True},
+            }})
+
+        read, write = "mcp.fixture.read", "mcp.fixture.write"
+        params = {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": read},
+                  "_meta": {"is_mcp_tool_approval": True}, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        if change == "repeat":
+            params["toolCall"]["rawInput"] = {"path": "notes"}
+            first = {**params, "toolCall": {**params["toolCall"], "title": write}}
+            earlier = await session.handle_request("session/request_permission", first)
+            session.ask.reset_mock()
+        else:
+            await notify(write if change in {"request", "update"} else read)
+            if change == "restored":
+                await notify(write)
+            if change in {"update", "restored"}:
+                await notify(read)
+        reply = await session.handle_request("session/request_permission", params)
+        if change == "repeat" and not background:
+            assert not earlier.still_allowed()
+        if change in {"matching", "late"}:
+            assert reply["outcome"]["outcome"] == "selected"
+            await notify(write if change == "late" else read)
+            assert reply.still_allowed() == (change == "matching")
+        else:
+            assert reply["outcome"]["outcome"] == "cancelled"
+            session.ask.assert_not_awaited()
+
+    asyncio.run(run())

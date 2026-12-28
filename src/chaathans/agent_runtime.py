@@ -1061,6 +1061,21 @@ def permission_fields(call, known_server=None):
     return values
 
 
+def bind_codex_identity(evidence, values):
+    """Keep the same native/MCP identity across notifications and approval requests."""
+    # Display labels may change with progress. A qualified title, however,
+    # is the server and tool name used to decide which calls are enabled.
+    title = values.get("title")
+    if isinstance(title, str) and title.startswith("mcp."):
+        if evidence.setdefault("_mcp_title", title) != title:
+            return False
+        if evidence.setdefault("_codex_mcp", True) is not True:
+            return False
+    if "mcp" in values:
+        return evidence.setdefault("_codex_mcp", values["mcp"]) is values["mcp"]
+    return True
+
+
 class Session:
     """One adapter, conversation and authority profile. Callbacks belong to the active turn."""
 
@@ -1700,6 +1715,7 @@ class Session:
             # A call's remote identity is immutable, even across updates
             # received before the first permission request.
             if (values.pop("conflicting_identity", False)
+                    or (self.provider == "codex" and not bind_codex_identity(evidence, values))
                     or any(key in values and key in evidence and evidence[key] != values[key]
                            for key in ("server", "mcp"))
                     or (evidence.get("server") and evidence.get("name") and "name" in values
@@ -1866,10 +1882,15 @@ class Session:
             return denied
         mcp = meta.get("is_mcp_tool_approval", False)
         if self.provider == "codex":
-            if (("mcp" in tracked and tracked["mcp"] is not mcp)
-                    or ("mcp" in requested and requested["mcp"] is not mcp)):
+            if "mcp" in requested and requested["mcp"] is not mcp:
                 return denied
             requested["mcp"] = mcp
+            if not bind_codex_identity(tracked, requested):
+                # A second request can contradict a still-open first dialog.
+                self.tool_calls.setdefault(tool_id, {})["redacted"] = True
+                for recheck in tuple(tracked.get("_guards", ())):
+                    recheck()
+                return denied
         for key in ("title", "kind", "name"):
             if not requested.get(key):
                 requested.pop(key, None)
