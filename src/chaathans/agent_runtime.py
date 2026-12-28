@@ -1724,6 +1724,8 @@ class Session:
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
+            if update.get("status") in ("completed", "failed"):
+                evidence["_terminal"] = True
             values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"))
             # A call's remote identity is immutable, even across updates
             # received before the first permission request.
@@ -1874,6 +1876,8 @@ class Session:
             return denied
 
         options = params.get("options")
+        if tracked.get("_terminal") or call.get("status") in ("completed", "failed"):
+            return reject_conflict()
         if (not isinstance(options, list) or not options
                 or any(not isinstance(o, dict) or not isinstance(o.get("optionId"), str)
                        or not o["optionId"].strip() for o in options)
@@ -1920,6 +1924,8 @@ class Session:
         if isinstance(inline, list) and any(isinstance(c, dict) and c.get("type") == "diff" for c in inline):
             requested["content"] = inline
         expected = {**before, **{key: snapshot(value) for key, value in requested.items()}}
+        # Reordering options is harmless. Changing their authority is not.
+        expected["_options"] = {o["optionId"]: snapshot(o.get("kind")) for o in options}
         # A new request can supersede the action without an intervening tool
         # update. Withdraw the previous dialog or queued grant before asking.
         for recheck in tuple(tracked.get("_guards", ())):
@@ -1929,7 +1935,7 @@ class Session:
         def matches_evidence():
             current = {**self.tool_calls.get(tool_id, {}), **self.permission_evidence.get(tool_id, {})}
             if (self.emit is None or self.id != params.get("sessionId") or self.ask is not owner
-                    or self.permissions_widened or current.get("redacted")):
+                    or self.permissions_widened or current.get("redacted") or tracked.get("_terminal")):
                 return False
             for key in fields:
                 unchanged = current.get("_versions", {}).get(key) is versions.get(key)

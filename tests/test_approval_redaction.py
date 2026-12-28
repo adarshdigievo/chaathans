@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "busy_tail", "late_frame", "busy_batch",
+    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "split_frame", "incomplete", "completed", "failed", "later_request", "busy_tail", "late_frame", "busy_batch",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -245,6 +245,8 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
                 if change == "redacted":
                     update = RedactedTool(update)
+                if change in {"completed", "failed"}:
+                    update["status"] = change
                 if change == "location":
                     update["locations"] = [{"path": "different"}]
                 if change in {"server", "name", "matching_server"}:
@@ -259,6 +261,14 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 if change in {"same", "changed"}:
                     update["rawInput"] = {"path": "shown" if change == "same" else "other"}
                 await session.notify("session/update", {"sessionId": "s", "update": update})
+        if change in {"split_frame", "incomplete"}:
+            stream.feed_data(b'{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":')
+            if change == "split_frame":
+                await asyncio.sleep(0.005)
+                stream.feed_data(b'{"sessionUpdate":"tool_call_update","toolCallId":"t","rawInput":{"path":"other"}}}}\n')
+        if change == "later_request":
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/request_permission", "id": 11,
+                                         "params": {**params, "_meta": []}}).encode() + b"\n")
         if change == "queued_frame":
             # The lock has woken the writer, but the reader has not resumed.
             stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -292,7 +302,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         await asyncio.wait_for(sent.wait(), 3)
         stream.feed_eof()
         await conn.reader
-        outcome = replies[0]["result"]["outcome"]["outcome"]
+        outcome = next(r for r in replies if r["id"] == 10)["result"]["outcome"]["outcome"]
         if change in {"changed", "same", "queued_frame"}:
             cancellations = [args.args[0] for args in session.emit.await_args_list
                              if args.args[0].get("type") == "notice" and "before delivery" in args.args[0]["text"]]
@@ -913,7 +923,33 @@ def test_native_executable_named_mcp_is_not_a_qualified_mcp_title(tmp_path):
     assert reply["outcome"]["outcome"] == "selected"
 
 
-@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same", "meta", "marker", "options", "duplicate"])
+def test_queued_prompt_cannot_receive_an_old_approval():
+    async def run():
+        stream = asyncio.StreamReader()
+        replies = []
+        handle = AsyncMock(return_value={"outcome": {"outcome": "selected", "optionId": "ok"}})
+        stdin = SimpleNamespace(write=lambda data: replies.append(json.loads(data)), drain=AsyncMock())
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), AsyncMock(), handle)
+        async with conn.lock:
+            prompt = asyncio.create_task(conn.request("session/prompt", {"sessionId": "s"}))
+            await asyncio.sleep(0)
+            stream.feed_data(b'{"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{}}\n')
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert conn.prompt_open
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", "id": conn.sequence, "result": {}}).encode() + b"\n")
+        await asyncio.wait_for(prompt, 2)
+        stream.feed_eof()
+        await conn.reader
+        handle.assert_not_called()
+        assert next(r for r in replies if r["id"] == 42)["result"]["outcome"]["outcome"] == "cancelled"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same", "meta", "marker", "options", "duplicate", "kind", "removed", "reorder", "completed", "failed"])
 @pytest.mark.parametrize("pending", [False, True])
 def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending):
     async def run():
@@ -936,9 +972,11 @@ def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending
         changed = {"rawInput": {"path": "next"}, "locations": [{"path": "next"}],
                    "content": [{"type": "diff", "path": "notes", "newText": "second"}]}
 
+        choices = [{"kind": "allow_once", "optionId": "ok"}, {"kind": "reject_once", "optionId": "deny"}]
+
         async def request(tool, **fields):
             return await session.handle_request("session/request_permission", {
-                "sessionId": "s", "toolCall": tool, "options": [{"kind": "allow_once", "optionId": "ok"}], **fields,
+                "sessionId": "s", "toolCall": tool, "options": choices, **fields,
             })
 
         if not pending:
@@ -948,18 +986,25 @@ def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending
         malformed = {"meta": {"_meta": []}, "marker": {"_meta": {"is_mcp_tool_approval": 1}},
                      "options": {"options": [None]}, "duplicate": {"options": [{"optionId": "x"}] * 2}}
         replacement = {**call, change: changed[change]} if change in changed else call
-        second = asyncio.create_task(request(replacement, **malformed.get(change, {})))
+        menus = {"kind": [{**choices[0], "kind": "allow_always"}, choices[1]],
+                 "removed": choices[:1], "reorder": choices[::-1]}
+        if change in {"completed", "failed"}:
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": change,
+            }})
+        fields = {"options": menus[change]} if change in menus else malformed.get(change, {})
+        second = asyncio.create_task(request(replacement, **fields))
         await asyncio.sleep(0)
         release.set()
         old, new = await asyncio.wait_for(asyncio.gather(first, second), 2)
-        if change == "locations" or change in malformed:
-            # Mismatched patch locations and malformed requests are invalid.
+        if change in {"locations", "completed", "failed", "kind"} or change in malformed:
+            # This edit cannot accept a persistent grant or an invalid preview.
             assert new["outcome"]["outcome"] == "cancelled"
         else:
             assert new.still_allowed()
-        if pending and change != "same":
+        if pending and change not in {"same", "reorder"}:
             assert old["outcome"]["outcome"] == "cancelled"
         else:
-            assert old.still_allowed() == (change == "same")
+            assert old.still_allowed() == (change in {"same", "reorder"})
 
     asyncio.run(run())

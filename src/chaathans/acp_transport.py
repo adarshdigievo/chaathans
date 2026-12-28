@@ -250,7 +250,7 @@ class Connection:
             ):
                 return True
             start = end + 1
-        return False
+        return start != len(buffer)  # An unfinished frame is still unclassified.
 
     async def send(self, message, *, permission_prompt=None):
         # A provider may issue an ID containing a configured secret. Only the
@@ -270,6 +270,13 @@ class Connection:
                 buffer = getattr(self.process.stdout, "_buffer", None)
                 queued = buffer.count(b"\n") if isinstance(buffer, (bytes, bytearray)) else 0
                 through = self._frames_read + queued
+            # Let an in-flight line finish outside the write lock. If it
+            # stays incomplete the final check cancels this grant.
+            if isinstance(buffer, (bytes, bytearray)) and buffer and not buffer.endswith(b"\n"):
+                for _ in range(5):
+                    await asyncio.sleep(0.005)
+                    if not buffer or buffer.endswith(b"\n"):
+                        break
             while self._frames_read < through:
                 before = self._frames_read
                 await asyncio.sleep(0)
@@ -292,6 +299,9 @@ class Connection:
             if cancelled:
                 message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
             wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
+            if message.get("method") == "session/prompt":
+                # Until the prompt is written, late callbacks cannot belong to it.
+                self._prompt_response = self.pending[message["id"]][1]
             self.process.stdin.write(wire.encode() + b"\n")
             await self.process.stdin.drain()
         if cancelled and notify_owner:
@@ -316,8 +326,6 @@ class Connection:
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
         self.pending[identifier] = (method, result)
-        if method == "session/prompt":
-            self._prompt_response = result
         try:
             try:
                 await self.send({"id": identifier, "method": method, "params": params})
@@ -447,13 +455,21 @@ class Connection:
                 if "method" in msg:
                     if "id" in msg:
                         prompt = self._prompt_response if msg["method"] == "session/request_permission" else None
-                        task = asyncio.create_task(self.serve(msg, prompt))
-                        self.serving.add(task)
-                        task.add_done_callback(self.serving.discard)
                         if prompt is not None:
-                            # Capture the permission evidence in wire order before
-                            # a buffered update can replace the cached inputs.
-                            await asyncio.sleep(0)
+                            self._applying_evidence = True
+                        try:
+                            task = asyncio.create_task(self.serve(msg, prompt))
+                            self.serving.add(task)
+                            task.add_done_callback(self.serving.discard)
+                            if prompt is not None:
+                                # The session checks replacement evidence before its
+                                # first await. Do not wait for the owner's choice.
+                                await asyncio.sleep(0)
+                        finally:
+                            if prompt is not None:
+                                self._applying_evidence = False
+                                self._reader_progress.set()
+                                self._reader_progress.clear()
                         if msg["method"] == "elicitation/create" and type(msg["id"]) in (int, str):
                             self.elicitations[msg["id"]] = task
                     elif msg["method"] == "$/cancel_request":
