@@ -995,13 +995,15 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 @pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between",
-                                  "info", "warning"])
+                                  "info", "warning", "error_heading", "error_line"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
     notice = "Info: Request failed due to a transient API error. Retrying..."
-    answer = {"info": "Info: Test report", "warning": "Warning: Expected delay"}.get(case, "Partial answer in progress")
+    answer = {"info": "Info: Test report", "warning": "Warning: Expected delay",
+              "error_heading": "Error: File missing", "error_line": "Report" + ending + "Error: File missing"}.get(
+                  case, "Partial answer in progress")
 
     async def emit(event):
         events.append(event)
@@ -1027,7 +1029,7 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
                 await send("agent_message_chunk", notice)
                 await send("agent_message_chunk", error + ending + "E")
                 await send("agent_message_chunk", "xample")
-            elif case == "notice_last":
+            elif case in {"notice_last", "error_line", "error_heading"}:
                 await send("agent_message_chunk", ending.join([answer, notice]))
                 await send("agent_message_chunk", error)
             elif case in ("notice_between", "info", "warning"):
@@ -1063,7 +1065,7 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
 
 
 @pytest.mark.parametrize("marker", ["~~~", "```", "````"])
-@pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error"])
+@pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error", "quoted_notice"])
 @pytest.mark.parametrize("split", [False, True])
 def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, case, split):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1071,7 +1073,9 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
     events = []
     quoted = "Error: Execution failed: example"
     prose = f"Example:\r\n{marker}text\r\n{quoted}"
-    if case in {"closed", "after"}:
+    if case == "quoted_notice":
+        prose = f"{marker}text\r\nInfo: Request failed due to a transient API error. Retrying...\r\n{quoted}"
+    if case in {"closed", "after", "quoted_notice"}:
         prose += f"\r\n{marker}\r\nExplanation."
     if case == "mismatched":
         prose += "\r\n" + ("```" if marker.startswith("~") else "~~~")
@@ -1087,6 +1091,8 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 
     async def request(*args, **kwargs):
         parts = text.splitlines(keepends=True) if split and case != "nested_error" else [text]
+        if split and case == "quoted_notice":
+            parts = ["".join(parts[:2]), "".join(parts[2:])]
         for part in ("Info: Request failed due to a transient API error. Retrying...", *parts):
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
@@ -1095,12 +1101,12 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case == "closed":
+    if case in {"closed", "quoted_notice"}:
         asyncio.run(session.request_prompt([]))
     else:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
-    if case in {"closed", "after"}:
+    if case in {"closed", "after", "quoted_notice"}:
         # A separator already streamed with the preceding prose is preserved.
         assert "".join(session.text) == prose + ("\r\n" if split and case == "after" else "")
     assert "private" not in str(events)

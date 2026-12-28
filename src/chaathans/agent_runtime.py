@@ -1931,6 +1931,12 @@ class Session:
                     from . import copilot_adapter
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
+                    # Decide whether a retry line is quoted before extracting
+                    # it. The closing marker may be in a later frame.
+                    if (not final_fence and (self.copilot_retrying or "\nI" in text or text.lstrip().startswith("Info:"))
+                            and copilot_adapter.pending_code_fence(text)):
+                        self.retry_fence.append(text)
+                        return
                     if embedded := copilot_adapter.embedded_retry_notice(text):
                         partial, separator, text = embedded
                         await self.replay_retry_chunks(partial)
@@ -1952,9 +1958,6 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
-                    if self.copilot_retrying and not final_fence and copilot_adapter.pending_code_fence(text):
-                        self.retry_fence.append(text)
-                        return
                     if self.copilot_retrying and (split := copilot_adapter.embedded_retry_failure(text)):
                         partial, newline, text = split
                         if partial.strip():

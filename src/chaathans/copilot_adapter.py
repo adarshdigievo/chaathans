@@ -192,6 +192,12 @@ def pending_code_fence(text):
             or bool(re.search(r"(?:^|\n) {0,3}(?:`{1,2}|~{1,2})$", text)))
 
 
+def diagnostic_header(line):
+    # An ordinary error heading can precede a real retry notice. Only a
+    # provider diagnostic owns the remainder of a multi-line frame.
+    return line.startswith(("Error: Execution failed:", "Error: Failed to get response from the AI model"))
+
+
 def embedded_retry_notice(text):
     """Find a full or split retry line after prose, outside quoted logs."""
     if "\nI" not in text:
@@ -199,19 +205,20 @@ def embedded_retry_notice(text):
     # Ordinary Info: and Warning: prose can precede a real retry line.
     # Leave leading provider notices to the bundle parser.
     first = text.lstrip().partition("\n")[0].rstrip()
-    if first.startswith("Error: ") or is_notice(first) or is_skill_warning(first):
+    if diagnostic_header(first) or is_notice(first) or is_skill_warning(first):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
-    for match in re.finditer(r"\r?\n(I|Error: )[^\n]*", text):
+    for match in re.finditer(r"\r?\n(I|Error: )[^\r\n]*", text):
         start = match.start(1)
         while fence and start >= fence[1]:
             fence = next(fences, None)
         if fence and start >= fence[0]:
             continue
         if match[1] == "Error: ":
-            # Never split a notice out of the provider's error detail.
-            return None
+            if diagnostic_header(match[0].lstrip()):
+                return None
+            continue
         if is_retry_notice(match[0]):
             return text[:match.start()], text[match.start():start], text[start:]
         if match.end() == len(text) and retry_notice_prefix(text[start:]):
