@@ -1766,8 +1766,12 @@ class Session:
         outcome = await self.handle_request(method, params)
         if (method == "session/request_permission" and self.background and self.emit and self.id
                 and params.get("sessionId") == self.id and outcome.get("outcome", {}).get("outcome") == "cancelled"):
-            call = params.get("toolCall") or {}
-            kind = call.get("kind") or self.tool_calls.get(call.get("toolCallId"), {}).get("kind")
+            call = params.get("toolCall")
+            if not isinstance(call, dict):
+                call = {}
+            tool_id = call.get("toolCallId")
+            prior = self.tool_calls.get(tool_id, {}) if isinstance(tool_id, str) else {}
+            kind = call.get("kind") or prior.get("kind")
             # Use host-authored labels only. Permission payloads can contain commands, credentials and private paths.
             name = {"edit": "File edit", "delete": "File deletion", "execute": "Command",
                     "read": "File read", "search": "Search", "fetch": "Network request"}.get(
@@ -1817,10 +1821,12 @@ class Session:
         if len({o["optionId"] for o in options}) != len(options):
             return denied
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
-        call = params.get("toolCall", {})
+        call = params.get("toolCall")
+        if not isinstance(call, dict):
+            return denied
         tool_id = call.get("toolCallId")
-        # Unattended decisions must be revocable by a later tool update.
-        if (self.review or self.background) and (not isinstance(tool_id, str) or not tool_id.strip()):
+        # A later tool update must be able to withdraw even an interactive approval.
+        if not isinstance(tool_id, str) or not tool_id.strip():
             return denied
         prior = self.tool_calls.get(tool_id, {})
 

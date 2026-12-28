@@ -776,3 +776,38 @@ def test_unattended_mcp_requires_a_trackable_call_id(tmp_path, provider, review)
             assert reply["outcome"]["outcome"] == ("selected" if identifier == "call" else "cancelled")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("identity", [
+    {}, {"toolCallId": None}, {"toolCallId": ""}, {"toolCallId": "  "}, {"toolCallId": 7}, {"toolCallId": []},
+])
+def test_foreground_edit_requires_a_trackable_call_id(tmp_path, provider, identity):
+    async def run():
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"kind": "edit", "rawInput": {"file_path": "notes"},
+                "content": [{"type": "diff", "path": "notes", "newText": "shown"}], **identity}
+        reply = await session.handle("session/request_permission", {
+            "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
+        })
+        assert reply["outcome"]["outcome"] == "cancelled"
+        session.ask.assert_not_awaited()
+        assert not session.permission_evidence
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("call", [None, [], {"toolCallId": []}])
+def test_malformed_background_permission_is_denied_with_safe_evidence(tmp_path, call):
+    session = Session("claude", tmp_path, tmp_path, True, False, {})
+    session.id = "s"
+    session.emit = AsyncMock()
+    reply = asyncio.run(session.handle("session/request_permission", {
+        "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
+    }))
+    assert reply["outcome"]["outcome"] == "cancelled"
+    assert session.emit.await_args.args[0]["title"] == "Tool request"
