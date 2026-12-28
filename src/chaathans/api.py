@@ -757,8 +757,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.get("/api/chats/{identifier}/task-files")
     async def task_file(identifier: str, path: str = Query(max_length=1000), preview: bool = False):
-        from urllib.parse import quote
         from . import project_inspect
+        from .task_download import TaskFileDownload
+
         store = db()
         store.get("chat", identifier)
         root = store.directory.resolve() / "task-workspaces" / identifier / "workspace"
@@ -768,18 +769,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             if preview:
                 data, mime = await asyncio.to_thread(project_inspect.read_image, root, path)
                 return Response(data, media_type=mime)
-            with project_inspect.open_project_file(root, path) as (stream, info):
-                if info.st_size > 8 * 1024**2:
-                    raise Problem(413, "Open this larger file in the local task folder.")
-                body = stream.read(8 * 1024**2 + 1)
-            if len(body) != info.st_size:
-                raise Problem(409, "The file changed. Open it again.")
-        except (OSError,ValueError):
+            return TaskFileDownload(root, path)
+        except (OSError, ValueError):
             raise Problem(404, "This task file is unavailable.")
-        return Response(body, media_type="application/octet-stream", headers={
-            "Content-Disposition":"attachment; filename*=UTF-8''" + quote(Path(path).name, safe=""),
-            "X-Content-Type-Options":"nosniff", "Cache-Control":"no-store",
-        })
 
     @app.post("/api/chats/{identifier}/side-chat")
     async def open_side_chat(identifier: str):

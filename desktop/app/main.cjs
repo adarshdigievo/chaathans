@@ -13,6 +13,7 @@ const { appshots } = require('./appshots.cjs');
 const { appshotShortcut } = require('./appshot-shortcut.cjs');
 const { createTabExtension } = require('./tab-extension.cjs');
 const { composerDrafts } = require('./composer-drafts.cjs');
+const { watchChatDownloads } = require('./chat-downloads.cjs');
 const { createPreview } = require('./preview.cjs');
 const { openInEditor, listEditors } = require('./editor.cjs');
 const { updates } = require('./updates.cjs');
@@ -258,6 +259,10 @@ async function setup() {
   const connection = await host.ready;
   origin = connection.origin;
   initialUrl = connection.url;
+  watchChatDownloads(trustedSession, origin, detail => {
+    if (quitting || !win || win.isDestroyed()) return;
+    void dialog.showMessageBox(win, { type: 'warning', message: 'Could not save the chat file.', detail });
+  });
   const drafts = composerDrafts(path.join(app.getPath('userData'), 'composer-drafts'));
   ipcMain.on('drafts:value', (event, key, value) => {
     try {
