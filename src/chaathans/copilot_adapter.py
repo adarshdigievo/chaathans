@@ -144,6 +144,26 @@ def closed_code_fences(text):
             opening = None
 
 
+def embedded_retry_notice(text):
+    """Find a full retry line after untagged prose, outside quoted logs."""
+    if "\nInfo:" not in text or text.lstrip().startswith(("Info:", "Warning:", "Error: ")):
+        return None
+    fences = closed_code_fences(text)
+    fence = next(fences, None)
+    for match in re.finditer(r"\r?\n(Info:|Error: )[^\n]*", text):
+        start = match.start(1)
+        while fence and start >= fence[1]:
+            fence = next(fences, None)
+        if fence and start >= fence[0]:
+            continue
+        if match[1] == "Error: ":
+            # Never split a notice out of the provider's error detail.
+            return None
+        if is_retry_notice(match[0]):
+            return text[:match.start()], text[start:]
+    return None
+
+
 def embedded_retry_failure(text):
     """A retry frame can include partial prose before its final error line."""
     # The first diagnostic owns all following lines, including apparent
@@ -215,6 +235,10 @@ class ResponseFailure:
             if text.strip():
                 self.awaiting_detail = False
             return
+        if not self.code:
+            text = text.lstrip()
+            if not text:
+                return
         # A bare status, even with a trailing space, can precede a separate
         # provider detail frame. Remember only whether that detail started.
         remaining = 3 - len(self.code)

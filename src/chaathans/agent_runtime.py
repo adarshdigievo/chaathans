@@ -1810,6 +1810,9 @@ class Session:
                     from . import copilot_adapter
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
+                    if embedded := copilot_adapter.embedded_retry_notice(text):
+                        partial, text = embedded
+                        await self.replay_retry_chunks(partial)
                     if bundle := copilot_adapter.bundled_notices(text):
                         notices, remaining = bundle
                         # Activity offsets refer to the original frame. Anything
@@ -1839,7 +1842,7 @@ class Session:
                     # before retry notices were added. They need no preceding notice.
                     execution_failure = text.startswith("Error: Execution failed: ")
                     if error and (self.copilot_retrying or execution_failure):
-                        if error.reading_code and len(error.code) < 3:
+                        if error.reading_code and 0 < len(error.code) < 3:
                             self.retry_prefix = text
                             return
                         await self.replay_retry_chunks()

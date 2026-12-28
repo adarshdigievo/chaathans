@@ -920,7 +920,7 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
-@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped"])
+@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -952,6 +952,11 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
                 await send("agent_message_chunk", notice)
                 await send("agent_message_chunk", error + ending + "E")
                 await send("agent_message_chunk", "xample")
+            elif case == "notice_last":
+                await send("agent_message_chunk", ending.join([answer, notice]))
+                await send("agent_message_chunk", error)
+            elif case == "notice_between":
+                await send("agent_message_chunk", ending.join([answer, notice, error]))
             elif case in {"early", "example"}:
                 await send("agent_message_chunk", ending.join([notice, answer, "E"]))
                 await send("agent_message_chunk", error[1:] if case == "early" else "xample text")
@@ -1054,7 +1059,7 @@ def test_copilot_truncated_retry_header_is_not_an_answer(tmp_path, start, tail):
 
 
 @pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
-@pytest.mark.parametrize("status", ["502", "502 ", "502\r\n"])
+@pytest.mark.parametrize("status", ["502", "502 ", "502\r\n", " 502", "\r\n502", "  "])
 @pytest.mark.parametrize("recovery", ["none", "new_id", "later_activity"])
 def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activity, status, recovery):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1082,7 +1087,7 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
         if recovery == "new_id":
             await chunk("Clean answer", "new")
         else:
-            await chunk(" private")
+            await chunk(" private" if status.strip() else "502 private")
             await chunk(" detail")
             if recovery == "later_activity":
                 await send("agent_thought_chunk", content={"type": "text", "text": "Trying again"})
