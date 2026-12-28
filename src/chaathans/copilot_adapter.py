@@ -181,8 +181,8 @@ class StreamingFence:
         self.start_line()
 
     def start_line(self):
-        self.indent = self.width = 0
-        self.marker = ""
+        self.width = 0
+        self.prefix = self.marker = ""
         self.tail = self.invalid = False
 
     @property
@@ -213,11 +213,19 @@ class StreamingFence:
             body = line.rstrip("\r\n")
             if not self.invalid:
                 if not self.marker:
-                    rest = body.lstrip(" ")
-                    self.indent += len(body) - len(rest)
-                    self.invalid = self.indent > 3 or bool(rest and rest[0] not in "`~")
-                    if rest and not self.invalid:
-                        self.marker = rest[0]
+                    # List indentation, quote marks and a list marker can
+                    # arrive one character at a time. Bound the prefix and
+                    # keep the code itself out of the tracker.
+                    rest = body.lstrip(" \t>0123456789.)*+-")
+                    size = len(body) - len(rest)
+                    self.invalid = len(self.prefix) + size > 128
+                    if not self.invalid:
+                        self.prefix += body[:size]
+                        if rest:
+                            self.invalid = rest[0] not in "`~" or not re.fullmatch(
+                                r"[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?", self.prefix)
+                            if not self.invalid:
+                                self.marker = rest[0]
                     body = rest
                 if self.marker and not self.tail:
                     rest = body.lstrip(self.marker)
@@ -232,8 +240,10 @@ class StreamingFence:
             if line.endswith(("\r", "\n")):
                 if not self.invalid and self.width >= 3:
                     if not self.opening:
-                        self.opening = self.marker, self.width
-                    elif self.marker == self.opening[0] and self.width >= self.opening[1]:
+                        self.opening = self.marker, self.width, self.prefix.count(">"), len(self.prefix)
+                    elif (self.marker == self.opening[0] and self.width >= self.opening[1]
+                          and self.prefix.count(">") == self.opening[2] and not self.prefix.strip(" \t>")
+                          and len(self.prefix) <= max(3, self.opening[3])):
                         self.opening = None
                         if stop_at_close:
                             self.start_line()

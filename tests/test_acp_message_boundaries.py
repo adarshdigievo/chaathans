@@ -1608,6 +1608,47 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     assert "private" not in "".join(session.text)
 
 
+@pytest.mark.parametrize("held", ["I", "E", "Error"])
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("case", ["indented", "split", "unwrapped", "code"])
+def test_streamed_fenced_code_after_held_prefix(tmp_path, held, retry, case):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    chunks = ["~~~python\n", held]
+    if case == "code":
+        chunks.extend(["\n  Error", '("quoted")'])
+    elif case == "split":
+        chunks.extend(["\r\n\tError: Execution ", "failed: private"])
+    elif case == "unwrapped":
+        chunks.append("\n  Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+    else:
+        chunks.append("\n  Error: Execution failed: private")
+    chunks.append("\n~~~")
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        notice = "Info: Request failed due to a transient API error. Retrying..."
+        for text in ([notice] if retry else []) + chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case == "code":
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "".join(chunks)
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "private" not in str(events)
+        assert "".join(session.text) == "".join(chunks[:2])
+
+
 def test_open_fence_streams_code_without_waiting_for_a_closer(tmp_path):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "fixture"
@@ -1694,6 +1735,50 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     asyncio.run(session.request_prompt([]))
     assert "".join(session.text) == "".join(chunks)
     assert "".join(event["text"] for event in events if event["type"] == "delta") == "".join(chunks)
+
+
+@pytest.mark.parametrize("opening, indent, marker", [
+    ("1. Example:\n\n    ", "    ", "```"),
+    ("- ", "  ", "~~~"),
+    ("> ", "> ", "~~~"),
+    ("> 1. Example:\n>\n>    ", ">    ", "```"),
+])
+@pytest.mark.parametrize("mode", ["characters", "retry", "separate", "after"])
+def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, marker, mode):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    start = opening + marker + "\n" + indent
+    example = "Error: Execution failed: example"
+    end = "\n" + indent + marker + "\nExplanation."
+    chunks = list(start)
+    chunks.extend(["Error: Execution failed: private"] if mode == "separate" else list(example))
+    chunks.extend(end)
+    if mode == "after":
+        chunks.extend("\nError: Execution failed: private")
+    if mode == "retry":
+        chunks.insert(0, "Info: Request failed due to a transient API error. Retrying...")
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if mode in {"separate", "after"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events)
+    if mode != "separate":
+        assert "".join(session.text).rstrip() == start + example + end
 
 
 @pytest.mark.parametrize("opener", [True, False])

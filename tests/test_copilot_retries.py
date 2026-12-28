@@ -360,24 +360,36 @@ def test_repair_requires_exact_frames_within_last_scheduled_attempt(tmp_path, pr
         assert store.get("run", run["id"])["status"] == expected
 
 
-def test_completed_stale_revision_keeps_original_in_recent_responses(tmp_path):
+@pytest.mark.parametrize("status", ["completed", "failed", "blocked", "interrupted"])
+@pytest.mark.parametrize("stale", [True, False])
+def test_only_current_schedule_revision_replaces_original_in_recent_responses(tmp_path, status, stale):
     with client(tmp_path, Runtime()) as http:
         host = http.app.state.host
         store = host.store
         chat = post(http, "/chats")["id"]
-        watch = store.add("watch", chat_id=chat, kind="schedule", enabled=False, last_run_id="newer")
+        watch = store.add("watch", chat_id=chat, kind="schedule", enabled=False, last_run_id="earlier")
         fields = dict(chat_id=chat, watch_id=watch["id"], watch_kind="schedule", origin="watch",
                       source_run_id="earlier", schedule_owner_chat_id=chat, provider="copilot")
         original = store.add("run", **fields, status="completed", finished_at=now())
         first = store.add("message", chat_id=chat, role="assistant", run_id=original["id"], content="Original")
         revision = store.add("run", **fields, status="running", revision_of=original["id"])
         store.update("run", original["id"], final_message_id=first["id"], revision_run_id=revision["id"])
-        second = store.add("message", chat_id=chat, role="assistant", run_id=revision["id"], content="Revision")
         store.update("chat", chat, latest_result_id=original["id"])
-        host.finish(revision, "completed", "Revision", final_message_id=second["id"])
-        assert store.get("chat", chat)["latest_result_id"] == original["id"]
-        assert store.get("message", second["id"])["content"] == "Revision"
-        assert [row["id"] for row in store.recent_responses()] == [first["id"]]
+        if stale:
+            store.update("watch", watch["id"], last_run_id="newer")
+        details = {}
+        if status == "completed":
+            reply = store.add("message", chat_id=chat, role="assistant", run_id=revision["id"], content="Revision")
+            details["final_message_id"] = reply["id"]
+        host.finish(revision, status, "Revision", **details)
+        saved = store.get("run", revision["id"])
+        assert saved["status"] == status
+        assert store.get("message", saved["final_message_id"])["content"] == "Revision"
+        latest = revision if not stale and status == "completed" else original
+        assert store.get("chat", chat)["latest_result_id"] == latest["id"]
+        assert [row["result_run_id"] for row in store.recent_responses()] == [
+            original["id"] if stale else revision["id"]]
+        assert bool(saved.get("proactive_outdated")) == stale
 
 
 def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_path, monkeypatch):

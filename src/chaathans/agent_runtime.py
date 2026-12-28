@@ -1915,13 +1915,18 @@ class Session:
                     from . import copilot_adapter
                     combined = self.retry_prefix + text
                     retrying = self.copilot_retrying or quoted
-                    if not copilot_adapter.diagnostic_start(combined.lstrip() if quoted else combined, retrying):
+                    # Check the joined header and every possible fresh frame
+                    # with the same indentation rules. Replay the original code.
+                    def starts_diagnostic(chunk):
+                        return copilot_adapter.diagnostic_start(chunk.lstrip() if quoted else chunk, retrying)
+
+                    if not starts_diagnostic(combined):
                         # A trailing "I" or "E" can be ordinary prose just
                         # before a new notice or error, even a split one.
                         for split in range(len(self.retry_prefix), 0, -1):
                             if split < len(self.retry_prefix) and combined[split] not in "EI":
                                 continue
-                            if copilot_adapter.diagnostic_start(combined[split:], retrying):
+                            if starts_diagnostic(combined[split:]):
                                 # The previous header no longer matches. A
                                 # tentative suffix is not an answer boundary.
                                 self.retry_prefix, text = "", combined[split:]

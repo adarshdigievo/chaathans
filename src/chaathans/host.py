@@ -1785,7 +1785,8 @@ class Host:
             # transcript without overwriting the newer report or unread state.
             current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
                               or bool(schedules.current_report_watch(store, finished)))
-            if not current_result and finished.get("revision_of") and status == "completed":
+            # An unsuccessful revision also has a Recent Responses entry.
+            if not current_result and finished.get("revision_of") and status in {"completed", "failed", "blocked", "interrupted"}:
                 finished = store.update("run", run["id"], touch=False,
                                         proactive_outdated="The schedule changed while this revision was running.")
             review_report_saved = details.get("review_outcome") in {"unavailable", "unconfirmed"} and details.get("final_message_id")
