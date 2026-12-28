@@ -36,9 +36,11 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: '0.13.9'
+      - name: Test chat worktrees on the native filesystem
+        run: uv run --locked pytest -q tests/test_chat_worktrees.py
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
       - name: Check managed project folders on the native filesystem
-        run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py tests/test_chat_worktrees.py
+        run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py
