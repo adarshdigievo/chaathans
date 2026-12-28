@@ -1752,7 +1752,8 @@ class Host:
             review_report_saved = details.get("review_outcome") in {"unavailable", "unconfirmed"} and details.get("final_message_id")
             if status != "completed" and not review_report_saved:
                 notice = store.add(
-                    "message", role="assistant", chat_id=run["chat_id"], run_id=run["id"], content=summary
+                    "message", role="assistant", chat_id=run["chat_id"], run_id=run["id"], content=summary,
+                    **({"mode": "run_failure"} if status == "failed" else {}),
                 )
                 if finished.get("schedule_owner_chat_id") and status in {"failed", "blocked", "interrupted"}:
                     finished = store.update("run", run["id"], final_message_id=notice["id"])

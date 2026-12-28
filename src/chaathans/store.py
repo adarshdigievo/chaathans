@@ -192,10 +192,12 @@ class Store:
         """)
         self.db.execute("PRAGMA user_version=1")
         from . import experiment_results, notebook_pages
+        from .copilot_history import repair_retry_failures
         from .message_search import install
 
         notebook_pages.install(self.db)
         self.uses_fts5 = install(self.db)
+        repair_retry_failures(self)
         experiment_results.backfill_verdicts(self.db)
 
         # Removing an automatic experiment watch was the original per-project opt-out.

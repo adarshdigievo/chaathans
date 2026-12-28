@@ -945,6 +945,7 @@ export function RunDetails({
           {detailsFooter}
         </div>
       )}
+      {messageAnchor && r.status === "failed" && <p className="run-failure" role="status">{r.summary}</p>}
       {waiting && r.question && !(inTranscript && r.question.kind === "permission") && (
         <Question
           key={r.question.id || r.question.message}
@@ -1373,7 +1374,7 @@ export function Transcript({
   const renderRun = (r: Run, messageAnchor?: string) => <Fragment key={"run-" + r.id}>
     {isExperiment(r) && !lastReplyByRun.has(r.id) && experimentResult(r)}
     <RunDetails run={r} inTranscript messageAnchor={messageAnchor} reportProgress={reportProgress} data={data} changed={changed} resolved={setResolvedKey} reveal={reveal}
-      inspectorSlot={!activeRun(r) && lastReplyByRun.has(r.id) ? transcriptId + "-inspect-" + lastReplyByRun.get(r.id) : undefined}
+      inspectorSlot={!messageAnchor && !activeRun(r) && lastReplyByRun.has(r.id) ? transcriptId + "-inspect-" + lastReplyByRun.get(r.id) : undefined}
       detailsFooter={!lastReplyByRun.has(r.id) && r.status === "completed" && !!r.summary?.trim() && responseActions(r.summary, r)}
       targeted={r.id === run && !decision && !message && !(isExperiment(r) && r.experiment_result)} summaryInReply={summariesInReplies.has(r.id)} />
     {helpersByWriter.has(r.id) && <PeerAssignments runs={helpersByWriter.get(r.id)!} providers={data.providers}
@@ -1437,6 +1438,9 @@ export function Transcript({
           const emptyScheduledReply = lastInRun && !final && r?.watch_kind === "schedule" && r.status === "completed" &&
             r.final_message_id === m.id && m.role === "assistant" && !m.content.trim() && !m.sourceId && !m.mode &&
             !m.proposal && !m.image_refs?.length && !m.attachments?.length && !m.memory_undo && !m.learned_memories?.length;
+          const failureNotice = lastInRun && r?.status === "failed" && m.mode === "run_failure" &&
+            m.content === r.summary && (!final || final === m.id);
+          const runAnchor = emptyScheduledReply || failureNotice ? m.id : undefined;
           const directApproval = m.proposal?.approval_id && replyDecisions.byId.get(m.proposal.approval_id);
           const replyApprovals = !finishedReply ? [] : directApproval ? [directApproval]
             : r && lastReplyByRun.get(r.id) === m.id ? replyDecisions.byRun.get(r.id) ?? [] : [];
@@ -1472,8 +1476,10 @@ export function Transcript({
                 <ArrowUp aria-hidden="true"/>Show earlier messages
               </button>,
               r && progress(r,m.id),
-              r && final === m.id && renderRun(r),
-              emptyScheduledReply ? null : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
+              r && final === m.id && renderRun(r, runAnchor),
+              runAnchor ? null : m.mode === "run_failure" ? <p key={m.id} className="transcript-notice" role="note" data-message-id={m.id} tabIndex={-1}>
+                {m.content}
+              </p> : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
                 <AgentMark id={m.provider || ""} />
                 <span>Model changed to <strong>{m.model_name || m.model || providerName(data.providers, m.provider || "") || "Agent default"}</strong>
                   {m.effort && <> · {m.effort_name || m.effort}</>}</span>
@@ -1518,7 +1524,7 @@ export function Transcript({
                 {canResolve && <ResolveReviews writer={r!} changed={changed}/>}
               </section>,
               r && lastInRun && progress(r,null),
-              r && lastInRun && !final && renderRun(r, emptyScheduledReply ? m.id : undefined),
+              r && lastInRun && !final && renderRun(r, runAnchor),
               r && isExperiment(r) && lastReplyByRun.get(r.id) === m.id && experimentResult(r),
               index === history.end - 1 && history.end < history.count &&
                 <button key="history-newer" className="history-page" onClick={history.showNewer}><ArrowDown aria-hidden="true"/>Show newer messages</button>,

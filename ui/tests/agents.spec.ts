@@ -6477,6 +6477,46 @@ for (const width of [1280, 390]) test(`trace disclosures stay with their first l
   await blocked.screenshot({path:info.outputPath("expanded-trace.png")});
 });
 
+for (const saved of [false, true]) test(`${saved ? "saved" : "new"} failures stay with the retry action instead of a reply`, async ({page, workspace}) => {
+  await page.setViewportSize({width:saved ? 1280 : 390, height:850});
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Check the report"});
+  const summary = "Copilot could not get a model response (HTTP 502) after 5 retries. Retry this turn.";
+  const failed = run({id:"failed-turn", chat_id:chat.id, status:"failed", provider:"copilot", summary,
+    origin:saved ? "watch" : "user", started_at:stamp, finished_at:stamp,
+    ...(saved ? {github_work:"feedback_fix", source_run_id:"feedback", final_message_id:"failure"} : {})});
+  const messages = [{id:"failure", role:"assistant", mode:"run_failure", content:summary, run_id:failed.id, created_at:stamp}];
+  await overlay(page, state => {state.runs = [failed];});
+  await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[failed], messages}}));
+  await page.route("**/api/runs/failed-turn/events?*", route => route.fulfill({json:[]}));
+  await page.goto(origin(page) + "/#/chat?id=" + chat.id + "&message=failure");
+  const row = page.locator('[data-message-id="failure"]');
+  await expect(row.getByRole("status")).toHaveText(summary);
+  await expect(row.getByRole("button", {name:"Retry turn"})).toBeEnabled();
+  await expect(row.getByRole("button", {name:"Inspect run"})).toBeVisible();
+  await expect(page.locator("article.message.assistant")).toHaveCount(0);
+  await row.locator(".run-toggle").click();
+  await expect(row.getByText(summary, {exact:true})).toHaveCount(1);
+  expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+});
+
+test("retrying a schedule on the same run only gives the recovered answer reply actions", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Daily report"});
+  const result = run({id:"retried", chat_id:chat.id, origin:"watch", watch_kind:"schedule", provider:"copilot",
+    final_message_id:"report", started_at:stamp, finished_at:stamp, summary:"All checks passed."});
+  const messages = [
+    {id:"earlier", role:"assistant", mode:"run_failure", content:"The request failed.", run_id:result.id, created_at:stamp},
+    {id:"report", role:"assistant", content:result.summary, run_id:result.id, created_at:stamp},
+  ];
+  await overlay(page, state => {state.runs = [result];});
+  await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[result], messages}}));
+  await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+  await expect(page.locator('[data-message-id="earlier"]')).toHaveText("The request failed.");
+  await expect(page.locator("article.message.assistant")).toHaveCount(1);
+  await expect(page.locator('[data-message-id="report"]').getByRole("button",{name:"Quote in reply"})).toBeVisible();
+});
+
 for (const width of [1280, 390]) test(`a historical empty scheduled reply shows its outcome and keeps review in the inspector at ${width}px`, async ({page, workspace}) => {
   await page.setViewportSize({width, height:850});
   await page.goto(workspace.url);
