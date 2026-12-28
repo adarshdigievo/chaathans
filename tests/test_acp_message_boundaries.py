@@ -283,6 +283,7 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
     failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
 
     interrupted = "Info: Response was interrupted due to a server error."
+    reconnecting = "Info: Reconnecting · attempt 2"
 
     async def attempt(chunks, recover=False, first=None):
         session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -315,8 +316,9 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
             if first:
                 assert events.pop(1 if chunks[0] == notice else 0)["text"] == first
             expected = [notice] * "".join(chunks).count(notice)
-            if interrupted in "".join(chunks):
-                expected.append(interrupted)
+            for line in (interrupted, reconnecting):
+                if line in "".join(chunks):
+                    expected.append(line)
             assert events == [{"type": "notice", "text": line} for line in expected]
             assert "".join(session.text) == (first or "")
 
@@ -324,6 +326,13 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
         await attempt((notice, "    ", failure.split("Last error:")[0]), recover=True)
         await attempt((notice + "\n" + failure,))
         await attempt((notice, interrupted + "\n" + failure))
+        await attempt((interrupted, failure))
+        await attempt((reconnecting + "\n" + failure,))
+        for ending in ("\n", "\r\n"):
+            frame = interrupted + ending + failure
+            await attempt((frame,))
+            for split in range(1, len(frame)):
+                await attempt((frame[:split], frame[split:]))
         await attempt((notice + "\n" + interrupted, failure))
         for newline in ("\n", "\r\n"):
             bundled = newline.join((notice, notice, failure))
@@ -559,7 +568,7 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
     "exhausted", "wrapped", "wrapped_alone", "recovered", "quoted", "untagged", "split",
     "retry_quote", "blank", "fallback", "tagged", "wrapped_blank", "wrapped_tagged_blank",
     "wrapped_detail", "wrapped_status", "wrapped_prefix", "fallback_blank", "truncated",
-    "newline", "bundled_newline", "interrupted_line",
+    "newline", "bundled_newline", "interrupted_line", "interrupted_split",
 ])
 def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -594,6 +603,8 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
             chunks = ("Error: Execution failed: private-provider-detail", " private")
         if mode == "fallback_blank":
             chunks = (retry, "\n", "Error: Execution failed: private-provider-detail")
+        if mode == "interrupted_split":
+            chunks = ("Info: Resp", "onse was interrupted due to a server error.\nError: Execution failed: private-provider-detail")
         if mode == "interrupted_line":
             chunks = ("Info: Response was interrupted due to a server error.\nError: Execution failed: private-provider-detail",)
         if mode in {"newline", "bundled_newline"}:
@@ -621,7 +632,7 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if mode in {"fallback", "fallback_blank", "truncated", "newline", "bundled_newline", "interrupted_line"}:
+    if mode in {"fallback", "fallback_blank", "truncated", "newline", "bundled_newline", "interrupted_line", "interrupted_split"}:
         with pytest.raises(AgentError, match="Copilot") as failure:
             asyncio.run(session.request_prompt([]))
         assert "private-provider-detail" not in str(failure.value)

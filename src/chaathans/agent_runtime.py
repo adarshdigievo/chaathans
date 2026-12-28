@@ -1752,7 +1752,7 @@ class Session:
                     # the local summary, never the untagged provider payload.
                     if bundle := copilot_adapter.bundled_notices(text):
                         notices, text = bundle
-                        if copilot_adapter.RETRY_NOTICE in notices:
+                        if any(copilot_adapter.is_retry_notice(line) for line in notices):
                             self.copilot_retrying = True
                         for notice in notices:
                             await self.emit({"type": "notice", "text": notice})
@@ -1774,8 +1774,7 @@ class Session:
                         return
                     part = text.lstrip()
                     if ("Error: Execution failed: ".startswith(text)
-                            or (part and len(part) < len(copilot_adapter.RETRY_NOTICE)
-                                and copilot_adapter.RETRY_NOTICE.startswith(part))
+                            or copilot_adapter.retry_notice_prefix(part)
                             or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
                         return
@@ -1788,7 +1787,7 @@ class Session:
                         return
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
                         await self.replay_retry_chunks()
-                        if text.strip() == copilot_adapter.RETRY_NOTICE:
+                        if copilot_adapter.is_retry_notice(text):
                             self.copilot_retrying = True
                         await self.emit({"type": "notice", "text": text.strip()})
                         return

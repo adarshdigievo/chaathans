@@ -15,14 +15,24 @@ from . import acp_workspace
 from .acp_transport import AgentError
 
 RETRY_NOTICE = "Info: Request failed due to a transient API error. Retrying..."
+INTERRUPTED_NOTICE = "Info: Response was interrupted due to a server error."
+RECONNECTING = "Info: Reconnecting · attempt "
+
+
+def retry_notice_prefix(part):
+    return bool(part) and any(notice.startswith(part) and notice != part
+                              for notice in (RETRY_NOTICE, INTERRUPTED_NOTICE, RECONNECTING))
+
+
+def is_retry_notice(text):
+    return text.strip() in (RETRY_NOTICE, INTERRUPTED_NOTICE) or text.lstrip().startswith(RECONNECTING)
 
 
 def is_notice(text):
     return text.startswith((
         "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
-        "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
-        "Info: Response was interrupted due to a server error.",
-    )) or text.strip() == RETRY_NOTICE
+        "Warning: Run /login again to use Connectors.",
+    )) or is_retry_notice(text)
 
 
 def is_skill_warning(text):
@@ -90,7 +100,7 @@ def bundled_notices(text):
         return None
     rest = text[pos:]
     tail = rest.lstrip()
-    if (not tail or RETRY_NOTICE.startswith(tail.rstrip()) or retry_failure_prefix(rest)
+    if (not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
             or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
         return notices, rest
     return None
@@ -111,7 +121,7 @@ def diagnostic_start(text, retrying):
     """A held fragment of prose must not mask a fresh provider frame."""
     part = text.lstrip()
     return bool(part) and (
-        RETRY_NOTICE.startswith(part) or is_notice(text) or bundled_notices(text) is not None
+        retry_notice_prefix(part) or is_notice(text) or bundled_notices(text) is not None
         or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
         or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
     )
