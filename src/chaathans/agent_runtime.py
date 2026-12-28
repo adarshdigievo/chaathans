@@ -1549,7 +1549,11 @@ class Session:
             text, self.retry_prefix = self.retry_prefix, ""
             self.retry_activity = False
             from . import copilot_adapter
-            if text.startswith("Error: Execution failed: ") or copilot_adapter.truncated_retry_failure(text):
+            if copilot_adapter.is_retry_notice(text):
+                self.copilot_retrying = True
+                await self.replay_retry_chunks()
+                await self.emit({"type": "notice", "text": text.strip()})
+            elif text.startswith("Error: Execution failed: ") or copilot_adapter.truncated_retry_failure(text):
                 # A fragment interleaved with a truncated failure cannot by
                 # itself make end_turn successful. Replay it as a new answer
                 # only when another chunk actually continues that answer.
@@ -1683,6 +1687,11 @@ class Session:
                     self.retry_deltas.append((len(self.retry_prefix), message_id, text))
                     self.record_progress()
                     return
+                if self.retry_prefix and not named:
+                    from . import copilot_adapter
+                    if (copilot_adapter.is_retry_notice(self.retry_prefix)
+                            and not copilot_adapter.continues_retry_notice(self.retry_prefix, text)):
+                        await self.flush_retry_prefix()
                 if self.retry_activity and self.retry_prefix and not named:
                     # A tool or thought can separate two parts of a diagnostic.
                     # Only split off a new answer if it cannot finish the header.

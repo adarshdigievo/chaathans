@@ -20,12 +20,27 @@ RECONNECTING = "Info: Reconnecting · attempt "
 
 
 def retry_notice_prefix(part):
-    return bool(part) and any(notice.startswith(part) and notice != part
-                              for notice in (RETRY_NOTICE, INTERRUPTED_NOTICE, RECONNECTING))
+    if not part or "\n" in part:
+        return False
+    # A count may span chunks, and the interruption line can include
+    # an optional retry suffix. Wait for a delimiter before emitting it.
+    if part.startswith(RECONNECTING):
+        return bool(re.fullmatch(r"[0-9]{0,10}", part[len(RECONNECTING):]))
+    return any(notice.startswith(part) and notice != part
+               for notice in (RETRY_NOTICE, INTERRUPTED_NOTICE + " Retrying...", RECONNECTING))
+
+
+def continues_retry_notice(prefix, text):
+    first = text.split("\n", 1)[0].rstrip("\r")
+    combined = prefix.lstrip() + first
+    return retry_notice_prefix(combined) or combined == INTERRUPTED_NOTICE + " Retrying..."
 
 
 def is_retry_notice(text):
-    return text.strip() in (RETRY_NOTICE, INTERRUPTED_NOTICE) or text.lstrip().startswith(RECONNECTING)
+    part = text.strip()
+    return part == RETRY_NOTICE or ("\n" not in part and (
+        part.startswith(INTERRUPTED_NOTICE) or text.lstrip().startswith(RECONNECTING)
+    ))
 
 
 def is_notice(text):
@@ -92,6 +107,8 @@ def bundled_notices(text):
         if not line.strip():
             pos += len(line)
             continue
+        if not line.endswith("\n") and retry_notice_prefix(line.lstrip()):
+            break
         if not is_notice(line.strip()):
             break
         notices.append(line.strip())

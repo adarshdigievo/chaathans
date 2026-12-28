@@ -283,7 +283,8 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
     failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
 
     interrupted = "Info: Response was interrupted due to a server error."
-    reconnecting = "Info: Reconnecting · attempt 2"
+    reconnecting = "Info: Reconnecting · attempt 12"
+    suffixed = interrupted + " Retrying..."
 
     async def attempt(chunks, recover=False, first=None):
         session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -316,9 +317,10 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
             if first:
                 assert events.pop(1 if chunks[0] == notice else 0)["text"] == first
             expected = [notice] * "".join(chunks).count(notice)
-            for line in (interrupted, reconnecting):
+            for line in (suffixed, interrupted, reconnecting):
                 if line in "".join(chunks):
                     expected.append(line)
+                    break
             assert events == [{"type": "notice", "text": line} for line in expected]
             assert "".join(session.text) == (first or "")
 
@@ -326,13 +328,14 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
         await attempt((notice, "    ", failure.split("Last error:")[0]), recover=True)
         await attempt((notice + "\n" + failure,))
         await attempt((notice, interrupted + "\n" + failure))
-        await attempt((interrupted, failure))
-        await attempt((reconnecting + "\n" + failure,))
-        for ending in ("\n", "\r\n"):
-            frame = interrupted + ending + failure
-            await attempt((frame,))
-            for split in range(1, len(frame)):
-                await attempt((frame[:split], frame[split:]))
+        for line in (reconnecting, suffixed, interrupted):
+            await attempt((line, failure))
+            for ending in ("\n", "\r\n"):
+                frame = line + ending + failure
+                await attempt((frame,))
+                for split in range(1, len(frame)):
+                    await attempt((frame[:split], frame[split:]))
+                await attempt(tuple(frame))
         await attempt((notice + "\n" + interrupted, failure))
         for newline in ("\n", "\r\n"):
             bundled = newline.join((notice, notice, failure))
