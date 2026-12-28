@@ -188,7 +188,9 @@ def diagnostic_start(text, retrying):
 
 
 def truncated_retry_failure(text):
-    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried [0-9]+ times?(\s|$)",
+    # The caller holds only a still-valid header. The stream can stop in
+    # the count or the word "times", before any provider detail arrives.
+    return re.match(r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried [0-9]+",
                     text.lstrip())
 
 

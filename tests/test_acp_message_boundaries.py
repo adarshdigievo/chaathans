@@ -1021,3 +1021,29 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
     if case in {"closed", "after"}:
         assert "".join(session.text) == prose
     assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("tail", ["5", "5 ", "5 t", "5 tim", "5 time", "5 times L"])
+@pytest.mark.parametrize("start", ["", "Partial answer\n"])
+def test_copilot_truncated_numeric_retry_is_not_an_answer(tmp_path, start, tail):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in ("Info: Request failed due to a transient API error. Retrying...",
+                     start + "Error: Failed to get response from the AI model; retried ", tail):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="Copilot"):
+        asyncio.run(session.request_prompt([]))
+    assert "".join(session.text) == start.rstrip()
+    assert "retried" not in str(events)
