@@ -1761,6 +1761,8 @@ class Session:
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(tool_key, {})
+            # Only tool_call_update may continue a known call. A fresh
+            # tool_call makes its ID ambiguous for the rest of this prompt.
             if kind == "tool_call" and "_versions" in evidence:
                 evidence["_reused_id"] = True
             if update.get("status") in ("completed", "failed"):
@@ -1957,7 +1959,7 @@ class Session:
             return denied
 
         options = params.get("options")
-        if tracked.get("_terminal") or call.get("status") in ("completed", "failed"):
+        if tracked.get("_reused_id") or tracked.get("_terminal") or call.get("status") in ("completed", "failed"):
             return reject_conflict()
         if (not isinstance(options, list) or not options
                 or any(not isinstance(o, dict) or not isinstance(o.get("optionId"), str)
@@ -2019,7 +2021,6 @@ class Session:
         cached_patch = None if tracked.get("_patch_withdrawn") else prior.get("content")
         patch_content = snapshot(call.get("content", cached_patch))
         automatic_patch = False
-        cached_locations = None
         for recheck in tuple(tracked.get("_guards", ())):
             recheck(expected, patch_content)
         # Once a request replaces a cached input, an omitted field cannot
@@ -2048,7 +2049,7 @@ class Session:
             current = {**self.tool_calls.get(tool_id, {}), **self.permission_evidence.get(tool_id, {})}
             if (self.emit is None or self.id != params.get("sessionId") or self.ask is not owner
                     or self.permissions_widened or current.get("redacted") or tracked.get("_terminal")
-                    or cached_locations is not None and tracked.get("_reused_id")):
+                    or tracked.get("_reused_id")):
                 return False
             for key in fields:
                 unchanged = current.get("_versions", {}).get(key) is versions.get(key)
@@ -2186,8 +2187,9 @@ class Session:
             elif kind == "edit" and raw is None and native_tool is None:
                 # Only inherit the file list paired with this exact Codex
                 # patch. A replacement must supply its own complete list.
+                cached_locations = None
                 if (self.provider == "codex" and "locations" not in requested
-                        and prior.get("kind") == "edit" and not tracked.get("_reused_id") and not stale
+                        and prior.get("kind") == "edit" and not stale
                         and "content" in versions and versions["content"] is versions.get("locations")
                         and cached_patch is not None and patch_content == snapshot(cached_patch)):
                     cached_locations = locations

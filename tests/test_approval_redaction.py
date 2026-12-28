@@ -1020,6 +1020,58 @@ def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude", "registry-example"])
+@pytest.mark.parametrize("stage", ["pending", "queued", "retry"])
+def test_repeated_tool_call_withdraws_approval_for_that_id(tmp_path, provider, stage):
+    async def run():
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def approve(form):
+            entered.set()
+            await release.wait()
+            return {"option": "ok"}
+
+        session.ask = AsyncMock(side_effect=approve)
+        call = {"toolCallId": "t", "kind": "execute", "title": "Inspect", "name": "Bash",
+                "rawInput": {"command": "echo shown"}}
+
+        async def notify(event, **fields):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", **fields,
+            }})
+
+        async def request(tool):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": tool, "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        await notify("tool_call", **call)
+        if stage != "retry":
+            first = asyncio.create_task(request({"toolCallId": "t"}))
+            await asyncio.wait_for(entered.wait(), 2)
+            await notify("tool_call_update", status="in_progress")
+            if stage == "queued":
+                release.set()
+                grant = await first
+                assert grant.still_allowed()
+        await notify("tool_call", title="Inspect")
+        release.set()
+        if stage == "pending":
+            assert (await first)["outcome"]["outcome"] == "cancelled"
+        elif stage == "queued":
+            assert not grant.still_allowed()
+        await notify("tool_call_update", **call)
+        assert (await request(call))["outcome"]["outcome"] == "cancelled"
+        assert session.ask.await_count == (0 if stage == "retry" else 1)
+        assert (await request({**call, "toolCallId": "new"})).still_allowed()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("frame", ["update", "request"])
 def test_scrubbed_id_cannot_withdraw_a_different_calls_grant(tmp_path, frame):
     async def run():
@@ -1516,12 +1568,17 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
                 await session.notify("session/update", {"sessionId": "s", "update": {
                     "sessionUpdate": "tool_call_update", "toolCallId": "finished", "status": "completed",
                 }})
-            replies.append((await read("cached"), await read("finished", rawInput={"path": "."})))
+                for _ in range(2):
+                    await session.notify("session/update", {"sessionId": "s", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": "reused", "kind": "read",
+                    }})
+            replies.append((await read("cached"), await read("finished", rawInput={"path": "."}),
+                            await read("reused", rawInput={"path": "."})))
             return {"stopReason": "end_turn"}
 
         session.conn = SimpleNamespace(request=request, prompt_open=True)
         await session.turn("Report", None, None, AsyncMock(), None, None, False, scheduled_report=not review)
-        assert replies == [("selected", "cancelled"), ("cancelled", "selected")]
+        assert replies == [("selected", "cancelled", "cancelled"), ("cancelled", "selected", "selected")]
 
     asyncio.run(run())
 
