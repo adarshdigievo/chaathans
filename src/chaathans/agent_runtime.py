@@ -1652,10 +1652,11 @@ class Session:
         self.after_progress = False
 
     async def flush_retry_fence(self):
-        # Without a matching closer, each provider frame must be checked at
-        # its original boundary. Joining it to prose can hide an error header.
+        if not self.retry_fence:
+            return
+        from . import copilot_adapter
         chunks, self.retry_fence = self.retry_fence, []
-        for text in chunks:
+        for text in copilot_adapter.retry_frames(chunks):
             await self.apply_notification("session/update", {"sessionId": self.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }}, final_fence=True)
@@ -1820,10 +1821,9 @@ class Session:
                     if "`" not in text and "~" not in text:
                         return
                     from . import copilot_adapter
-                    text = "".join(self.retry_fence)
-                    if copilot_adapter.pending_code_fence(text):
-                        return
-                    self.retry_fence.clear()
+                    if not copilot_adapter.pending_code_fence("".join(self.retry_fence)):
+                        await self.flush_retry_fence()
+                    return
                 if (not named and self.pending_retry_error
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new

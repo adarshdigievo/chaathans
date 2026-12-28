@@ -520,6 +520,10 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
 
 @pytest.mark.parametrize("parts", [
     ("Error: Failed to get response from the AI model; retried 5 times ", "Last error: 502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times\n", "Last error: 502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times\r\n", "La", "st error: 502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times\r\n",
+     "(total retry wait time: 2 seconds)\n", "Last error: 502 private"),
     ("Er", "ror: Failed to get response from the AI model; ", "retried 5 times Last error: 502 private"),
     ("Error: Execution failed: Failed to get response from the AI model; retried 5 times ",
      "(total retry wait time: 2 seconds) Last error: 502 private"),
@@ -1329,7 +1333,7 @@ def test_copilot_split_skill_budget_warning(tmp_path, split):
 
 
 @pytest.mark.parametrize("outcome", ["end", "tagged", "thought", "mismatch", "disconnect", "timeout",
-                                     "cancel", "notice", "backtick"])
+                                     "cancel", "notice", "backtick", "tilde", "inline", "other_block"])
 @pytest.mark.parametrize("error", ["Error: Execution failed: private",
                                    "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"])
 def test_unclosed_fence_preserves_separate_diagnostic_frames(tmp_path, outcome, error):
@@ -1347,10 +1351,12 @@ def test_unclosed_fence_preserves_separate_diagnostic_frames(tmp_path, outcome, 
 
     async def request(*args, **kwargs):
         await update("Info: Request failed due to a transient API error. Retrying...")
-        await update("`" if outcome == "backtick" else "~~~python\nprint(1)")
+        marker = {"backtick": "`", "tilde": "~", "inline": "`", "other_block": "`"}.get(outcome)
+        await update(marker or "~~~python\nprint(1)")
         if outcome == "notice":
             await update("Info: Request failed due to a transient API error. Retrying...")
-        await update(error)
+        suffix = {"inline": " `trace`", "tilde": " ~/log", "other_block": "\n~~~\ntrace\n~~~"}.get(outcome, "")
+        await update(error + suffix)
         session.conn.prompt_open = outcome not in {"disconnect", "timeout", "cancel"}
         if outcome == "disconnect":
             raise AgentError("Disconnected")
@@ -1374,7 +1380,7 @@ def test_unclosed_fence_preserves_separate_diagnostic_frames(tmp_path, outcome, 
         with pytest.raises(asyncio.CancelledError if outcome == "cancel" else AgentError, match=interrupted[outcome]):
             asyncio.run(session.request_prompt([]))
         assert [e["text"] for e in events if e["type"] == "delta"] == ["~~~python\nprint(1)"]
-    elif outcome in ("end", "mismatch", "notice", "backtick"):
+    elif outcome not in ("thought", "tagged"):
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
     else:

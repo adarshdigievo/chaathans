@@ -101,7 +101,7 @@ def retry_failure_prefix(text):
                 tail = part[len(prefix) + count.end():]
                 if " times".startswith(tail):
                     return True
-                unit = re.match(r" times? ", tail)
+                unit = re.match(r" times?\s+", tail)
                 if not unit:
                     return False
                 tail = tail[unit.end():]
@@ -115,7 +115,7 @@ def retry_failure_prefix(text):
                     tail = tail[duration.end():]
                     if " second) ".startswith(tail) or " seconds) ".startswith(tail):
                         return True
-                    unit = re.match(r" seconds?\) ", tail)
+                    unit = re.match(r" seconds?\)\s+", tail)
                     if not unit:
                         return False
                     tail = tail[unit.end():]
@@ -169,6 +169,20 @@ def code_fences(text):
 
 def closed_code_fences(text):
     return (pair for pair in code_fences(text) if pair[1] is not None)
+
+
+def retry_frames(chunks):
+    """Join only frame boundaries that fall inside a confirmed code quotation."""
+    fences = closed_code_fences("".join(chunks))
+    fence = next(fences, None)
+    offset = start = 0
+    for end, chunk in enumerate(chunks, 1):
+        offset += len(chunk)
+        while fence and offset >= fence[1]:
+            fence = next(fences, None)
+        if not fence or offset <= fence[0]:
+            yield "".join(chunks[start:end])
+            start = end
 
 
 def pending_code_fence(text):
@@ -306,7 +320,7 @@ def response_failure(text):
     """Copilot can send a terminal provider error as text and then signal end_turn."""
     match = re.fullmatch(
         r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (\d+) times?"
-        r"(?: \(total retry wait time: [\d.]+ seconds?\))? Last error: (.+)", text.lstrip(), re.S,
+        r"(?:\s+\(total retry wait time: [\d.]+ seconds?\))?\s+Last error: (.+)", text.lstrip(), re.S,
     )
     if match:
         error = ResponseFailure(match[1])
