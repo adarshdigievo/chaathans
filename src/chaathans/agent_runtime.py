@@ -26,7 +26,8 @@ from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
-    AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentStartupOffline, Connection, process_group, safe_message,
+    AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentResponseError, AgentStartupOffline,
+    Connection, process_group, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1534,7 +1535,7 @@ class Session:
                     self.stop_retry_timer()
                     await self.flush_retry_prefix()
                 if self.pending_retry_error and result.get("stopReason") == "end_turn":
-                    raise AgentError(str(self.pending_retry_error))
+                    raise AgentResponseError(str(self.pending_retry_error))
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
@@ -1834,7 +1835,13 @@ class Session:
                     # the next frame. Classify the remainder outside the quote.
                     end = self.retry_fence.closing_offset(text) if not self.retry_prefix else 0
                     closes_first = end and not text[:end].strip()
-                    if not self.retry_prefix and (closes_first or not copilot_adapter.fenced_diagnostic(text)):
+                    # A terminal frame may include the last line of code.
+                    # A closing fence, even without a final newline, still
+                    # identifies a complete example in this same frame.
+                    embedded = (not self.retry_prefix and not end and self.copilot_retrying
+                                and "\nE" in text and copilot_adapter.embedded_retry_failure(text)
+                                and not self.retry_fence.closing_offset(text + "\n"))
+                    if not self.retry_prefix and not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text)):
                         self.record_progress()
                         end = end or len(text)
                         await self.replay_retry_chunks(text[:end])

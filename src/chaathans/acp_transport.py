@@ -27,6 +27,10 @@ class AgentError(RuntimeError):
         self.code = code
 
 
+class AgentResponseError(AgentError):
+    """The adapter ended the turn with a provider failure instead of an answer."""
+
+
 class AgentDisconnected(AgentError):
     def __init__(self):
         super().__init__("The adapter disconnected. Check that its CLI can start, then retry.")

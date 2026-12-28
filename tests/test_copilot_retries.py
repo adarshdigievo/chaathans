@@ -55,6 +55,7 @@ def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path)
 
         failed = finished(post(http, url, {"content": "Check the report"})["run"])
         assert failed["status"] == "failed"
+        assert failed.get("stop_reason") == "provider_error"
         assert "HTTP 502" in failed["summary"] and "5 retries" in failed["summary"]
         assert not failed.get("review_digest") and len(runtime.prompts) == 1
         assert not any(e["type"] == "delta" for e in failed["events"])
@@ -69,11 +70,19 @@ def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path)
         assert [m["preview"] for m in http.get("/api/responses/recent").json()] == ["Recovered."]
 
 
-def save_legacy_turn(store, frames=FRAMES, *, provider="copilot", named=False, imported=False):
+def save_legacy_turn(store, frames=FRAMES, *, provider="copilot", named=False, imported=False, previous=False):
     chat = store.add("chat", title="Check the report")
     content = "".join(frames)
     run = store.add("run", chat_id=chat["id"], origin="watch", provider=provider, status="completed",
                     stop_reason="end_turn", summary=content[:200], finished_at=now(), review_digest="old")
+    if previous:
+        store.update("run", run["id"], watch_kind="schedule", source_run_id="source", schedule_owner_chat_id=chat["id"])
+        store.event(run["id"], {"type": "delta", "text": "Earlier output"})
+        store.event(run["id"], {"type": "status", "status": "failed", "text": "Earlier failure"})
+        if previous != "no_queue":
+            store.event(run["id"], {"type": "queued", "text": "Retry"})
+        if previous == "partial":
+            store.event(run["id"], {"type": "delta", "text": "Different output"})
     for i, text in enumerate(frames):
         store.event(run["id"], {"type": "usage", "used": 12})
         seq = store.event(run["id"], {"type": "delta", "text": text, **({"message_id": "quote"} if named else {})})
@@ -326,3 +335,77 @@ def test_repair_supersedes_only_undecided_proposals(tmp_path, fields):
             "superseded", "superseded", "approved", "rejected", "deferred"]
         assert store.get("approval", interrupted["id"]) == interrupted
         assert store.get("approval", unrelated["id"]) == unrelated
+
+
+@pytest.mark.parametrize("previous", ["retry", "no_queue", "partial", "long", "newer", "different_watch"])
+def test_repair_requires_exact_frames_within_last_scheduled_attempt(tmp_path, previous):
+    with closing(Store(tmp_path)) as store:
+        run, message = save_legacy_turn(store, previous=previous)
+        if previous == "newer":
+            store.event(run["id"], {"type": "queued", "text": "Newer attempt"})
+        if previous == "different_watch":
+            store.update("run", run["id"], watch_kind="pull_request")
+        if previous == "long":
+            # Previous activity must not exhaust the latest attempt's limit.
+            for _ in range(502):
+                store.event(run["id"], {"type": "usage", "used": 1})
+            store.event(run["id"], {"type": "queued", "text": "Retry"})
+            seqs = [store.event(run["id"], {"type": "delta", "text": text}) for text in FRAMES]
+            store.update("message", message["id"], first_event_seq=seqs[0])
+            store.event(run["id"], {"type": "status", "status": "completed", "text": run["summary"]})
+        before = store.events(run["id"])[:2]
+    with closing(Store(tmp_path)) as store:
+        assert store.events(run["id"])[:2] == before
+        expected = "failed" if previous in ("retry", "long") else "completed"
+        assert store.get("run", run["id"])["status"] == expected
+
+
+def test_completed_stale_revision_keeps_original_in_recent_responses(tmp_path):
+    with client(tmp_path, Runtime()) as http:
+        host = http.app.state.host
+        store = host.store
+        chat = post(http, "/chats")["id"]
+        watch = store.add("watch", chat_id=chat, kind="schedule", enabled=False, last_run_id="newer")
+        fields = dict(chat_id=chat, watch_id=watch["id"], watch_kind="schedule", origin="watch",
+                      source_run_id="earlier", schedule_owner_chat_id=chat, provider="copilot")
+        original = store.add("run", **fields, status="completed", finished_at=now())
+        first = store.add("message", chat_id=chat, role="assistant", run_id=original["id"], content="Original")
+        revision = store.add("run", **fields, status="running", revision_of=original["id"])
+        store.update("run", original["id"], final_message_id=first["id"], revision_run_id=revision["id"])
+        second = store.add("message", chat_id=chat, role="assistant", run_id=revision["id"], content="Revision")
+        store.update("chat", chat, latest_result_id=original["id"])
+        host.finish(revision, "completed", "Revision", final_message_id=second["id"])
+        assert store.get("chat", chat)["latest_result_id"] == original["id"]
+        assert store.get("message", second["id"])["content"] == "Revision"
+        assert [row["id"] for row in store.recent_responses()] == [first["id"]]
+
+
+def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_path, monkeypatch):
+    with client(tmp_path, CopilotRuntime()) as http:
+        host = http.app.state.host
+        launch = host.launch
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        chat = post(http, "/chats", {"provider": "copilot"})["id"]
+        watch = post(http, "/watches", {"chat_id": chat, "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1", "timezone": "UTC"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        writer = store.add("run", chat_id=chat, watch_id=watch["id"], source_run_id=job["source_run_id"],
+                           schedule_owner_chat_id=chat, assignment=job["assignment"], origin="watch",
+                           status="completed", finished_at=now(), revision_run_id=job["id"])
+        draft = store.add("message", chat_id=chat, run_id=writer["id"], role="assistant", content="Original report")
+        store.update("run", writer["id"], final_message_id=draft["id"])
+        store.update("chat", chat, latest_result_id=writer["id"])
+        revision = store.update("run", job["id"], revision_of=writer["id"], revision_reviews=[], manual_trigger=False)
+        http.portal.call(launch, revision)
+        eventually(lambda: store.get("run", job["id"]).get("finished_at"))
+        failed = store.get("run", job["id"])
+        assert failed["status"] == "failed" and failed.get("stop_reason") == "provider_error", failed["summary"]
+        assert any(row["id"] == draft["id"] for row in store.recent_responses())
+        retry = post(http, f"/runs/{job['id']}/retry")["run"]
+        assert retry["id"] == job["id"] and not retry.get("stop_reason")
+        http.portal.call(launch, retry)
+        eventually(lambda: store.get("run", job["id"]).get("finished_at"))
+        assert store.get("run", job["id"])["status"] == "completed"
+        assert store.get("chat", chat)["latest_result_id"] == job["id"]
+        assert [row["preview"] for row in store.recent_responses()] == ["Recovered."]

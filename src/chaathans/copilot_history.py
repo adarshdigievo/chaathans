@@ -5,10 +5,17 @@ import json
 from .copilot_adapter import RETRY_NOTICE, response_failure
 
 
-def _recorded_failure(store, run_id, first, content):
+def _recorded_failure(store, run_id, first, content, watch_kind):
+    # Scheduled retries reuse a run ID. Only the latest attempt can own
+    # the saved answer, and its first delta must still match the message.
+    after = 0
+    if watch_kind == "schedule":
+        after = store.db.execute("""
+            SELECT max(seq) FROM events WHERE run_id=? AND json_extract(data,'$.type')='queued'
+        """, (run_id,)).fetchone()[0] or 0
     # A notice (for example, a CI result) can arrive after the turn ended.
     # Ignore ancillary events, but never classify a partial page of history.
-    events = store.events(run_id, limit=501)
+    events = store.events(run_id, after=after, limit=501)
     if len(events) > 500:
         return None
     frames = [e for e in events if e.get("type") in ("delta", "status")]
@@ -88,7 +95,8 @@ def repair_retry_failures(store):
         # A notebook entry may have been edited since delivery. Keep the
         # result and receipt intact together until they can be reconciled.
         candidates = store.db.execute("""
-            SELECT r.id, m.id, json_extract(m.data,'$.first_event_seq'), json_extract(m.data,'$.content')
+            SELECT r.id, m.id, json_extract(m.data,'$.first_event_seq'), json_extract(m.data,'$.content'),
+                   json_extract(r.data,'$.watch_kind')
             FROM objects r JOIN objects m ON m.kind='message' AND m.id=json_extract(r.data,'$.final_message_id')
             WHERE r.kind='run' AND json_extract(r.data,'$.status')='completed'
               AND json_extract(r.data,'$.provider')='copilot' AND json_extract(r.data,'$.stop_reason')='end_turn'
@@ -103,8 +111,8 @@ def repair_retry_failures(store):
         """, (RETRY_NOTICE + "%",)).fetchall()
         revisions = []
         checkpoints = []
-        for run_id, message_id, first, content in candidates:
-            evidence = _recorded_failure(store, run_id, first, content)
+        for run_id, message_id, first, content, watch_kind in candidates:
+            evidence = _recorded_failure(store, run_id, first, content, watch_kind)
             if not evidence:
                 continue
             # The inspector and paged history expose both frames. Keep their

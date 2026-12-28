@@ -1526,7 +1526,7 @@ def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("case", ["newline", "newline_split", "tagged", "prior", "fenced_header", "fenced_early", "fenced_notice",
                                   "short_status", "partial_status", "bare_status", "held", "thought", "tool",
-                                  "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first"])
+                                  "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first", "code_tail", "code_unwrapped"])
 def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1542,6 +1542,9 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
         if case == "prior":
             session.prior_message_ids.add("old")
             chunks = [(retry, None), (header + "502 private", None), ("!", "old")]
+        elif case.startswith("code_"):
+            error = header + "502 private" if case == "code_unwrapped" else execution
+            chunks = [(retry, None), ("~~~python\n", None), ("print(1)\r\n" + error, None)]
         elif case.startswith("bundle"):
             error = header + "502 private" if case == "bundle_unwrapped" else execution
             cut = 1 if case == "bundle_first" else 40
@@ -1642,7 +1645,7 @@ def test_skill_notice_with_first_answer_line(tmp_path, quoted):
     assert [e["text"] for e in events if e["type"] == "notice"] == ([] if quoted else [warning])
 
 
-@pytest.mark.parametrize("case", ["inline", "indent", "later", "later_lf", "later_crlf", "characters", "characters_plan", "tagged_quote"])
+@pytest.mark.parametrize("case", ["inline", "indent", "later", "later_lf", "later_crlf", "characters", "characters_plan", "tagged_quote", "complete_log"])
 def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1656,6 +1659,8 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
         chunks.append(separator + "Error: Failed to get response from the AI model; retried 5 times Last error: 502 quoted")
     if case.startswith("characters"):
         chunks = list("Hi\n~~~\nError: Execution failed: example\n~~~")
+    if case == "complete_log":
+        chunks = ["~~~python\n", "print(1)\nError: Execution failed: example\n~~~"]
     if case == "tagged_quote":
         chunks = ["~~~\n", "Error: Execution failed: example", "\n~~~"]
 
@@ -1663,7 +1668,7 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
         events.append(event)
 
     async def request(*args, **kwargs):
-        for text in ([notice] if case.startswith("characters") else []) + chunks:
+        for text in ([notice] if case.startswith("characters") or case == "complete_log" else []) + chunks:
             if text == "x" and case == "characters_plan":
                 await session.notify("session/update", {"sessionId": session.id, "update": {
                     "sessionUpdate": "plan", "entries": [{"content": "Check", "status": "in_progress"}],

@@ -19,7 +19,9 @@ from .desktop_browser import DesktopBrowser
 from .desktop_notices import DesktopSounds, finding_completed, issue_file_groups
 from .desktop_terminal import DesktopTerminal
 from .preview_services import PreviewServices
-from .acp_transport import FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline
+from .acp_transport import (
+    FORM_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentResponseError, AgentStartupOffline,
+)
 from . import experiment_patterns, experiment_results, experiment_workspace, goals, initiative, provider_signin
 from .interface_extensions import appearance_patch, settings_value
 from .models import MAX_BACKGROUND_TURNS, Typography
@@ -1783,6 +1785,9 @@ class Host:
             # transcript without overwriting the newer report or unread state.
             current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
                               or bool(schedules.current_report_watch(store, finished)))
+            if not current_result and finished.get("revision_of") and status == "completed":
+                finished = store.update("run", run["id"], touch=False,
+                                        proactive_outdated="The schedule changed while this revision was running.")
             review_report_saved = details.get("review_outcome") in {"unavailable", "unconfirmed"} and details.get("final_message_id")
             if status != "completed" and not review_report_saved:
                 notice = store.add(
@@ -2904,7 +2909,8 @@ class Host:
             if self.hold_question(identifier):
                 return
             self.finish(
-                run, "failed", str(exc)[:3000] or "The provider stopped before it returned a response."
+                run, "failed", str(exc)[:3000] or "The provider stopped before it returned a response.",
+                **({"stop_reason": "provider_error"} if isinstance(exc, AgentResponseError) else {}),
             )
         finally:
             await worker_commands.close()

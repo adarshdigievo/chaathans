@@ -350,7 +350,7 @@ class Store:
                    json_extract(r.data,'$.finished_at'),
                    CASE WHEN json_extract(r.data,'$.experiment')=1 THEN r.id END,
                    CASE WHEN json_extract(r.data,'$.schedule_owner_chat_id')=c.id THEN r.id END, coalesce(m.seq,r.seq),
-                   -- Only a repaired Copilot failure lost its promotion.
+                   -- Live and repaired Copilot failures both preserve the original.
                    -- An ordinary failed revision still replaces the draft.
                    r.id, CASE WHEN json_extract(r.data,'$.provider')='copilot'
                                AND json_extract(r.data,'$.status')='failed'
