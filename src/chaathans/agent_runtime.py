@@ -1061,12 +1061,25 @@ def permission_fields(call, known_server=None):
     return values
 
 
+def bind_claude_identity(evidence, values, *, request=False):
+    """Notifications may omit authority, but a permission must repeat it."""
+    if request or "server" in values:
+        server = values.get("server")
+        if evidence.setdefault("_claude_server", server) != server:
+            return False
+    if evidence.get("_claude_server") and "name" in values:
+        name = values["name"]
+        if evidence.setdefault("_claude_tool", name) != name:
+            return False
+    return True
+
+
 def bind_codex_identity(evidence, values):
     """Keep the same native/MCP identity across notifications and approval requests."""
     # Display labels may change with progress. A qualified title, however,
     # is the server and tool name used to decide which calls are enabled.
     title = values.get("title")
-    if isinstance(title, str) and title.startswith("mcp."):
+    if isinstance(title, str) and re.fullmatch(r"mcp\.[^\s.]+\.\S+", title):
         if evidence.setdefault("_mcp_title", title) != title:
             return False
         if evidence.setdefault("_codex_mcp", True) is not True:
@@ -1711,11 +1724,12 @@ class Session:
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
-            values = permission_fields(update, evidence.get("server"))
+            values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"))
             # A call's remote identity is immutable, even across updates
             # received before the first permission request.
             if (values.pop("conflicting_identity", False)
                     or (self.provider == "codex" and not bind_codex_identity(evidence, values))
+                    or (self.provider == "claude" and not bind_claude_identity(evidence, values))
                     or any(key in values and key in evidence and evidence[key] != values[key]
                            for key in ("server", "mcp"))
                     or (evidence.get("server") and evidence.get("name") and "name" in values
@@ -1857,9 +1871,18 @@ class Session:
         tracked = self.permission_evidence.setdefault(tool_id, {})
         versions = tracked.get("_versions", {}).copy()
         before = {key: snapshot(tracked.get(key, prior.get(key))) for key in fields}
-        requested = permission_fields(call)
-        if requested.get("conflicting_identity"):
+
+        def reject_conflict():
+            # A second request can contradict a still-open first dialog.
+            self.tool_calls.setdefault(tool_id, {})["redacted"] = True
+            for recheck in tuple(tracked.get("_guards", ())):
+                recheck()
             return denied
+
+        requested = permission_fields(call)
+        if (requested.get("conflicting_identity")
+                or self.provider == "claude" and not bind_claude_identity(tracked, requested, request=True)):
+            return reject_conflict()
         # Never turn a cached remote call into a native one by omitting
         # its marker on the permission request. Require explicit authority.
         claude = ((call.get("_meta") or {}).get("claudeCode") or {}).copy()
@@ -1872,7 +1895,7 @@ class Session:
         if server and known_tool and known_tool != requested.get("name"):
             return denied
         if isinstance(params, RedactedTool) or prior.get("redacted"):
-            return denied
+            return reject_conflict()
         # Normalize the optional metadata envelope once, before applying
         # provider policies. A supplied permission marker must be boolean.
         if "_meta" in params and params["_meta"] is None:
@@ -1883,14 +1906,10 @@ class Session:
         mcp = meta.get("is_mcp_tool_approval", False)
         if self.provider == "codex":
             if "mcp" in requested and requested["mcp"] is not mcp:
-                return denied
+                return reject_conflict()
             requested["mcp"] = mcp
             if not bind_codex_identity(tracked, requested):
-                # A second request can contradict a still-open first dialog.
-                self.tool_calls.setdefault(tool_id, {})["redacted"] = True
-                for recheck in tuple(tracked.get("_guards", ())):
-                    recheck()
-                return denied
+                return reject_conflict()
         for key in ("title", "kind", "name"):
             if not requested.get(key):
                 requested.pop(key, None)
@@ -1900,6 +1919,10 @@ class Session:
         if isinstance(inline, list) and any(isinstance(c, dict) and c.get("type") == "diff" for c in inline):
             requested["content"] = inline
         expected = {**before, **{key: snapshot(value) for key, value in requested.items()}}
+        # A new request can supersede the action without an intervening tool
+        # update. Withdraw the previous dialog or queued grant before asking.
+        for recheck in tuple(tracked.get("_guards", ())):
+            recheck(expected)
         owner = self.ask
 
         def matches_evidence():
@@ -1916,9 +1939,9 @@ class Session:
         withdrawn = False
         dialog = None
 
-        def still_allowed():
+        def still_allowed(replacement=None):
             nonlocal withdrawn
-            if not withdrawn and not matches_evidence():
+            if not withdrawn and ((replacement is not None and replacement != expected) or not matches_evidence()):
                 withdrawn = True
                 if dialog is not None and dialog is not asyncio.current_task():
                     dialog.cancel(PERMISSION_WITHDRAWN)

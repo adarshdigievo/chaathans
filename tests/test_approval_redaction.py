@@ -856,3 +856,103 @@ def test_codex_mcp_title_is_bound_to_the_call(tmp_path, background, change):
             session.ask.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("change", ["denied_first", "server", "tool", "native", "qualified"])
+def test_claude_repeated_requests_preserve_mcp_identity(tmp_path, background, change):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, background, False, {
+            "mcp_servers": [{"name": "fixture", "enabled_tools": ["read"]}],
+        })
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+
+        async def request(tool, server="fixture"):
+            identity = {"toolName": tool}
+            if server:
+                identity["mcpServer"] = {"name": server}
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "options": [{"kind": "allow_once", "optionId": "ok"}],
+                "toolCall": {"toolCallId": "t", "title": "Inspect", "rawInput": {"path": "notes"},
+                             "_meta": {"claudeCode": identity}},
+            })
+
+        first = await request("write" if change == "denied_first" else "read")
+        session.ask.reset_mock()
+        tool = {"tool": "write", "qualified": "mcp__fixture__read"}.get(change, "read")
+        second = await request(tool, {"server": "other", "native": None}.get(change, "fixture"))
+        if change == "qualified":
+            assert first.still_allowed() and second.still_allowed()
+        else:
+            assert second["outcome"]["outcome"] == "cancelled"
+            session.ask.assert_not_awaited()
+            if first["outcome"]["outcome"] == "selected":
+                assert not first.still_allowed()
+
+    asyncio.run(run())
+
+
+def test_native_executable_named_mcp_is_not_a_qualified_mcp_title(tmp_path):
+    session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+    session.work = tmp_path
+    session.id = "s"
+    session.emit = AsyncMock()
+    session.ask = AsyncMock(return_value={"option": "ok"})
+    reply = asyncio.run(session.handle_request("session/request_permission", {
+        "sessionId": "s", "options": [{"kind": "allow_once", "optionId": "ok"}],
+        "toolCall": {"toolCallId": "t", "title": "mcp.exe list", "kind": "execute",
+                     "rawInput": {"command": "mcp.exe list"}},
+    }))
+    session.ask.assert_awaited_once()
+    assert reply["outcome"]["outcome"] == "selected"
+
+
+@pytest.mark.parametrize("change", ["rawInput", "locations", "content", "same"])
+@pytest.mark.parametrize("pending", [False, True])
+def test_second_permission_rechecks_the_pending_action(tmp_path, change, pending):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def ask(form):
+            entered.set()
+            await release.wait()
+            return {"option": "ok"}
+
+        session.ask = ask
+        call = {"toolCallId": "t", "kind": "edit", "rawInput": {"path": "notes"},
+                "locations": [{"path": "notes"}],
+                "content": [{"type": "diff", "path": "notes", "newText": "first"}]}
+        changed = {"rawInput": {"path": "next"}, "locations": [{"path": "next"}],
+                   "content": [{"type": "diff", "path": "notes", "newText": "second"}]}
+
+        async def request(tool):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": tool, "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        if not pending:
+            release.set()
+        first = asyncio.create_task(request(call))
+        await asyncio.wait_for(entered.wait(), 2)
+        second = asyncio.create_task(request(call if change == "same" else {**call, change: changed[change]}))
+        await asyncio.sleep(0)
+        release.set()
+        old, new = await asyncio.wait_for(asyncio.gather(first, second), 2)
+        if change == "locations":
+            # The new request names a path missing from the patch.
+            assert new["outcome"]["outcome"] == "cancelled"
+        else:
+            assert new.still_allowed()
+        if pending and change != "same":
+            assert old["outcome"]["outcome"] == "cancelled"
+        else:
+            assert old.still_allowed() == (change == "same")
+
+    asyncio.run(run())
