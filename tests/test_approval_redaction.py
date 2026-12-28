@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored",
+    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "busy_tail",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -172,6 +172,8 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
 
         async def notify(method, params):
             if params["update"]["sessionUpdate"] == "plan":
+                if paused.is_set() and change == "busy_tail":
+                    await asyncio.wait_for(sent.wait(), 2)
                 paused.set()
                 await resume.wait()
             await session.notify(method, params)
@@ -207,7 +209,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                                                    "rawInput": {"path": "other"}},
                 }}).encode() + b"\n")
             await asyncio.wait_for(ready.wait(), 3)
-            if change == "busy_reader":
+            if change in {"busy_reader", "busy_tail"}:
                 # Let the decision reach the already held lock before an
                 # unrelated notification temporarily occupies the reader.
                 await asyncio.sleep(0)
@@ -250,16 +252,26 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 if change in {"same", "changed"}:
                     update["rawInput"] = {"path": "shown" if change == "same" else "other"}
                 await session.notify("session/update", {"sessionId": "s", "update": update})
-        if change in {"slow_notice", "busy_reader"}:
+        if change == "queued_frame":
+            # The lock has woken the writer, but the reader has not resumed.
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t",
+                                               "rawInput": {"path": "other"}},
+            }}).encode() + b"\n")
+        if change in {"slow_notice", "busy_reader", "busy_tail"}:
             await asyncio.wait_for(paused.wait(), 3)
             await asyncio.sleep(0)
             await asyncio.sleep(0)
+            if change == "busy_tail":
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s", "update": {"sessionUpdate": "plan", "entries": []},
+                }}).encode() + b"\n")
             resume.set()
         await asyncio.wait_for(sent.wait(), 3)
         stream.feed_eof()
         await conn.reader
         outcome = replies[0]["result"]["outcome"]["outcome"]
-        assert outcome == ("selected" if change in {"same", "status", "matching_server", "busy_reader"} else "cancelled")
+        assert outcome == ("selected" if change in {"same", "status", "matching_server", "busy_reader", "busy_tail"} else "cancelled")
 
     asyncio.run(run())
 
@@ -520,13 +532,14 @@ def test_mixed_preview_is_bound_to_the_inline_diff(tmp_path, repeat_shown):
 
 @pytest.mark.parametrize("case", [
     "nullable", "nullable_claude", "nullable_server", "label_fallback", "cached_mcp", "late_mcp",
-    "cached_mcp_codex", "restored_preview", "pending_dialog",
+    "cached_mcp_codex", "restored_preview", "pending_dialog", "cached_mcp_codex_reset",
+    "cached_mcp_invalid", "cached_mcp_change",
 ])
 def test_permission_preserves_identity_and_withdraws_pending_dialog(tmp_path, case):
     from chaathans.acp_transport import PERMISSION_WITHDRAWN
 
     async def run():
-        provider = "codex" if case in {"cached_mcp_codex", "late_mcp", "restored_preview", "pending_dialog"} else "claude"
+        provider = "codex" if case in {"cached_mcp_codex", "cached_mcp_codex_reset", "late_mcp", "restored_preview", "pending_dialog"} else "claude"
         session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.work = session.project
         session.emit = AsyncMock()
@@ -557,14 +570,22 @@ def test_permission_preserves_identity_and_withdraws_pending_dialog(tmp_path, ca
             call["_meta"] = {"nullable": None, "nullable_claude": {"claudeCode": None},
                              "nullable_server": {"claudeCode": {"mcpServer": None}}}[case]
             await notify(_meta=call["_meta"], status="in_progress")
-        if case == "cached_mcp":
+        if case in {"cached_mcp", "cached_mcp_invalid", "cached_mcp_change"}:
             await notify(_meta={"claudeCode": {"mcpServer": {"name": "external"}, "toolName": "inspect"}})
+            if case == "cached_mcp_invalid":
+                await notify(_meta={"claudeCode": {"mcpServer": {"name": ""}}})
+            if case == "cached_mcp_change":
+                await notify(_meta={"claudeCode": {"mcpServer": {"name": "other"}}})
+                call["_meta"] = {"claudeCode": {"mcpServer": {"name": "other"}, "toolName": "inspect"}}
+                session.extensions["mcp_servers"] = [{"name": "other", "enabled_tools": ["inspect"]}]
         if provider == "codex":
             preview = [{"type": "diff", "path": "notes", "newText": "shown"}]
             call.update(kind="edit")
             await notify(content=preview)
-        if case == "cached_mcp_codex":
+        if case in {"cached_mcp_codex", "cached_mcp_codex_reset"}:
             await notify(_meta={"is_mcp_tool_call": True})
+            if case == "cached_mcp_codex_reset":
+                await notify(_meta={"is_mcp_tool_call": False})
         task = asyncio.create_task(session.handle_request("session/request_permission", request))
         if case == "pending_dialog":
             await asyncio.wait_for(asked.wait(), 2)

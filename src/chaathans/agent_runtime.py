@@ -1032,7 +1032,11 @@ def permission_fields(call):
         values["mcp"] = meta["is_mcp_tool_call"]
     if claude:
         if claude.get("mcpServer") is not None:
-            values["server"] = claude["mcpServer"].get("name")
+            server = claude["mcpServer"].get("name")
+            if not isinstance(server, str) or not server.strip():
+                values["conflicting_identity"] = True
+                return values
+            values["server"] = server
         if "toolName" in claude:
             native, reported = claude["toolName"], values.get("name")
             server = values.get("server")
@@ -1682,7 +1686,11 @@ class Session:
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
             values = permission_fields(update)
-            if values.pop("conflicting_identity", False):
+            # A call's remote identity is immutable, even across updates
+            # received before the first permission request.
+            if (values.pop("conflicting_identity", False)
+                    or any(key in values and key in evidence and evidence[key] != values[key]
+                           for key in ("server", "mcp"))):
                 self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
             if self.provider == "codex" and "content" in update:
                 # A replacement without a diff withdraws the prior preview.
@@ -1798,6 +1806,9 @@ class Session:
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
         call = params.get("toolCall", {})
         tool_id = call.get("toolCallId")
+        if self.provider == "claude" and self.background and self.extensions.get("scheduled_research") is True:
+            if not isinstance(tool_id, str) or not tool_id.strip():
+                return denied
         prior = self.tool_calls.get(tool_id, {})
 
         # notify() replaces these fields as complete JSON values. Ignore

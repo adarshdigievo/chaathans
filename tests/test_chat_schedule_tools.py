@@ -164,14 +164,18 @@ def test_claude_background_permission_only_allows_the_named_search(tmp_path):
         events.append(event)
     session.emit = record
     session.ask = lambda *args: pytest.fail("An unattended search opened a user prompt")
-    def decision(server, tool, sid="scheduled-turn"):
+    def decision(server, tool, sid="scheduled-turn", tool_id="search-1"):
         call = {"kind": "other", "_meta": {"claudeCode": {"toolName": tool, "mcpServer": {"name": server}}}}
+        if tool_id is not None:
+            call["toolCallId"] = tool_id
         return asyncio.run(session.handle("session/request_permission", {
             "sessionId": sid, "toolCall": call, "options": [
                 {"kind": "allow_once", "optionId": "once"}, {"kind": "allow_always", "optionId": "always"}],
         }))["outcome"]
 
     search = f"mcp__{server_name}__search"
+    for invalid in (None, "", "  ", 1):
+        assert decision(server_name, search, tool_id=invalid)["outcome"] == "cancelled"
     assert decision(server_name, search) == {"outcome": "selected", "optionId": "once"}
     assert decision("other", search)["outcome"] == "cancelled"
     assert decision(server_name, "future_tool")["outcome"] == "cancelled"

@@ -207,7 +207,8 @@ class Connection:
         self.elicitations = {}
         self.lock = asyncio.Lock()
         self.failure = None
-        self._reader_idle = asyncio.Event()
+        self._frames_read = self._frames_processed = 0
+        self._reader_progress = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
 
     @property
@@ -233,25 +234,32 @@ class Connection:
             message = {**message, "params": {**params, "sessionId": self._wire_session}}
         grant = message.get("result")
         guarded = permission_prompt is not None and isinstance(grant, PermissionGrant)
-        while True:
-            if guarded:
-                await self._reader_idle.wait()
+        if guarded:
+            # Snapshot the current frame and complete lines already received
+            # when the writer first reaches the lock. StreamReader has no
+            # public peek. Fail closed if its byte buffer is unavailable.
             async with self.lock:
-                # A prompt can end before the decision reaches the write lock.
-                # A later prompt may reuse the very same session.
-                expired = permission_prompt is not None and (
-                    permission_prompt is not self._prompt_response or permission_prompt.done()
-                )
-                if guarded and not expired and not self.failure and not self._reader_idle.is_set():
-                    # Another notification started while we waited for the lock.
-                    # Let the reader finish, then check both prompt and evidence.
-                    continue
-                if expired or (guarded and (self.failure or not grant.still_allowed())):
-                    message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
-                wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
-                self.process.stdin.write(wire.encode() + b"\n")
-                await self.process.stdin.drain()
-                return
+                buffer = getattr(self.process.stdout, "_buffer", None)
+                if isinstance(buffer, (bytes, bytearray)):
+                    through = self._frames_read + buffer.count(b"\n")
+                else:
+                    through = self._frames_read
+                    grant = None
+            # A mode change can itself require the writer for session/cancel.
+            # Later unrelated output must not extend the wait.
+            while self._frames_processed < through and not self.reader.done():
+                await self._reader_progress.wait()
+        async with self.lock:
+            # A prompt can end before the decision reaches the write lock.
+            # A later prompt may reuse the very same session.
+            expired = permission_prompt is not None and (
+                permission_prompt is not self._prompt_response or permission_prompt.done()
+            )
+            if expired or (guarded and (self.failure or self.reader.done() or grant is None or not grant.still_allowed())):
+                message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
+            wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
+            self.process.stdin.write(wire.encode() + b"\n")
+            await self.process.stdin.drain()
 
     @property
     def prompt_open(self):
@@ -358,13 +366,13 @@ class Connection:
     async def read(self):
         try:
             while True:
-                # Buffered readline calls complete synchronously. A waiting
-                # grant observes idle only when the reader needs more data.
-                self._reader_idle.set()
+                self._frames_processed = self._frames_read
+                self._reader_progress.set()
+                self._reader_progress.clear()
                 line = await self.process.stdout.readline()
-                self._reader_idle.clear()
                 if not line:
                     break
+                self._frames_read += 1
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
@@ -439,7 +447,7 @@ class Connection:
                 f"Could not read the ACP stream: {safe_message(exc)}"
             )
         finally:
-            self._reader_idle.set()
+            self._reader_progress.set()
             for _, result in self.pending.values():
                 if not result.done():
                     result.set_exception(
