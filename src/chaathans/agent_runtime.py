@@ -1564,8 +1564,10 @@ class Session:
         await asyncio.sleep(RETRY_ACTIVITY_DELAY)
         async with self.retry_lock:
             if self.retry_prefix and self.retry_deltas:
-                if self.retry_prefix.lstrip() == "I":
-                    # A partial notice must not become a persisted answer.
+                from . import copilot_adapter
+                if not (self.retry_prefix.startswith("Error: Execution failed: ")
+                        or copilot_adapter.truncated_retry_failure(self.retry_prefix)):
+                    # Ambiguous text can still turn out to be ordinary prose.
                     # Release live activity, retaining only the positions of
                     # boundaries and tagged text until the prefix is known.
                     pending, self.retry_deltas = self.retry_deltas, []
@@ -1933,8 +1935,7 @@ class Session:
                     # the local summary, never the untagged provider payload.
                     # Decide whether a retry line is quoted before extracting
                     # it. The closing marker may be in a later frame.
-                    if (not final_fence and (self.copilot_retrying or "\nI" in text or text.lstrip().startswith("Info:"))
-                            and copilot_adapter.pending_code_fence(text)):
+                    if not final_fence and copilot_adapter.pending_code_fence(text):
                         self.retry_fence.append(text)
                         return
                     if embedded := copilot_adapter.embedded_retry_notice(text):

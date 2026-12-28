@@ -1065,7 +1065,8 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
 
 
 @pytest.mark.parametrize("marker", ["~~~", "```", "````"])
-@pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error", "quoted_notice"])
+@pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error",
+                                 "quoted_notice", "standalone", "characters"])
 @pytest.mark.parametrize("split", [False, True])
 def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, case, split):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1073,9 +1074,10 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
     events = []
     quoted = "Error: Execution failed: example"
     prose = f"Example:\r\n{marker}text\r\n{quoted}"
-    if case == "quoted_notice":
+    quoted_log = case in {"quoted_notice", "standalone", "characters"}
+    if quoted_log:
         prose = f"{marker}text\r\nInfo: Request failed due to a transient API error. Retrying...\r\n{quoted}"
-    if case in {"closed", "after", "quoted_notice"}:
+    if case in {"closed", "after"} or quoted_log:
         prose += f"\r\n{marker}\r\nExplanation."
     if case == "mismatched":
         prose += "\r\n" + ("```" if marker.startswith("~") else "~~~")
@@ -1093,7 +1095,11 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
         parts = text.splitlines(keepends=True) if split and case != "nested_error" else [text]
         if split and case == "quoted_notice":
             parts = ["".join(parts[:2]), "".join(parts[2:])]
-        for part in ("Info: Request failed due to a transient API error. Retrying...", *parts):
+        if split and case == "characters":
+            parts = list(text)
+        if case not in {"standalone", "characters"}:
+            parts.insert(0, "Info: Request failed due to a transient API error. Retrying...")
+        for part in parts:
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
             }})
@@ -1101,12 +1107,12 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case in {"closed", "quoted_notice"}:
+    if case == "closed" or quoted_log:
         asyncio.run(session.request_prompt([]))
     else:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
-    if case in {"closed", "after", "quoted_notice"}:
+    if case in {"closed", "after"} or quoted_log:
         # A separator already streamed with the preceding prose is preserved.
         assert "".join(session.text) == prose + ("\r\n" if split and case == "after" else "")
     assert "private" not in str(events)
@@ -1268,6 +1274,45 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
     assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": [],
                       "error": [], "bundled": ["Clean answer"]}[case]
     assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("prefix", ["I", "In", "E", "Error", " Info"])
+@pytest.mark.parametrize("tagged", [False, True])
+def test_timer_keeps_ambiguous_prose_before_a_reply_boundary(tmp_path, monkeypatch, prefix, tagged):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def update(text, kind="agent_message_chunk", **fields):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, **fields,
+        }})
+
+    async def request(*args, **kwargs):
+        await update("Checking ")
+        await update(prefix)
+        await update("Thinking", "agent_thought_chunk")
+        if tagged:
+            await update("Answer", messageId="new")
+        await session.retry_timer
+        assert any(e["type"] == "reasoning" for e in events)
+        if not tagged:
+            await update("Answer")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    deltas = [event for event in events if event["type"] == "delta"]
+    assert [event["text"] for event in deltas] == ["Checking ", prefix, "Answer"]
+    assert not deltas[1].get("new_message") and deltas[2].get("new_message")
+    assert "".join(session.text) == "Answer"
 
 
 @pytest.mark.parametrize("pause", ["none", "partial", "thought", "late"])
