@@ -51,7 +51,7 @@ def observe_tool(update, session_id, terminals):
     content = update.get("content")
     if content is not None:
         event["result"] = safe_message(json.dumps(omit_image_data(content), ensure_ascii=False))
-    meta = update.get("_meta") or {}
+    meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
     info = meta.get("terminal_info") or {}
     delta = meta.get("terminal_output_delta") or meta.get("terminal_output") or {}
     exit_info = meta.get("terminal_exit") or {}

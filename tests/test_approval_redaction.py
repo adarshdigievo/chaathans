@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server", "slow_notice",
+    "location", "server", "name", "matching_server", "slow_notice", "busy_reader",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -207,6 +207,14 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                                                    "rawInput": {"path": "other"}},
                 }}).encode() + b"\n")
             await asyncio.wait_for(ready.wait(), 3)
+            if change == "busy_reader":
+                # Let the decision reach the already held lock before an
+                # unrelated notification temporarily occupies the reader.
+                await asyncio.sleep(0)
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s", "update": {"sessionUpdate": "plan", "entries": []},
+                }}).encode() + b"\n")
+                await asyncio.wait_for(paused.wait(), 3)
             if change == "wider":
                 session.reported_permission = "acceptEdits"
             else:
@@ -227,7 +235,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 if change in {"same", "changed"}:
                     update["rawInput"] = {"path": "shown" if change == "same" else "other"}
                 await session.notify("session/update", {"sessionId": "s", "update": update})
-        if change == "slow_notice":
+        if change in {"slow_notice", "busy_reader"}:
             await asyncio.wait_for(paused.wait(), 3)
             await asyncio.sleep(0)
             await asyncio.sleep(0)
@@ -236,7 +244,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         stream.feed_eof()
         await conn.reader
         outcome = replies[0]["result"]["outcome"]["outcome"]
-        assert outcome == ("selected" if change in {"same", "status", "matching_server"} else "cancelled")
+        assert outcome == ("selected" if change in {"same", "status", "matching_server", "busy_reader"} else "cancelled")
 
     asyncio.run(run())
 
@@ -402,7 +410,9 @@ def test_permission_label_is_independent_of_decision_fields(secret, changed):
         assert clean["options"] == [{"kind": "allow_once", "optionId": "choice", "name": "[redacted] once"}]
 
 
-@pytest.mark.parametrize("change", ["server", "input", "tool", "status"])
+@pytest.mark.parametrize("change", [
+    "server", "input", "tool", "status", "conflicting_request", "conflicting_update", "qualified",
+])
 def test_scheduled_search_rechecks_evidence_without_owner_tools(tmp_path, change):
     from chaathans import serpapi_plugin
 
@@ -415,17 +425,79 @@ def test_scheduled_search_rechecks_evidence_without_owner_tools(tmp_path, change
         session.emit = AsyncMock()
         identity = {"toolName": "search", "mcpServer": {"name": serpapi_plugin.NAME}}
         call = {"toolCallId": "t", "rawInput": {"query": "fixture"}, "_meta": {"claudeCode": identity}}
+        if change == "conflicting_request":
+            call["name"] = "search"
+            identity["toolName"] = "other"
+        elif change == "qualified":
+            call["name"] = f"mcp__{serpapi_plugin.NAME}__search"
         grant = await session.handle_request("session/request_permission", {
             "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
         })
+        if change == "conflicting_request":
+            assert grant["outcome"]["outcome"] == "cancelled"
+            return
         assert grant.still_allowed()
         update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
+        if change == "conflicting_update":
+            update.update(name="other", _meta={"claudeCode": identity})
         if change == "input":
             update["rawInput"] = {"query": "changed"}
         elif change in {"server", "tool"}:
             field = {"toolName": "other"} if change == "tool" else {"mcpServer": {"name": "other"}}
             update["_meta"] = {"claudeCode": field}
         await session.notify("session/update", {"sessionId": "s", "update": update})
-        assert grant.still_allowed() == (change == "status")
+        assert grant.still_allowed() == (change in {"status", "qualified"})
+
+    asyncio.run(run())
+
+
+def test_redacted_null_still_withdraws_permission_evidence():
+    message = {"method": "session/update", "params": {"sessionId": "s", "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "t", "rawInput": None,
+    }}}
+    assert isinstance(redact_payload(message, "params", None, "raw")["update"], RedactedTool)
+
+
+@pytest.mark.parametrize("meta", ["other", {"claudeCode": 2}, {"claudeCode": {"mcpServer": "server"}}])
+def test_malformed_metadata_does_not_stop_tool_updates(tmp_path, meta):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        session.id = "s"
+        session.emit = AsyncMock()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "_meta": meta, "status": "in_progress",
+        }})
+        session.emit.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("repeat_shown", [False, True])
+def test_mixed_preview_is_bound_to_the_inline_diff(tmp_path, repeat_shown):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = session.project
+        session.id = "s"
+        session.emit = AsyncMock()
+        cached = [{"type": "diff", "path": "notes", "newText": "cached"}]
+        inline = [{"type": "text", "text": "Description"}, {**cached[0], "newText": "shown"}]
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "t", "kind": "edit", "content": cached,
+        }})
+
+        async def approve(form):
+            assert "shown" in str(form) and "cached" not in str(form)
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "content": inline if repeat_shown else cached,
+            }})
+            return {"option": "ok"}
+
+        session.ask = AsyncMock(side_effect=approve)
+        reply = await session.handle_request("session/request_permission", {
+            "sessionId": "s", "toolCall": {"toolCallId": "t", "kind": "edit", "content": inline},
+            "options": [{"optionId": "ok", "kind": "allow_once"}],
+        })
+        session.ask.assert_awaited_once()
+        assert reply["outcome"]["outcome"] == ("selected" if repeat_shown else "cancelled")
 
     asyncio.run(run())

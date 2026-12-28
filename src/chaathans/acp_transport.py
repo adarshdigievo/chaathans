@@ -135,7 +135,8 @@ def redact_payload(message, field, request_method, secret):
             clean["sessionUpdate"] = kind
             clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
             fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content", "locations")
-            if isinstance(update, RedactedTool) or any(clean.get(k) != update.get(k) for k in fields):
+            missing = object()
+            if isinstance(update, RedactedTool) or any(clean.get(k, missing) != update.get(k, missing) for k in fields):
                 clean = RedactedTool(clean)
             return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
         if kind in ("config_option_update", "current_mode_update"):
@@ -230,20 +231,27 @@ class Connection:
         if (self.session_id_redacted and isinstance(params, dict)
                 and params.get("sessionId") == self._local_session):
             message = {**message, "params": {**params, "sessionId": self._wire_session}}
-        async with self.lock:
-            # A prompt can end while a decision awaits the owner, a URL check
-            # or the write lock. A later prompt may reuse the very same session.
-            grant = message.get("result")
-            if permission_prompt is not None and (
-                permission_prompt is not self._prompt_response or permission_prompt.done()
-                or (isinstance(grant, PermissionGrant) and (
-                    self.failure or not self._reader_idle.is_set() or not grant.still_allowed()
-                ))
-            ):
-                message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
-            wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
-            self.process.stdin.write(wire.encode() + b"\n")
-            await self.process.stdin.drain()
+        grant = message.get("result")
+        guarded = permission_prompt is not None and isinstance(grant, PermissionGrant)
+        while True:
+            if guarded:
+                await self._reader_idle.wait()
+            async with self.lock:
+                # A prompt can end before the decision reaches the write lock.
+                # A later prompt may reuse the very same session.
+                expired = permission_prompt is not None and (
+                    permission_prompt is not self._prompt_response or permission_prompt.done()
+                )
+                if guarded and not expired and not self.failure and not self._reader_idle.is_set():
+                    # Another notification started while we waited for the lock.
+                    # Let the reader finish, then check both prompt and evidence.
+                    continue
+                if expired or (guarded and (self.failure or not grant.still_allowed())):
+                    message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
+                wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
+                self.process.stdin.write(wire.encode() + b"\n")
+                await self.process.stdin.drain()
+                return
 
     @property
     def prompt_open(self):
@@ -315,11 +323,6 @@ class Connection:
                 identifier = message["id"]
                 if type(identifier) in (int, str) and self.elicitations.get(identifier) is asyncio.current_task():
                     self.elicitations.pop(identifier)
-            if isinstance(result, PermissionGrant):
-                # A slow host notification may precede buffered evidence.
-                # Wait outside the writer lock, then recheck under it in send().
-                while not self._reader_idle.is_set():
-                    await self._reader_idle.wait()
             await self.send({"id": message["id"], "result": result}, permission_prompt=permission_prompt)
         except (KeyError, ValueError):
             await self.send(

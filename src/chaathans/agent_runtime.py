@@ -1015,13 +1015,26 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
 def permission_fields(call):
     """Values supplied by this frame, excluding progress and display metadata."""
     values = {k: call[k] for k in ("title", "rawInput", "kind", "name", "locations") if k in call}
-    meta = call.get("_meta") or {}
-    if "claudeCode" in meta:
-        claude = meta["claudeCode"] or {}
-        if "toolName" in claude:
-            values["name"] = claude["toolName"]
+    meta = call.get("_meta", {})
+    claude = meta.get("claudeCode", {}) if isinstance(meta, dict) else None
+    if not isinstance(claude, dict) or not isinstance(claude.get("mcpServer", {}), dict):
+        # Extension data must not abort the reader or authorize a tool with
+        # ambiguous identity. Continue delivering the progress notification.
+        values["conflicting_identity"] = True
+        return values
+    if claude:
         if "mcpServer" in claude:
-            values["server"] = (claude["mcpServer"] or {}).get("name")
+            values["server"] = claude["mcpServer"].get("name")
+        if "toolName" in claude:
+            native, reported = claude["toolName"], values.get("name")
+            server = values.get("server")
+            # Claude can use a qualified MCP name in just one of the two
+            # fields. Reject contradictions before either name drives policy.
+            if reported and native != reported and not (
+                server and native and (reported == f"mcp__{server}__{native}" or native == f"mcp__{server}__{reported}")
+            ):
+                values["conflicting_identity"] = True
+            values["name"] = native
     return values
 
 
@@ -1655,6 +1668,8 @@ class Session:
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(update["toolCallId"], {})
             values = permission_fields(update)
+            if values.pop("conflicting_identity", False):
+                self.tool_calls.setdefault(update["toolCallId"], {})["redacted"] = True
             if self.provider == "codex" and "content" in update:
                 # A replacement without a diff withdraws the prior preview.
                 # A status-only update omits content and keeps it intact.
@@ -1779,13 +1794,15 @@ class Session:
         versions = tracked.get("_versions", {}).copy()
         before = {key: snapshot(tracked.get(key, prior.get(key))) for key in fields}
         requested = permission_fields(call)
+        if requested.get("conflicting_identity"):
+            return denied
         for key in ("title", "kind", "name"):
             if not requested.get(key):
                 requested.pop(key, None)
         # An empty or non-diff request falls back to the cached preview.
         # Only a supplied patch can also authorize a matching late update.
         inline = call.get("content")
-        if isinstance(inline, list) and inline and all(isinstance(c, dict) and c.get("type") == "diff" for c in inline):
+        if isinstance(inline, list) and any(isinstance(c, dict) and c.get("type") == "diff" for c in inline):
             requested["content"] = inline
         expected = {**before, **{key: snapshot(value) for key, value in requested.items()}}
         owner = self.ask
