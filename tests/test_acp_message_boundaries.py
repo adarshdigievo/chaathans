@@ -175,7 +175,8 @@ def test_activity_page_recovers_only_exact_legacy_message_parts(tmp_path, named)
     "cancelled", "tool", "thought", "late_before", "late_after", "blank_before", "blank_after",
     "current_before", "current_after", "current_after_tool", "current_after_thought", "recovery",
     "prior_thought", "late_then_answer", "new_id", "indent_id", "indent_id_untagged", "indent_id_error",
-    "late_mid_header", "plan_mid_header", "partial_tagged", "partial_untagged",
+    "late_mid_header", "plan_mid_header", "thought_mid_header", "tool_mid_header",
+    "partial_tagged", "partial_untagged",
 ])
 def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -206,9 +207,13 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
         if case == "prior_thought":
             await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
         header = "Error: Failed to get response from the AI model; retried 5 times "
-        if case in {"late_mid_header", "plan_mid_header"}:
+        if case.endswith("_mid_header"):
             await chunk(header)
-            if case == "late_mid_header":
+            if case == "thought_mid_header":
+                await update("agent_thought_chunk", content={"type": "text", "text": "Thinking"})
+            elif case == "tool_mid_header":
+                await update("tool_call", toolCallId="tool", title="Read file", kind="read")
+            elif case == "late_mid_header":
                 await chunk("!", "a")
             else:
                 await update("plan", entries=[])
@@ -219,7 +224,8 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
             if case == "indent_id_error":
                 await chunk(header + "Last error: 502 private")
             else:
-                await chunk("Clean answer", "c" if case == "indent_id" else None)
+                await chunk("Clean answer" if case == "indent_id" else " more private detail",
+                            "c" if case == "indent_id" else None)
         if case == "prior_thought":
             await chunk(" more private detail")
         if case == "new_id":
@@ -245,7 +251,8 @@ def test_copilot_pending_failure_respects_message_boundaries(tmp_path, case):
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     if case.startswith(("blank", "current")) or case in {
         "late_before", "late_after", "recovery", "prior_thought", "late_mid_header", "plan_mid_header",
-        "partial_tagged", "partial_untagged", "indent_id_error",
+        "partial_tagged", "partial_untagged", "indent_id_error", "indent_id_untagged",
+        "thought_mid_header", "tool_mid_header",
     }:
         with pytest.raises(AgentError, match="HTTP 502"):
             asyncio.run(session.request_prompt([]))
@@ -302,6 +309,8 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
 
     async def run():
         await attempt((notice, "    ", failure.split("Last error:")[0]), recover=True)
+        await attempt((notice + "\n" + failure,))
+        await attempt((notice[:10], notice[10:] + "\r\n" + failure[:23], failure[23:]))
         for i in range(1, len(notice)):
             await attempt((notice[:i], notice[i:], failure))
         for diagnostic in (failure, failure.replace("times Last", "times (total retry wait time: 14.65 seconds) Last")):

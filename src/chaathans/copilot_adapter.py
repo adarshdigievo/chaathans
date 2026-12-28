@@ -72,11 +72,21 @@ def retry_failure_prefix(text):
     return False
 
 
+def bundled_failure(text):
+    """One untagged frame can contain both the retry notice and an error line."""
+    first, _, rest = text.lstrip().partition("\n")
+    if first.rstrip() == RETRY_NOTICE and rest.strip() and (
+        retry_failure_prefix(rest) or response_failure(rest) or rest.startswith("Error: Execution failed: ")
+    ):
+        return rest
+    return None
+
+
 def diagnostic_start(text, retrying):
     """A held fragment of prose must not mask a fresh provider frame."""
     part = text.lstrip()
     return bool(part) and (
-        RETRY_NOTICE.startswith(part) or is_notice(text)
+        RETRY_NOTICE.startswith(part) or is_notice(text) or bundled_failure(text) is not None
         or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
         or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
     )
