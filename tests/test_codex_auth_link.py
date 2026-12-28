@@ -44,6 +44,23 @@ def test_open_session_sees_a_new_sign_in(tmp_path, account):
 
 
 @windows
+@pytest.mark.parametrize("reopen", [False, True])
+def test_legacy_hard_link_blocks_refresh_even_in_a_new_session(tmp_path, account, reopen):
+    legacy = tmp_path / ("session" if reopen else "old") / "codex" / "auth.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.hardlink_to(account)
+    with pytest.raises(agent_runtime.AgentError, match="hard link"):
+        open_session(tmp_path)
+    assert account.stat().st_nlink == 2 and legacy.samefile(account)
+    # Simulate a fresh account sign-in without changing any old session files.
+    account.unlink()
+    account.write_text("second sign-in")
+    session = open_session(tmp_path)
+    assert session.is_symlink() and session.samefile(account)
+    assert account.stat().st_nlink == 1 and session.read_text() == "second sign-in"
+
+
+@windows
 def test_reopening_a_session_follows_a_moved_account_file(tmp_path, account, monkeypatch):
     open_session(tmp_path)
     moved = tmp_path / "moved" / "auth.json"

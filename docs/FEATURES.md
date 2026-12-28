@@ -16,6 +16,8 @@ Look for the installer for your system on [GitHub Releases](https://github.com/a
 
 To use Codex on Windows, turn on **Developer Mode** in Windows Settings. Chaathans needs it to share your Codex sign-in with each session.
 
+If Chaathans reports a hard link after an upgrade, close other Codex sessions, sign out of Codex and sign in again. Older sessions can keep a hard link to the account file, which prevents Codex from saving a refreshed sign-in. Chaathans leaves those files in place and checks the account again when you retry.
+
 Open **Settings → Updates** to compare your desktop version with the latest stable GitHub release. When **Update and restart** is available, Chaathans waits for work to finish and backs up your workspace before restarting. Close any open terminals to let it continue. Other builds offer a verified installer or a link to the release. Microsoft Store installations update through the Store.
 
 Launch the desktop app with `--background` to start its watches without opening the workspace window. On macOS, use `open -gj -a Chaathans --args --background`. Open Chaathans normally when you want to see the results.

@@ -779,6 +779,13 @@ def prepare(
         auth = home / "auth.json"
         source_auth = codex_auth_file().absolute()
         if os.name == "nt" and source_auth.is_file():
+            # A legacy session can keep even a new session's target multiply
+            # linked. Do not let Codex spend a refresh token it cannot save.
+            if source_auth.stat().st_nlink > 1:
+                raise AgentError(
+                    "The Codex sign-in still has a hard link. Close other Codex sessions, "
+                    "sign out of Codex and sign in again, then retry."
+                )
             if not auth.exists() or not auth.samefile(source_auth):
                 # Codex refuses to save refreshed credentials while its account file has
                 # a hard link, and a copy would go stale because refresh tokens work once.
