@@ -60,7 +60,6 @@ def test_legacy_hard_link_blocks_refresh_even_in_a_new_session(tmp_path, account
     assert account.stat().st_nlink == 1 and session.read_text() == "second sign-in"
 
 
-@windows
 def test_reopening_a_session_follows_a_moved_account_file(tmp_path, account, monkeypatch):
     open_session(tmp_path)
     moved = tmp_path / "moved" / "auth.json"
@@ -68,6 +67,63 @@ def test_reopening_a_session_follows_a_moved_account_file(tmp_path, account, mon
     account.replace(moved)
     monkeypatch.setenv("CODEX_HOME", str(moved.parent))
     assert open_session(tmp_path).samefile(moved)
+
+
+def test_reopening_a_session_uses_the_selected_account(tmp_path, account, monkeypatch):
+    open_session(tmp_path)
+    selected = tmp_path / "Profil été" / "auth.json"
+    selected.parent.mkdir()
+    selected.write_text("selected sign-in")
+    monkeypatch.setenv("CODEX_HOME", str(selected.parent))
+    session = open_session(tmp_path)
+    assert session.is_symlink() and session.samefile(selected)
+    assert session.read_text() == "selected sign-in"
+    assert account.read_text() == "first sign-in"
+    assert selected.stat().st_nlink == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix sessions can link to a pending sign-in.")
+def test_reopening_a_session_waits_for_the_selected_sign_in(tmp_path, account, monkeypatch):
+    open_session(tmp_path)
+    selected = tmp_path / "new" / "auth.json"
+    selected.parent.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(selected.parent))
+    session = open_session(tmp_path)
+    assert session.is_symlink() and not session.exists()
+    selected.write_text("new sign-in")
+    assert session.read_text() == "new sign-in"
+    assert account.read_text() == "first sign-in"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows migrates legacy session files.")
+def test_reopening_preserves_a_regular_session_file(tmp_path, account):
+    session = tmp_path / "session" / "codex" / "auth.json"
+    session.parent.mkdir(parents=True)
+    session.write_text("session sign-in")
+    assert open_session(tmp_path).read_text() == "session sign-in"
+    assert not session.is_symlink()
+    assert account.read_text() == "first sign-in"
+
+
+def test_failed_account_switch_preserves_the_previous_link(tmp_path, account, monkeypatch):
+    session = open_session(tmp_path)
+    selected = tmp_path / "new" / "auth.json"
+    selected.parent.mkdir()
+    selected.write_text("new sign-in")
+    monkeypatch.setenv("CODEX_HOME", str(selected.parent))
+
+    symlink = os.symlink
+
+    def refuse(source, *args, **kwargs):
+        if os.fspath(source) == str(selected):
+            raise PermissionError(13, "Permission denied")
+        return symlink(source, *args, **kwargs)
+
+    monkeypatch.setattr(os, "symlink", refuse)
+    with pytest.raises(agent_runtime.AgentError, match="Could not share your Codex sign-in"):
+        open_session(tmp_path)
+    assert session.samefile(account)
+    assert selected.read_text() == "new sign-in"
 
 
 @windows
