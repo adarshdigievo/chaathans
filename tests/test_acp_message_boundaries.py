@@ -1107,15 +1107,57 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case == "closed" or quoted_log:
+    # A provider error in its own untagged frame outranks a quotation,
+    # even when a closing marker follows. One-frame examples stay intact.
+    separate_error = split and case in {"closed", "after", "standalone", "quoted_notice"}
+    if (case == "closed" or quoted_log) and not separate_error:
         asyncio.run(session.request_prompt([]))
     else:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
-    if case in {"closed", "after"} or quoted_log:
+    if separate_error:
+        assert quoted not in str(events)
+        assert quoted not in "".join(session.text)
+    elif case in {"closed", "after"} or quoted_log:
         # A separator already streamed with the preceding prose is preserved.
         assert "".join(session.text) == prose + ("\r\n" if split and case == "after" else "")
     assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("prefix", ["", "\n", "\r\n"])
+@pytest.mark.parametrize("mode", ["alone", "notice", "leading_newline", "with_closer", "split_header"])
+@pytest.mark.parametrize("error", ["Error: Execution failed: private",
+                                   "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"])
+def test_separate_provider_error_wins_over_a_later_closing_fence(tmp_path, prefix, mode, error):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        chunks = ["~~~python\nprint(1)" + prefix]
+        if mode == "notice":
+            chunks.append("Info: Request failed due to a transient API error. Retrying...")
+        if mode == "with_closer":
+            chunks.append(error + "\n~~~")
+        elif mode == "split_header":
+            chunks.extend([error[:12], error[12:], "\n~~~"])
+        else:
+            chunks.extend([("\n" if mode == "leading_newline" else "") + error, "\n~~~"])
+        for part in chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="Copilot"):
+        asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events)
+    assert "private" not in "".join(session.text)
 
 
 @pytest.mark.parametrize("tail", [

@@ -185,6 +185,19 @@ def retry_frames(chunks):
             start = end
 
 
+def fenced_diagnostic(text):
+    """Keep standalone retry frames separate even when a quotation is unfinished."""
+    part = text.lstrip()
+    if is_retry_notice(part.partition("\n")[0]):
+        return True
+    # Require a distinct error header so character-by-character quotations
+    # stay intact, while a split provider header can still be completed.
+    return part.startswith("Error: ") and (
+        part.startswith("Error: Execution failed: ") or retry_failure_prefix(part)
+        or truncated_retry_failure(part) or response_failure(part) is not None
+    )
+
+
 def pending_code_fence(text):
     if "`" not in text and "~" not in text:
         return False

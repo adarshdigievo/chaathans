@@ -1818,14 +1818,20 @@ class Session:
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
                 if self.retry_fence and not named:
-                    self.retry_fence.append(text)
-                    self.record_progress()
-                    if "`" not in text and "~" not in text:
-                        return
                     from . import copilot_adapter
-                    if not copilot_adapter.pending_code_fence("".join(self.retry_fence)):
+                    # A separate provider frame takes precedence over an open
+                    # quotation. A later closing fence cannot make it public.
+                    if copilot_adapter.fenced_diagnostic(text):
                         await self.flush_retry_fence()
-                    return
+                        self.copilot_retrying = True
+                        text = text.lstrip()
+                        final_fence = True
+                    else:
+                        self.retry_fence.append(text)
+                        self.record_progress()
+                        if ("`" in text or "~" in text) and not copilot_adapter.pending_code_fence("".join(self.retry_fence)):
+                            await self.flush_retry_fence()
+                        return
                 if (not named and self.pending_retry_error
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new
