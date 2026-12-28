@@ -89,7 +89,7 @@
   & .chat-view .composer textarea { min-height: 38px; }
   & .chat-view .composer { padding: 10px 12px; }
 
-  @media (hover: hover) and (pointer: fine) {
+  @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
     & :is(.ordered-list-heading .side-heading, .project-row):not(:hover,:focus-within) > .icon:not([aria-pressed=true],[aria-expanded=true]),
     & .side-row:not(:hover,:focus-within) kbd,
     & .open-projects:not(:hover,:focus-within) .close-project-tab,
@@ -103,11 +103,11 @@
     & .project-row:is(:hover,:focus-within) .disclosure svg:first-child { display: block; }
     & .project-row:is(:hover,:focus-within) .disclosure svg:last-child { display: none; }
   }
-  @media (pointer: coarse), (hover: none) {
+  @media (pointer: coarse), (hover: none), (any-pointer: coarse) {
     & .sidebar { --row-height: 44px; }
     & .sidebar .project-group { --folder-toggle-width: 44px; }
-    & .sidebar :is(.project-row .icon,.side-heading > .icon,.disclosure) { min-height: 44px; width: 44px; }
+    & .sidebar :is(.project-row .icon,.side-heading > .icon,.disclosure) { min-height: 44px; min-width: 44px; width: 44px; }
     & .sidebar .project-group .thread { padding-inline-start: 36px; }
-    & .response-actions .chat-action { height: 44px; }
+    & .response-actions .chat-action { height: 44px; min-height: 44px; }
   }
 }

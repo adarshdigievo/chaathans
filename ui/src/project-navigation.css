@@ -58,7 +58,7 @@
 .open-project [role=tab] span { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .open-projects > .close-project-tab { grid-row:1; justify-self:end; width:var(--close-tab-width,24px); min-height:30px; padding:4px; color:var(--muted); }
 .close-project-tab svg { width:12px; height:12px; }
-@media (max-width:719px), (pointer:coarse) {
+@media (max-width:719px) {
   .open-projects { padding:2px 5px; --close-tab-width:34px; }
   .open-project button,.open-projects > .close-project-tab { min-height:40px; }
 }
@@ -119,7 +119,9 @@
 .watch-starters { display:flex; flex-wrap:wrap; gap:6px; margin-block:10px; }
 .watch-starters button { gap:6px; }
 .watch-starters svg { width:14px; height:14px; color:var(--muted); }
-@media (pointer:coarse) {
+@media (pointer:coarse), (hover:none), (any-pointer:coarse) {
+  .open-projects { padding:2px 5px; --close-tab-width:44px; }
+  .open-project button,.open-projects > .close-project-tab { min-height:44px; }
   .sidebar .project-group { --folder-toggle-width:44px; }
 }
 @media (forced-colors:active) {

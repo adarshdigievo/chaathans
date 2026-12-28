@@ -6872,7 +6872,7 @@ test.describe("sidebar chat actions on touch screens",()=>{
     await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
   });
 
-  test("a primary mouse leaves the touchscreen's actions and history dots tappable",async({page,workspace})=>{
+  test("Compact mode keeps the touchscreen's actions and history dots tappable with a primary mouse",async({page,workspace})=>{
     // Playwright's touch emulation makes touch primary. Simulate a laptop's
     // mouse as primary while keeping the real emulated any-pointer and taps.
     await page.addInitScript(()=>{
@@ -6881,25 +6881,50 @@ test.describe("sidebar chat actions on touch screens",()=>{
         .replace(/\((pointer:\s*coarse|hover:\s*none)\)/g,"(width:0px)");
       const media = window.matchMedia.bind(window);
       window.matchMedia = query=>media(hybrid(query));
-      window.addEventListener("load",()=>{
-        for (const sheet of document.styleSheets) for (const rule of sheet.cssRules) {
+      function simulateMouse(rules:CSSRuleList) {
+        for (const rule of rules) {
           if (rule instanceof CSSMediaRule) rule.media.mediaText = hybrid(rule.media.mediaText);
+          if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList) simulateMouse(rule.cssRules);
         }
+      }
+      window.addEventListener("load",()=>{
+        for (const sheet of document.styleSheets) simulateMouse(sheet.cssRules);
       });
     });
     await page.goto(workspace.url);
     const host = new URL(page.url()).origin;
-    const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Hybrid history"}})).json();
+    await page.request.patch(host+"/api/preferences",{data:{interface_density:"compact"}});
+    const path = join(workspace.dir,"Hybrid project");
+    await mkdir(path);
+    const project = await (await page.request.post(host+"/api/projects",{data:{path}})).json();
+    const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Hybrid history",project_id:project.id}})).json();
     const messages = Array.from({length:150},(_,i)=>({
-      id:"hybrid-"+i, role:"user", created_at:new Date(1700000000000+i*1000).toISOString(), content:"Review item "+i,
+      id:"hybrid-"+i, role:i===149 ? "assistant" : "user",
+      created_at:new Date(1700000000000+i*1000).toISOString(), content:"Review item "+i,
     }));
     await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,messages,runs:[]}}));
     await page.goto(host+"/#/chat?id="+chat.id);
     await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-density","compact");
+    const add = page.getByRole("button",{name:"New chat in Hybrid project"});
+    const close = page.getByRole("button",{name:"Close tab for Hybrid project"});
     const actions = page.getByRole("button",{name:"Chat actions for Hybrid history",exact:true});
-    await expect(actions).toHaveCSS("opacity","1");
-    await expect(actions).toHaveCSS("pointer-events","auto");
-    expect((await actions.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    const copy = page.locator('[data-message-id="hybrid-148"]').getByRole("button",{name:"Copy message"});
+    const response = page.getByRole("group",{name:"Response actions"});
+    const quote = response.getByRole("button",{name:"Quote in reply"});
+    await response.scrollIntoViewIfNeeded();
+    await expect(response).toBeInViewport();
+    for (const target of [add,close,actions,copy,response]) {
+      const label = await target.getAttribute("aria-label");
+      expect.soft(await target.evaluate(el=>getComputedStyle(el).opacity),label!).toBe("1");
+      expect.soft(await target.evaluate(el=>getComputedStyle(el).pointerEvents),label!).toBe("auto");
+    }
+    for (const button of [add,close,actions,copy,quote]) {
+      const box = (await button.boundingBox())!;
+      expect.soft(Math.min(box.width,box.height),(await button.getAttribute("aria-label"))!).toBeGreaterThanOrEqual(44);
+    }
+    await quote.tap({timeout:5000});
+    await expect(page.getByRole("textbox",{name:"Message",exact:true})).toHaveValue(/> Review item 149/);
     await actions.tap();
     await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
     await page.keyboard.press("Escape");
@@ -6910,6 +6935,10 @@ test.describe("sidebar chat actions on touch screens",()=>{
     expect((await dots.count()) * 44 + 16).toBeLessThanOrEqual((await nav.boundingBox())!.height);
     await dots.first().tap();
     await expect(page.locator('[data-message-id="hybrid-0"]')).toBeInViewport();
+    await close.tap();
+    await expect(close).toHaveCount(0);
+    await add.tap();
+    await expect(page).toHaveURL(/#\/new\?project=/);
   });
 });
 

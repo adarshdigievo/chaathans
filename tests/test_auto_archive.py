@@ -292,6 +292,43 @@ def test_inbox_url_and_live_copilot_link_override_old_history(tmp_path, monkeypa
         assert [c["title"] for c in http.get("/api/auto-archive").json()] == ["acme/api"]
 
 
+@pytest.mark.parametrize("case", ["workspace", "repository", "both_context_links", "workspace_url", "context_url"])
+def test_retention_never_hides_an_unverified_second_or_partial_copilot_pr(tmp_path, monkeypatch, copilot_index, case):
+    session = str(uuid4())
+    incomplete = "https://github.com/acme/api/pull/9"
+    created = case in ("workspace", "repository")
+    copilot_index.execute("INSERT INTO workspaces VALUES ('w', ?, ?, ?, ?, ?, ?, NULL)", (
+        session, "acme/api" if created else None, 8 if created else None,
+        incomplete if case == "workspace_url" else None,
+        "acme/api" if case == "workspace" else None, 9 if case == "workspace" else None,
+    ))
+    if case in ("repository", "both_context_links", "context_url"):
+        copilot_index.execute("INSERT INTO workspace_repo_contexts VALUES ('w', 'acme/api', ?, ?, NULL, ?)", (
+            8 if case == "both_context_links" else None, 9 if case != "context_url" else None,
+            incomplete if case == "context_url" else None,
+        ))
+    calls = []
+
+    def read(path):
+        calls.append(path)
+        assert path.endswith("/pulls/8")
+        return {"number": 8, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": "https://github.com/acme/api/pull/8"}, {}
+
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True, "merged": True}}).raise_for_status()
+        chat = store.add("chat", title="Imported", archived=False, created_at=earlier(50),
+                         native_import={"provider": "copilot", "session_id": session, "last_activity_at": earlier(50)})
+        assert http.get("/api/auto-archive?details=true").json() == {"matches": [], "incomplete": False}
+        assert post(http, "/auto-archive", [chat["id"]]) == {"archived": 0}
+        for rule in ("inactive", "merged"):
+            store.set_setting("archive-checked-" + rule, earlier(2))
+        asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert not calls and not store.get("chat", chat["id"])["archived"]
+
+
 def test_relinked_copilot_workspace_during_final_batch_stays_open(tmp_path, monkeypatch):
     import sqlite3
     from contextlib import closing
@@ -340,6 +377,9 @@ def test_locked_initial_copilot_read_retries_only_possible_rules(tmp_path, monke
     if rule == "merged":
         source["pull_request"] = {"repository": "acme/api", "number": 8}
         copilot_index.execute("UPDATE workspaces SET created_pr_repo_full_name='acme/api', created_pr_number=8")
+    # A matching context is the same PR. A plain repository has no link.
+    copilot_index.execute("INSERT INTO workspace_repo_contexts(workspace_id, repo_full_name, source_pr_number) "
+                          "VALUES ('w', 'Acme/API', ?)", (8 if rule == "merged" else None,))
 
     def read(path):
         assert rule == "merged" and path.endswith("/pulls/8")

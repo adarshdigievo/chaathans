@@ -185,7 +185,7 @@ def live_links(chats, projects):
             continue
         ref = None
         if source.get("provider") == "copilot":
-            ref = native_pull_requests.imported_pull_request(source, require_current=True, unavailable=CACHE_UNAVAILABLE)
+            ref = native_pull_requests.imported_pull_request(source, for_retention=True, unavailable=CACHE_UNAVAILABLE)
             if ref is CACHE_UNAVAILABLE:
                 unavailable.add(chat["id"])
                 # Check whether an unlinked workspace could qualify by inactivity.
