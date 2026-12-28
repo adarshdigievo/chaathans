@@ -1297,3 +1297,57 @@ def test_trailing_tool_update_is_displayed_without_permission_evidence(tmp_path)
         assert not session.tool_calls and not session.permission_evidence
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["mode", "config", "partial", "unrelated"])
+def test_prompt_cannot_overtake_buffered_permission_change(tmp_path, case):
+    from chaathans.acp_transport import AgentError
+
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        session.id = "s"
+        session.expected_permission = session.reported_permission = "default"
+        paused, resume = asyncio.Event(), asyncio.Event()
+        stream = asyncio.StreamReader()
+        sent = []
+
+        async def notify(method, params):
+            if params["update"]["sessionUpdate"] == "plan":
+                paused.set()
+                await resume.wait()
+            else:
+                await session.notify(method, params)
+
+        def write(data):
+            sent.append(json.loads(data)["method"])
+            resume.set()
+            stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}\n')
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, notify, session.handle, check_prompt=session.check_prompt_permissions)
+        stream.feed_data(b'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan"}}}\n')
+        await asyncio.wait_for(paused.wait(), 2)
+        change = {"sessionUpdate": "current_mode_update", "currentModeId": "bypassPermissions"}
+        if case == "config":
+            change = {"sessionUpdate": "config_option_update",
+                      "configOptions": [{"id": "mode", "currentValue": "bypassPermissions"}]}
+        frame = json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "other" if case == "unrelated" else "s", "update": change,
+        }}).encode() + b"\n"
+        stream.feed_data(frame[:24] if case == "partial" else frame)
+        try:
+            if case == "unrelated":
+                await asyncio.wait_for(session.request_prompt([]), 2)
+                assert sent == ["session/prompt"]
+            else:
+                with pytest.raises(AgentError, match="permission"):
+                    await asyncio.wait_for(session.request_prompt([]), 2)
+                assert not sent and not conn.pending and not conn.prompt_open
+        finally:
+            if case == "partial":
+                stream.feed_data(frame[24:])
+            resume.set()
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())

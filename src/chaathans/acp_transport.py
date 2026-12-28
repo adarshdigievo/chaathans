@@ -217,6 +217,7 @@ class Connection:
         self._frames_read = 0
         self._before_prompt = 0
         self._applying_evidence = False
+        self._applying_mode = False
         self._reader_progress = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
 
@@ -234,7 +235,7 @@ class Connection:
         self.credentials = tuple(dict.fromkeys((*self.credentials, *previous.credentials)))
         return previous._wire_session
 
-    def buffered_permission_change(self):
+    def buffered_permission_change(self, *, before_prompt=False, session_id=None):
         # StreamReader has no public peek. When delivery of another event
         # is blocked, only pass complete frames known to be informational.
         buffer = getattr(self.process.stdout, "_buffer", None)
@@ -246,7 +247,22 @@ class Connection:
                 frame = json.loads(buffer[start:end])
             except (ValueError, RecursionError):
                 return True
-            if not isinstance(frame, dict) or "id" in frame or frame.get("method") != "session/update":
+            if not isinstance(frame, dict):
+                return True
+            if before_prompt:
+                # A mode notification can be waiting behind a slow callback.
+                # Never let a prompt overtake unprocessed permission evidence.
+                params = frame.get("params")
+                if (frame.get("method") == "session/update" and isinstance(params, dict)
+                        and params.get("sessionId") == session_id):
+                    update = params.get("update")
+                    if isinstance(update, dict) and update.get("sessionUpdate") in (
+                        "current_mode_update", "config_option_update",
+                    ):
+                        return True
+                start = end + 1
+                continue
+            if "id" in frame or frame.get("method") != "session/update":
                 return True
             if self.versioned and frame.get("jsonrpc") != "2.0":
                 return True
@@ -311,6 +327,10 @@ class Connection:
                 # is busy. Recheck before publishing the prompt to the reader.
                 if self.check_prompt is not None:
                     self.check_prompt()
+                    if self._applying_mode or self.buffered_permission_change(
+                        before_prompt=True, session_id=params.get("sessionId"),
+                    ):
+                        raise AgentError("The agent still has pending permission updates. Retry the turn.")
                 # Until the prompt is written, late callbacks cannot belong to it.
                 self._private_calls.clear()
                 # A delayed reader can still be dispatching the previous
@@ -518,12 +538,16 @@ class Connection:
                         if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
                                 and self._frames_read <= self._before_prompt):
                             continue
+                        self._applying_mode = isinstance(update, dict) and update.get("sessionUpdate") in (
+                            "current_mode_update", "config_option_update",
+                        )
                         self._applying_evidence = isinstance(update, dict) and update.get("sessionUpdate") in {
                             "tool_call", "tool_call_update", "current_mode_update", "config_option_update",
                         }
                         try:
                             await self.notify(msg["method"], msg.get("params", {}))
                         finally:
+                            self._applying_mode = False
                             if self._applying_evidence:
                                 self._applying_evidence = False
                                 self._reader_progress.set()

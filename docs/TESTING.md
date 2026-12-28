@@ -2,6 +2,16 @@
 
 Start with the [build and test commands](CONTRIBUTING.md#test-your-changes). Run the checks below from the repository root unless a step names another directory.
 
+## ACP permission checks
+
+Run `uv run --locked pytest -q tests/test_approval_redaction.py` to exercise the permission handler and transport with disposable projects, synthetic credentials and local streams. No provider sign-in is needed.
+
+Across providers, each permission request needs a nonblank string `toolCallId` and must belong to the active session and prompt. This applies to owner decisions and automatic approvals. An adapter that omits the ID receives a cancellation. An ID alone never authorizes a tool.
+
+The tests verify that a pending choice is withdrawn when the action, remote tool identity, available permissions or patch changes before delivery. A replacement request cannot silently reuse a superseded input. Trailing tool output can still appear in Activity after a turn ends. It cannot authorize work in the next turn.
+
+The transport checks the selected mode again before sending a prompt. It withholds the prompt if the mode widened or a pending update prevents confirmation. Retry after pending updates finish. If the agent widened its mode, reconnect the chat first.
+
 ## Desktop and browser checks
 
 To test a packaged macOS app while using your desktop, run the native preview check with a hidden window and a temporary profile:
