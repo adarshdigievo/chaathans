@@ -1519,7 +1519,8 @@ def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("case", ["newline", "newline_split", "tagged", "prior", "fenced_header", "fenced_early", "fenced_notice",
-                                  "short_status", "partial_status", "bare_status"])
+                                  "short_status", "partial_status", "bare_status", "held", "thought", "tool",
+                                  "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split"])
 def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1535,6 +1536,23 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
         if case == "prior":
             session.prior_message_ids.add("old")
             chunks = [(retry, None), (header + "502 private", None), ("!", "old")]
+        elif case == "held":
+            chunks = [("I", None), ("\r\n" + execution, None)]
+        elif case in ("thought", "tool"):
+            chunks = [("\r\nError: Execution ", None), ("activity", None), ("failed: private", None)]
+        elif case in ("tagged_open", "interleaved_code", "split_first", "split_two", "indent_split"):
+            chunks = [("~~~python\n", "a")]
+            if case == "interleaved_code":
+                chunks.extend([("print(", None), ("1)\n", "a")])
+            if case in {"split_first", "split_two"}:
+                cut = 1 if case == "split_first" else 2
+                chunks.extend((char, None) for char in execution[:cut])
+                chunks.append((execution[cut:], None))
+            elif case == "indent_split":
+                chunks.extend([("\n  Error", None), (execution[5:], None)])
+            else:
+                chunks.append((header + "502 private", None))
+            chunks.append(("\n~~~", "a"))
         elif case.startswith("fenced"):
             parts = ["Error:", " Execution failed: private"] if case == "fenced_header" else [
                 "Info: Disabled tools: sample\n" + execution]
@@ -1551,6 +1569,12 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
             if case == "tagged":
                 chunks = [("~~~python\nprint(1)", "a"), *chunks, ("\r\n~~~", "a")]
         for text, mid in chunks:
+            if text == "activity":
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "tool_call" if case == "tool" else "agent_thought_chunk",
+                    "content": {"type": "text", "text": "Thinking"}, "toolCallId": "t", "title": "Read", "kind": "read",
+                }})
+                continue
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text},
             }})
@@ -1606,3 +1630,35 @@ def test_skill_notice_with_first_answer_line(tmp_path, quoted):
     asyncio.run(stream())
     assert "".join(session.text) == ("Quote: " + warning + "\r\n" + answer if quoted else answer)
     assert [e["text"] for e in events if e["type"] == "notice"] == ([] if quoted else [warning])
+
+
+@pytest.mark.parametrize("case", ["inline", "indent", "later", "characters", "tagged_quote"])
+def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    chunks = ["~~~js\n", "throw new", "\r\n    Error" if case == "indent" else " Error", '("x")\n', "~~~\n"]
+    if case == "later":
+        chunks.append("Error: Failed to get response from the AI model; retried 5 times Last error: 502 quoted")
+    if case == "characters":
+        chunks = list("Hi\n~~~\nError: Execution failed: example\n~~~")
+    if case == "tagged_quote":
+        chunks = ["~~~\n", "Error: Execution failed: example", "\n~~~"]
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in ([notice] if case == "characters" else []) + chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": "a" if case == "tagged_quote" else None,
+                "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    assert "".join(session.text) == "".join(chunks)
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == "".join(chunks)

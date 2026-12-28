@@ -312,14 +312,17 @@ def test_repair_goal_only_replaces_invalid_checkpoint(tmp_path, case):
             assert updated["next_run_at"] is None
 
 
-def test_repair_supersedes_only_undecided_experiment_proposals(tmp_path):
+@pytest.mark.parametrize("fields", [{"experiment": True}, {"github_work": "issue_fix"}, {"github_work": "feedback_fix"}])
+def test_repair_supersedes_only_undecided_proposals(tmp_path, fields):
     with closing(Store(tmp_path)) as store:
         run, _ = save_legacy_turn(store)
-        store.update("run", run["id"], experiment=True)
+        store.update("run", run["id"], **fields)
         rows = [store.add("approval", run_id=run["id"], status=status)
                 for status in ("preparing", "pending", "approved", "rejected", "deferred")]
+        interrupted = store.add("approval", run_id=run["id"], status="pending", kind="file_edit", applying=True)
         unrelated = store.add("approval", run_id="other", status="pending")
     with closing(Store(tmp_path)) as store:
         assert [store.get("approval", row["id"])["status"] for row in rows] == [
             "superseded", "superseded", "approved", "rejected", "deferred"]
+        assert store.get("approval", interrupted["id"]) == interrupted
         assert store.get("approval", unrelated["id"]) == unrelated

@@ -1,6 +1,7 @@
 """GitHub Copilot ACP sessions and their native permission setting."""
 
 import asyncio
+from copy import copy
 import hashlib
 import ipaddress
 import json
@@ -172,10 +173,11 @@ def closed_code_fences(text):
 
 
 class StreamingFence:
-    """Track an untagged Markdown fence without retaining the code inside it."""
+    """Track a streamed Markdown fence without retaining the code inside it."""
 
     def __init__(self):
         self.opening = None
+        self.character_header = False
         self.start_line()
 
     def start_line(self):
@@ -186,6 +188,20 @@ class StreamingFence:
     @property
     def quoted(self):
         return self.opening is not None or (self.width >= 3 and not self.invalid)
+
+    def spelled_header(self, prefix, text):
+        """Only a header spelled entirely one character at a time is quoted code."""
+        if not prefix:
+            self.character_header = text == "E"
+        elif len(text) != 1:
+            self.character_header = False
+        return self.character_header and prefix + text in (
+            "Error: Execution failed: ", "Error: Failed to get response from the AI model",
+        )
+
+    def closing_offset(self, text):
+        # Advance the real tracker only when the answer is published.
+        return copy(self).feed(text, stop_at_close=True)
 
     def feed(self, text, *, stop_at_close=False):
         """Return the offset after a closing line, if this frame closes a previous block."""
@@ -228,7 +244,7 @@ def fenced_diagnostic(text):
     part = text.lstrip()
     if is_retry_notice(part.partition("\n")[0]) or bundled_notices(part):
         return True
-    return len(part) >= 2 and part.startswith("E") and (
+    return part.startswith("E") and (
         part.startswith("Error: Execution failed: ") or retry_failure_prefix(part)
         or truncated_retry_failure(part) or response_failure(part) is not None
     )
@@ -308,6 +324,7 @@ def continues_diagnostic(prefix, text, retrying):
 
 def diagnostic_start(text, retrying):
     """A held fragment of prose must not mask a fresh provider frame."""
+    text = text.lstrip("\r\n")
     part = text.lstrip()
     return bool(part) and (
         retry_notice_prefix(part) or is_notice(text) or bundled_notices(text) is not None

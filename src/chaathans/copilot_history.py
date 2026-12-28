@@ -119,10 +119,11 @@ def repair_retry_failures(store):
                                summary=summary, review_digest=None)
             if run.get("goal_id"):
                 checkpoints.append((run, content))
-            if run.get("experiment"):
-                # Avoid replaying live delivery actions or changing a decision.
+            if run.get("experiment") or run.get("github_work"):
+                # A failed writer cannot release proposals. Preserve decisions
+                # and receipts for file writes interrupted during application.
                 for proposal in store.items("approval", run_id=run_id):
-                    if proposal["status"] in {"pending", "preparing"}:
+                    if proposal["status"] in {"pending", "preparing"} and not proposal.get("applying"):
                         store.update("approval", proposal["id"], touch=False, status="superseded")
             # Reviews and revisions depend on the invalid answer. Waiting
             # questions can requeue them after restart. Helpers share review_of
