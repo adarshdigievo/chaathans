@@ -1819,9 +1819,9 @@ class Session:
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
         call = params.get("toolCall", {})
         tool_id = call.get("toolCallId")
-        if self.provider == "claude" and self.background and self.extensions.get("scheduled_research") is True:
-            if not isinstance(tool_id, str) or not tool_id.strip():
-                return denied
+        # Unattended decisions must be revocable by a later tool update.
+        if (self.review or self.background) and (not isinstance(tool_id, str) or not tool_id.strip()):
+            return denied
         prior = self.tool_calls.get(tool_id, {})
 
         # notify() replaces these fields as complete JSON values. Ignore

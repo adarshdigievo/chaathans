@@ -154,7 +154,7 @@ def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
 
 @pytest.mark.parametrize("change", [
     "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
-    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "busy_tail", "late_frame",
+    "location", "server", "name", "matching_server", "slow_notice", "busy_reader", "mode_restored", "queued_frame", "busy_tail", "late_frame", "busy_batch",
 ])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
@@ -210,7 +210,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                                                    "rawInput": {"path": "other"}},
                 }}).encode() + b"\n")
             await asyncio.wait_for(ready.wait(), 3)
-            if change in {"busy_reader", "busy_tail", "late_frame"}:
+            if change in {"busy_reader", "busy_tail", "late_frame", "busy_batch"}:
                 # Let the decision reach the already held lock before the
                 # next notification temporarily occupies the reader.
                 await asyncio.sleep(0)
@@ -220,6 +220,10 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                     "sessionId": "s", "update": activity,
                 }}).encode() + b"\n")
                 await asyncio.wait_for(paused.wait(), 3)
+                if change == "busy_batch":
+                    stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                        "sessionId": "s", "update": activity,
+                    }}).encode() + b"\n")
             if change == "mode_restored":
                 # The real writer remains queued behind the held lock.
                 # Simulate the provider resetting its mode during cancellation.
@@ -261,6 +265,9 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 "sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t",
                                                "rawInput": {"path": "other"}},
             }}).encode() + b"\n")
+        if change == "busy_batch":
+            await asyncio.wait_for(sent.wait(), 2)
+            resume.set()
         if change in {"slow_notice", "busy_reader", "busy_tail", "late_frame"}:
             await asyncio.wait_for(paused.wait(), 3)
             await asyncio.sleep(0)
@@ -286,7 +293,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         stream.feed_eof()
         await conn.reader
         outcome = replies[0]["result"]["outcome"]["outcome"]
-        assert outcome == ("selected" if change in {"same", "status", "matching_server", "busy_reader", "busy_tail"} else "cancelled")
+        assert outcome == ("selected" if change in {"same", "status", "matching_server", "busy_reader", "busy_tail", "busy_batch"} else "cancelled")
 
     asyncio.run(run())
 
@@ -743,5 +750,29 @@ def test_unattended_codex_remote_permission_rejects_native_identity(tmp_path, ma
             "_meta": {"is_mcp_tool_approval": True}, "options": [{"kind": "allow_once", "optionId": "ok"}],
         })
         assert reply["outcome"]["outcome"] == ("cancelled" if marker is False else "selected")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("review", [False, True])
+def test_unattended_mcp_requires_a_trackable_call_id(tmp_path, provider, review):
+    async def run():
+        session = Session(provider, tmp_path, tmp_path, not review, review, {
+            "mcp_servers": [{"name": "fixture", "enabled_tools": ["read"]}],
+        })
+        session.id = "s"
+        session.emit = AsyncMock()
+        for identifier in (None, "", "  ", 7, "call"):
+            call = {"title": "mcp.fixture.read"}
+            params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+            if identifier is not None:
+                call["toolCallId"] = identifier
+            if provider == "claude":
+                call["_meta"] = {"claudeCode": {"toolName": "read", "mcpServer": {"name": "fixture"}}}
+            else:
+                params["_meta"] = {"is_mcp_tool_approval": True}
+            reply = await session.handle_request("session/request_permission", params)
+            assert reply["outcome"]["outcome"] == ("selected" if identifier == "call" else "cancelled")
 
     asyncio.run(run())

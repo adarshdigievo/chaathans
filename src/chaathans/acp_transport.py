@@ -226,6 +226,31 @@ class Connection:
         self.credentials = tuple(dict.fromkeys((*self.credentials, *previous.credentials)))
         return previous._wire_session
 
+    def buffered_permission_change(self):
+        # StreamReader has no public peek. When delivery of another event
+        # is blocked, only pass complete frames known to be informational.
+        buffer = getattr(self.process.stdout, "_buffer", None)
+        if not isinstance(buffer, (bytes, bytearray)):
+            return True
+        start = 0
+        while (end := buffer.find(b"\n", start)) >= 0:
+            try:
+                frame = json.loads(buffer[start:end])
+            except (ValueError, RecursionError):
+                return True
+            if not isinstance(frame, dict) or "id" in frame or frame.get("method") != "session/update":
+                return True
+            if self.versioned and frame.get("jsonrpc") != "2.0":
+                return True
+            params = frame.get("params")
+            update = params.get("update") if isinstance(params, dict) else None
+            if not isinstance(update, dict) or update.get("sessionUpdate") not in (
+                "plan", "agent_thought_chunk", "agent_message_chunk", "usage_update",
+            ):
+                return True
+            start = end + 1
+        return False
+
     async def send(self, message, *, permission_prompt=None):
         # A provider may issue an ID containing a configured secret. Only the
         # active connection can translate its display value back to the wire ID.
@@ -251,13 +276,9 @@ class Connection:
             if self._applying_evidence:
                 await self._reader_progress.wait()
         async with self.lock:
-            # No await between this check and write. StreamReader has no
-            # public peek: deny if another complete line has arrived, the
-            # buffer is unavailable, or another update is being applied.
-            if guarded:
-                buffer = getattr(self.process.stdout, "_buffer", None)
-                if self._applying_evidence or not isinstance(buffer, (bytes, bytearray)) or b"\n" in buffer:
-                    grant = None
+            # No await between checking current evidence and writing.
+            if guarded and (self._applying_evidence or self.buffered_permission_change()):
+                grant = None
             # A prompt can end before the decision reaches the write lock.
             # A later prompt may reuse the very same session.
             expired = permission_prompt is not None and (
