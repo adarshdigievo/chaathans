@@ -43,6 +43,7 @@ _CODEX_SIGNIN_LOCK = Lock()
 _CODEX_SIGNIN_CACHE = {}
 _ACCOUNT_TAG_KEY = os.urandom(32)
 PROMPT_IDLE_SECONDS = 20 * 60
+RETRY_ACTIVITY_DELAY = 0.35
 SESSION_REOPEN_TIMEOUT = 90
 
 
@@ -1070,6 +1071,9 @@ class Session:
         self.retry_indents = {}
         self.retry_activity = False
         self.retry_deltas = []
+        self.retry_lock = asyncio.Lock()
+        self.retry_timer = None
+        self.retry_published = 0
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1502,10 +1506,14 @@ class Session:
                 except BaseException:
                     # On disconnect, timeout or cancellation, do not publish
                     # an unclassified header. Tools may already have run.
-                    self.retry_prefix = ""
-                    await self.replay_retry_chunks()
+                    async with self.retry_lock:
+                        self.stop_retry_timer()
+                        self.retry_prefix = ""
+                        await self.replay_retry_chunks()
                     raise
-                await self.flush_retry_prefix()
+                async with self.retry_lock:
+                    self.stop_retry_timer()
+                    await self.flush_retry_prefix()
                 if self.pending_retry_error and result.get("stopReason") == "end_turn":
                     raise AgentError(str(self.pending_retry_error))
                 return result
@@ -1519,6 +1527,28 @@ class Session:
             self.retry_indents.clear()
             self.retry_activity = False
             self.retry_deltas.clear()
+            self.retry_published = 0
+            self.stop_retry_timer()
+
+    def stop_retry_timer(self):
+        timer, self.retry_timer = self.retry_timer, None
+        if timer is not None:
+            if timer.done() and not timer.cancelled():
+                timer.result()
+            else:
+                timer.cancel()
+
+    async def release_retry_activity(self):
+        await asyncio.sleep(RETRY_ACTIVITY_DELAY)
+        async with self.retry_lock:
+            if self.retry_prefix and self.retry_deltas:
+                # Publish ambiguous prose in order but keep its copy for
+                # recognizing a late diagnostic. Never publish an error header.
+                prefix = self.retry_prefix
+                text = "" if prefix.lstrip().startswith(("Error:", "Info:")) else prefix
+                published = max(self.retry_published, len(text))
+                await self.replay_retry_chunks(text)
+                self.retry_published = published
 
     def continues_message(self, message_id):
         # A pending failure keeps late fragments with their old message. A
@@ -1547,7 +1577,7 @@ class Session:
     async def replay_retry_chunks(self, text=""):
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
-        start = 0
+        start, self.retry_published = self.retry_published, 0
         indent = self.retry_indents.pop(None, "") if text else ""
         for offset, message_id, delta in self.retry_deltas:
             if text and offset > start:
@@ -1639,6 +1669,18 @@ class Session:
         await self.emit({**event, "text": text})
 
     async def notify(self, method, params):
+        if self.provider != "copilot":
+            return await self.apply_notification(method, params)
+        async with self.retry_lock:
+            if self.retry_timer and self.retry_timer.done():
+                self.stop_retry_timer()
+            await self.apply_notification(method, params)
+            if not self.retry_deltas:
+                self.stop_retry_timer()
+            elif self.retry_timer is None:
+                self.retry_timer = asyncio.create_task(self.release_retry_activity())
+
+    async def apply_notification(self, method, params):
         if method != "session/update":
             return
         update = params.get("update", {})
@@ -1774,6 +1816,11 @@ class Session:
                     else:
                         text, self.retry_prefix = combined, ""
                 continuing_message = named and self.continues_message(message_id)
+                # A retry notice can end exactly at the frame boundary.
+                # The next frame may supply the separator we held for it.
+                if (not named and self.retry_indents.get(None) in ("\n", "\r\n")
+                        and text.startswith(("\n", "\r\n"))):
+                    self.retry_indents.pop(None)
                 if ((self.copilot_retrying or self.pending_retry_error is not None)
                         and not text.strip() and not continuing_message):
                     self.record_progress()
@@ -1815,8 +1862,7 @@ class Session:
                         await self.replay_retry_chunks(partial)
                         # Keep one original line break if the reply resumes.
                         # A terminal diagnostic clears pending indentation.
-                        if "\n" in text or not copilot_adapter.is_retry_notice(text):
-                            self.retry_indents[None] = separator
+                        self.retry_indents[None] = separator
                     if bundle := copilot_adapter.bundled_notices(text):
                         notices, remaining = bundle
                         # Activity offsets refer to the original frame. Anything

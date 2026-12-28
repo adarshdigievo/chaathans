@@ -924,7 +924,7 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
     notice = "Info: Request failed due to a transient API error. Retrying..."
     error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
 
-    async def attempt(first, last, expected):
+    async def attempt(first, last, expected, *more):
         session = Session("copilot", tmp_path, tmp_path, True, False, {})
         session.id = "qa"
         events = []
@@ -933,7 +933,7 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
             events.append(event)
 
         async def request(*args, **kwargs):
-            for text in ("Partial answer" + ending + first, last):
+            for text in ("Partial answer" + ending + first, last, *more):
                 await session.notify("session/update", {"sessionId": session.id, "update": {
                     "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
                 }})
@@ -956,6 +956,9 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
         for split in range(1, len(notice) + 1):
             await attempt(notice[:split], notice[split:] + ending + "After", "After")
         await attempt(notice + ending + "After", "!", "After!")
+        await attempt("Inf", notice[3:], "After", ending + "After")
+        await attempt("Inf", notice[3:], "After", ending, "After")
+        await attempt(notice, "After", "After")
         await attempt("I", " agree.", "I agree.")
         await attempt("Info: ", "Example", "Info: Example")
 
@@ -1174,4 +1177,49 @@ def test_whitespace_id_cannot_release_copilot_provider_detail(tmp_path, first):
     with pytest.raises(AgentError, match="Copilot"):
         asyncio.run(session.request_prompt([]))
     assert not session.text
+    assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("case", ["text", "fragment", "diagnostic"])
+def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatch, case):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0.01, raising=False)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def update(kind, text, **extra):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, **extra,
+        }})
+
+    async def request(*args, **kwargs):
+        await update("agent_message_chunk", "I")
+        await update("tool_call", "", toolCallId="tool", title="Read", status="in_progress")
+        if case == "text":
+            await update("agent_message_chunk", "Answer", messageId="answer")
+        await asyncio.sleep(0.1)
+        assert [event["type"] for event in events][:2] == ["delta", "tool"]
+        if case == "text":
+            assert events[-1]["text"] == "Answer"
+        elif case == "fragment":
+            await update("agent_message_chunk", " am back")
+        else:
+            await update("agent_message_chunk", "nfo: Request failed due to a transient API error. Retrying...")
+            await update("agent_message_chunk", "Error: Failed to get response from the AI model; retried 3 times Last error: 502 private")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case == "diagnostic":
+        with pytest.raises(AgentError, match="HTTP 502"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+    deltas = [event["text"] for event in events if event["type"] == "delta"]
+    assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": ["I"]}[case]
     assert "private" not in str(events)
