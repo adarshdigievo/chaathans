@@ -1,10 +1,12 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 
 from chaathans import auto_archive, github_inbox
 from test_core_api import client, post
+from test_native_pull_requests import copilot_index
 
 
 def earlier(days):
@@ -328,6 +330,73 @@ def test_relinked_copilot_workspace_during_final_batch_stays_open(tmp_path, monk
         assert post(http, "/auto-archive?details=true", ids) == {"archived": 0, "incomplete": True}
         assert len(calls) == 4
         assert not any(store.get("chat", i)["archived"] for i in ids)
+
+
+@pytest.mark.parametrize("rule", ["merged", "inactive"])
+def test_locked_initial_copilot_read_retries_only_possible_rules(tmp_path, monkeypatch, copilot_index, rule):
+    session = str(uuid4())
+    source = {"provider": "copilot", "session_id": session, "last_activity_at": earlier(50)}
+    copilot_index.execute("INSERT INTO workspaces(id, session_id) VALUES ('w', ?)", (session,))
+    if rule == "merged":
+        source["pull_request"] = {"repository": "acme/api", "number": 8}
+        copilot_index.execute("UPDATE workspaces SET created_pr_repo_full_name='acme/api', created_pr_number=8")
+
+    def read(path):
+        assert rule == "merged" and path.endswith("/pulls/8")
+        return {"number": 8, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": "https://github.com/acme/api/pull/8"}, {}
+
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        settings = {"merged": True, "inactive": True, "merged_days": 14 if rule == "merged" else 90}
+        http.patch("/api/preferences", json={"auto_archive": settings}).raise_for_status()
+        chat = store.add("chat", title="Import", archived=False, created_at=earlier(50), native_import=source)
+        local = store.add("chat", title="Local", archived=False, created_at=earlier(50))
+        previous = earlier(2)
+        for name in ("merged", "inactive"):
+            store.set_setting("archive-checked-" + name, previous)
+        now = datetime.now(UTC)
+        copilot_index.execute("BEGIN EXCLUSIVE")
+        try:
+            preview = http.get("/api/auto-archive?details=true").json()
+            assert [c["id"] for c in preview["matches"]] == [local["id"]]
+            assert preview["incomplete"]
+            assert post(http, "/auto-archive?details=true", [chat["id"]]) == {"archived": 0, "incomplete": True}
+            asyncio.run(auto_archive.daily(store, now.isoformat()))
+        finally:
+            copilot_index.rollback()
+        assert store.get("chat", local["id"])["archived"]
+        assert store.setting("archive-checked-" + rule, None) == previous
+        other = "inactive" if rule == "merged" else "merged"
+        assert store.setting("archive-checked-" + other, None) == now.isoformat()
+        asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=1)).isoformat()))
+        assert not store.get("chat", chat["id"])["archived"]
+        asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=6)).isoformat()))
+        assert store.get("chat", chat["id"])["archived"]
+
+
+def test_ineligible_or_invalid_imports_are_not_copilot_outages(tmp_path, copilot_index):
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+
+        def imported(session, days=50, **fields):
+            store.add("chat", title="Import", archived=False, created_at=earlier(50), **fields,
+                      native_import={"provider": "copilot", "session_id": session, "last_activity_at": earlier(days)})
+
+        imported("not-a-uuid")
+        imported(str(uuid4()), days=1)
+        imported(str(uuid4()), top_pinned=True)
+        copilot_index.execute("BEGIN EXCLUSIVE")
+        try:
+            assert http.get("/api/auto-archive?details=true").json() == {"matches": [], "incomplete": False}
+        finally:
+            copilot_index.rollback()
+        session = str(uuid4())
+        imported(session)
+        copilot_index.execute("INSERT INTO workspaces(id, session_id, created_pr_number) VALUES ('w', ?, -1)", (session,))
+        assert http.get("/api/auto-archive?details=true").json() == {"matches": [], "incomplete": False}
 
 
 @pytest.mark.parametrize("rule", ["merged", "inactive"])

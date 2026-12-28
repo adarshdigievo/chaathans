@@ -6837,7 +6837,7 @@ scrollTest("history dots follow a 210-turn chat when the older messages arrive l
   await expect(first).toBeVisible({timeout:15000});
   const idleDot = nav.locator(".history-dot:not([aria-current])").first();
   await expect.poll(()=>idleDot.evaluate(el=>getComputedStyle(el,"::after").backgroundColor)).toMatch(/^rgb\(/);
-  if (await page.evaluate(()=>matchMedia("(pointer:coarse), (hover:none)").matches)) {
+  if (await page.evaluate(()=>matchMedia("(pointer:coarse), (hover:none), (any-pointer:coarse)").matches)) {
     const box = await first.boundingBox();
     expect(box!.width).toBeGreaterThanOrEqual(44);
     expect(box!.height).toBeGreaterThanOrEqual(44);
@@ -6870,6 +6870,46 @@ test.describe("sidebar chat actions on touch screens",()=>{
     expect(padding).toBeGreaterThanOrEqual(hit!.width+2);
     await actions.tap();
     await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+  });
+
+  test("a primary mouse leaves the touchscreen's actions and history dots tappable",async({page,workspace})=>{
+    // Playwright's touch emulation makes touch primary. Simulate a laptop's
+    // mouse as primary while keeping the real emulated any-pointer and taps.
+    await page.addInitScript(()=>{
+      const hybrid = (query:string)=>query
+        .replace(/\((pointer:\s*fine|hover:\s*hover)\)/g,"(min-width:0px)")
+        .replace(/\((pointer:\s*coarse|hover:\s*none)\)/g,"(width:0px)");
+      const media = window.matchMedia.bind(window);
+      window.matchMedia = query=>media(hybrid(query));
+      window.addEventListener("load",()=>{
+        for (const sheet of document.styleSheets) for (const rule of sheet.cssRules) {
+          if (rule instanceof CSSMediaRule) rule.media.mediaText = hybrid(rule.media.mediaText);
+        }
+      });
+    });
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Hybrid history"}})).json();
+    const messages = Array.from({length:150},(_,i)=>({
+      id:"hybrid-"+i, role:"user", created_at:new Date(1700000000000+i*1000).toISOString(), content:"Review item "+i,
+    }));
+    await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,messages,runs:[]}}));
+    await page.goto(host+"/#/chat?id="+chat.id);
+    await page.reload();
+    const actions = page.getByRole("button",{name:"Chat actions for Hybrid history",exact:true});
+    await expect(actions).toHaveCSS("opacity","1");
+    await expect(actions).toHaveCSS("pointer-events","auto");
+    expect((await actions.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    await actions.tap();
+    await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+    await page.keyboard.press("Escape");
+    const nav = page.getByRole("navigation",{name:"Chat history"});
+    const dots = nav.locator(".history-dot");
+    await expect(dots.first()).toBeVisible();
+    expect((await dots.first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await dots.count()) * 44 + 16).toBeLessThanOrEqual((await nav.boundingBox())!.height);
+    await dots.first().tap();
+    await expect(page.locator('[data-message-id="hybrid-0"]')).toBeInViewport();
   });
 });
 

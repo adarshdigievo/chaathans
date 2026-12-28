@@ -59,8 +59,8 @@ def copilot_database():
     return root / "data.db"
 
 
-def imported_pull_request(source, *, require_current=False):
-    """Badge reads may use a saved link. Retention must distinguish unknown (False) from unlinked (None)."""
+def imported_pull_request(source, *, require_current=False, unavailable=False):
+    """Strict callers may distinguish cache failures from invalid links (False) and no PR (None)."""
     if not isinstance(source, dict) or source.get("provider") != "copilot":
         return None
     record = source.get("pull_request")
@@ -72,11 +72,15 @@ def imported_pull_request(source, *, require_current=False):
         if not isinstance(session, str) or str(UUID(session)) != session:
             return saved
         path = copilot_database()
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink():
             return saved
+        if not path.is_file():
+            return unavailable if require_current else saved
         with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
             db.execute("PRAGMA trusted_schema = OFF")
             return _copilot_workspace_pr(db, session, saved)
-    except (OSError, sqlite3.Error, ValueError):
+    except (OSError, sqlite3.Error):
         # The local cache is optional and its schema is owned by Copilot.
+        return unavailable if require_current else saved
+    except ValueError:
         return saved

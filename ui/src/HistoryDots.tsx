@@ -34,7 +34,7 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
     document.addEventListener("keydown",dismiss);
     return () => document.removeEventListener("keydown",dismiss);
   },[preview,menu]);
-  const touch = useMemo(() => matchMedia("(pointer:coarse), (hover:none)"), []);
+  const touch = useMemo(() => matchMedia("(pointer:coarse), (hover:none), (any-pointer:coarse)"), []);
   const [row,setRow] = useState(touch.matches ? 44 : 32);
   useLayoutEffect(() => {
     const update = () => setRow(touch.matches ? 44 : 32);

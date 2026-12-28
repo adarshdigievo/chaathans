@@ -16,6 +16,7 @@ from .role_watches import SEARCH_STREAMS, active_github_retry
 
 
 SWEEP_KEYS = {"inactive": "archive-sweep-inactive", "merged": "archive-sweep"}
+CACHE_UNAVAILABLE = object()
 
 
 def rules(store):
@@ -152,35 +153,43 @@ def saved_draft(store, identifier):
         return True
 
 
-def eligible(store, settings, instant, chat, active, current):
+def rules_by_age(settings, instant, chat):
     source = chat.get("native_import")
     if source is not None and (not isinstance(source, dict) or not source):
-        return False
+        return set()
     last = timestamp(chat_lifecycle.activity_at(chat))
-    if last is None:
-        return False
+    if last is None or chat.get("archived"):
+        return set()
     if restored := timestamp(chat.get("restored_at")):
         last = max(last, restored)
-    if last > instant - timedelta(days=min(settings.inactive_days, settings.merged_days)) or chat.get("archived"):
+    return {rule for rule in SWEEP_KEYS if getattr(settings, rule)
+            and last <= instant - timedelta(days=getattr(settings, rule + "_days"))}
+
+
+def eligible(store, settings, instant, chat, active, current):
+    possible = rules_by_age(settings, instant, chat)
+    if not possible:
         return False
     ref = reference(store, chat, current)
-    if ref is False or (ref and not settings.merged) or (not ref and not settings.inactive):
-        return False
-    days = settings.merged_days if ref else settings.inactive_days
-    if last > instant - timedelta(days=days) or protected(store, chat, active):
+    if ref is False or ("merged" if ref else "inactive") not in possible or protected(store, chat, active):
         return False
     return ref
 
 
 def live_links(chats, projects):
     links = {}
+    unavailable = set()
     for chat in chats:
         source = chat.get("native_import")
         if not isinstance(source, dict) or chat.get("archived"):
             continue
         ref = None
         if source.get("provider") == "copilot":
-            ref = native_pull_requests.imported_pull_request(source, require_current=True)
+            ref = native_pull_requests.imported_pull_request(source, require_current=True, unavailable=CACHE_UNAVAILABLE)
+            if ref is CACHE_UNAVAILABLE:
+                unavailable.add(chat["id"])
+                # Check whether an unlinked workspace could qualify by inactivity.
+                ref = None
         if ref is None and source.get("cwd") and chat.get("project_id") and not source.get("pull_request"):
             # A distinct checkout can carry a chat-linked PR even without a
             # saved number. Never infer a merge from a moving branch.
@@ -195,7 +204,7 @@ def live_links(chats, projects):
                         break
                     cwd = cwd.parent
         links[chat["id"]] = ref
-    return links
+    return links, unavailable
 
 
 def final_links(chats, projects):
@@ -204,7 +213,7 @@ def final_links(chats, projects):
     # commits between those reads without locking Copilot out of its database.
     imports = {c["id"] for c in chats if (c.get("native_import") or {}).get("provider") == "copilot"}
     if not imports:
-        return live_links(chats, projects), set()
+        return live_links(chats, projects)
     try:
         path = native_pull_requests.copilot_database()
         if not path.is_symlink() and path.is_file():
@@ -212,14 +221,15 @@ def final_links(chats, projects):
             with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
                 db.execute("PRAGMA trusted_schema = OFF")
                 before = db.execute("PRAGMA data_version").fetchone()
-                links = live_links(chats, projects)
+                links, unavailable = live_links(chats, projects)
                 if (before == db.execute("PRAGMA data_version").fetchone()
                         and not path.is_symlink() and os.path.samestat(identity, path.stat())):
-                    return links, {i for i in imports if links.get(i, False) is False}
+                    return links, unavailable | {i for i in imports if links.get(i, False) is False}
     except (OSError, sqlite3.Error, RuntimeError):
         pass
     # A changing or inaccessible cache must not block unrelated local chats.
-    return live_links([c for c in chats if c["id"] not in imports], projects), imports
+    links, _ = live_links([c for c in chats if c["id"] not in imports], projects)
+    return links, imports
 
 
 async def scan(store, stamp, ids=None, *, due=None, retry_by_rule=None):
@@ -236,11 +246,19 @@ async def scan(store, stamp, ids=None, *, due=None, retry_by_rule=None):
     all_chats = store.items("chat")
     chats = [c for c in all_chats if ids is None or c["id"] in ids]
     projects = {p["id"]: p.get("path") for p in store.items("project")}
-    links = await asyncio.to_thread(live_links, chats, projects)
+    links, unavailable = await asyncio.to_thread(live_links, chats, projects)
     active = active_chats(store, all_chats)
     candidates = {}
+    unverified = set()
     for chat in chats:
         identifier = chat["id"]
+        if identifier in unavailable:
+            possible = rules_by_age(settings, instant, chat)
+            if reference(store, chat, links[identifier]) is not None:
+                possible.discard("inactive")
+            if possible and not protected(store, chat, active):
+                unverified.update(possible)
+            continue
         ref = eligible(store, settings, instant, chat, active, links.get(identifier, False))
         if ref is not False:
             candidates[identifier] = ref
@@ -284,10 +302,11 @@ async def scan(store, stamp, ids=None, *, due=None, retry_by_rule=None):
     if projects != {p["id"]: p.get("path") for p in store.items("project")}:
         return [], None
     delays = {"merged": retry, "inactive": 0}
-    if uncertain:
+    if uncertain or unverified:
         delay = 300 + ceil(monotonic() - started)
         for identifier in uncertain:
-            rule = "merged" if candidates.pop(identifier) else "inactive"
+            unverified.add("merged" if candidates.pop(identifier) else "inactive")
+        for rule in unverified:
             delays[rule] = max(delays[rule], delay)
     if retry_by_rule is not None:
         retry_by_rule.update(delays)

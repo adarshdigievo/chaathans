@@ -77,7 +77,7 @@
   }
   .chat-view.side-chat:has(.history-dots) .transcript { width: calc(100% - 26px); left: -6px; padding-inline: 8px; }
 }
-@media (pointer:coarse), (hover:none) {
+@media (pointer:coarse), (hover:none), (any-pointer:coarse) {
   .history-dots { width:44px; right:2px; }
   .history-dot { height:44px; min-height:44px; }
   .history-preview { right:46px; }

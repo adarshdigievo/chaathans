@@ -8418,7 +8418,7 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   expect(await dots.count()).toBeLessThan(32);
   const frameSize = await page.addStyleTag({content:".transcript-scroll { flex:none!important; height:536px!important; }"});
   await expect.poll(() => nav.evaluate(el => el.clientHeight)).toBe(536);
-  const targetHeight = await page.evaluate(() => matchMedia("(pointer:coarse), (hover:none)").matches ? 44 : 32);
+  const targetHeight = await page.evaluate(() => matchMedia("(pointer:coarse), (hover:none), (any-pointer:coarse)").matches ? 44 : 32);
   expect(await dots.first().evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(targetHeight);
   await dots.nth(2).focus();
   await frameSize.evaluate(el => { el.textContent = ".transcript-scroll { flex:none!important; height:156px!important; }"; });
