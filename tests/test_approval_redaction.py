@@ -1432,8 +1432,41 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("source", ["request", "update"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_nullable_locations_preserve_the_active_edit_preview(tmp_path, source, cached):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        locations = [{"path": "notes"}] if cached else []
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "t", "kind": "edit",
+            "content": [{"type": "diff", "path": "notes", "newText": "shown"}],
+            **({"locations": locations} if cached else {}),
+        }})
+        call = {"toolCallId": "t"}
+        params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        initial = await session.handle_request("session/request_permission", params)
+        assert initial.still_allowed()
+        if source == "request":
+            params = {**params, "toolCall": {**call, "locations": None}}
+        else:
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "locations": None,
+            }})
+        retry = await session.handle_request("session/request_permission", params)
+        assert retry["outcome"]["outcome"] == "selected"
+        assert initial.still_allowed() and retry.still_allowed()
+        assert json.loads(session.ask.await_args.args[0]["tool"]["input"])["locations"] == locations
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("provider", ["codex", "claude"])
-@pytest.mark.parametrize("source", ["notification", "request", "conflict", "changed_kind"])
+@pytest.mark.parametrize("source", ["notification", "request", "conflict", "changed_kind", "malformed", "invalid_initial"])
 def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, source):
     async def run():
         background = provider == "claude"
@@ -1452,6 +1485,8 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
             update["content"] = [{"type": "diff", "path": "one.py", "newText": "new"}]
         if source == "notification":
             update["locations"] = locations
+        elif source == "invalid_initial":
+            update["locations"] = None
         elif source in {"conflict", "changed_kind"}:
             update["locations"] = locations[:1]
         await session.notify("session/update", {"sessionId": "s", "update": update})
@@ -1465,6 +1500,8 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
 
         if source == "request":
             assert await request(locations=locations) == "cancelled"
+        if source == "malformed":
+            assert await request(locations=[{}]) == "cancelled"
         if source in {"conflict", "changed_kind"}:
             kind = "read" if source == "changed_kind" else "edit"
             assert await request(kind=kind, locations=locations[1:]) == "cancelled"
@@ -1472,7 +1509,11 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
                 "sessionUpdate": "tool_call_update", "toolCallId": "edit", "status": "in_progress",
             }})
             assert await request(kind="edit", locations=locations[:1]) == "cancelled"
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "edit", "locations": None,
+        }})
         assert await request() == "cancelled"
+        assert await request(locations=None) == "cancelled"
         assert await request(locations=[]) == "cancelled"
         assert await request(locations=locations[:1]) == "cancelled"
         session.ask.assert_not_awaited()
@@ -1480,6 +1521,7 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
             "sessionUpdate": "tool_call_update", "toolCallId": "edit", "kind": "edit", "locations": locations[:1],
         }})
         assert await request() == "selected"
+        assert await request(locations=None) == "selected"
 
     asyncio.run(run())
 

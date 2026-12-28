@@ -1013,9 +1013,13 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
     return updated
 
 
-def permission_fields(call, known_server=None):
+def permission_fields(call, known_server=None, *, initial=False):
     """Values supplied by this frame, excluding progress and display metadata."""
-    values = {k: call[k] for k in ("title", "rawInput", "kind", "name", "locations") if k in call}
+    values = {k: call[k] for k in ("title", "rawInput", "kind", "name") if k in call}
+    # Permission requests and progress frames use ACP ToolCallUpdate.
+    # Null leaves locations unchanged. An explicit list replaces them.
+    if "locations" in call and (initial or call["locations"] is not None):
+        values["locations"] = call["locations"]
     meta = call.get("_meta")
     if meta is None:
         meta = {}
@@ -1759,7 +1763,8 @@ class Session:
             evidence = self.permission_evidence.setdefault(tool_key, {})
             if update.get("status") in ("completed", "failed"):
                 evidence["_terminal"] = True
-            values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"))
+            values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"),
+                                       initial=kind == "tool_call")
             if "locations" in values:
                 evidence["_edit_paths"] = edit_paths(values["locations"])
             # A call's remote identity is immutable, even across updates
@@ -2011,7 +2016,7 @@ class Session:
         for key in ("rawInput", "title", "kind", "name", "locations", "content"):
             if key in requested and key in prior and snapshot(requested[key]) != snapshot(prior[key]):
                 stale.add(key)
-        locations = call.get("locations", prior.get("locations", []))
+        locations = requested.get("locations", prior.get("locations", []))
         if "edit" in (call.get("kind"), prior.get("kind")):
             # A retry cannot hide paths disclosed in an earlier request or
             # notification. Only a tool update can narrow the affected files.
