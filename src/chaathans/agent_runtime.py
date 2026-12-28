@@ -1831,24 +1831,6 @@ class Session:
                         header, self.retry_prefix = self.retry_prefix + text, ""
                         await self.replay_retry_chunks(header)
                         return
-                    # A pending closing marker may receive its newline with
-                    # the next frame. Classify the remainder outside the quote.
-                    end = self.retry_fence.closing_offset(text) if not self.retry_prefix else 0
-                    closes_first = end and not text[:end].strip()
-                    # A terminal frame may include the last line of code.
-                    # A closing fence, even without a final newline, still
-                    # identifies a complete example in this same frame.
-                    embedded = (not self.retry_prefix and not end and self.copilot_retrying
-                                and "\nE" in text and copilot_adapter.embedded_retry_failure(text)
-                                and not self.retry_fence.closing_offset(text + "\n"))
-                    if not self.retry_prefix and not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text)):
-                        self.record_progress()
-                        end = end or len(text)
-                        await self.replay_retry_chunks(text[:end])
-                        if end == len(text):
-                            return
-                        text = text[end:]
-                        quoted = False
                 if (not named and self.pending_retry_error
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new
@@ -1917,6 +1899,27 @@ class Session:
                             text, self.retry_prefix = combined, ""
                     else:
                         text, self.retry_prefix = combined, ""
+                if quoted and not named and self.retry_fence:
+                    # A held E or I can turn out to be code. Look for the
+                    # closing fence on the reassembled text before replaying.
+                    # A pending closing marker may receive its newline with
+                    # the next frame. Classify the remainder outside the quote.
+                    end = self.retry_fence.closing_offset(text)
+                    closes_first = end and not text[:end].strip()
+                    # A terminal frame may include the last line of code.
+                    # A closing fence, even without a final newline, still
+                    # identifies a complete example in this same frame.
+                    embedded = (not end and self.copilot_retrying
+                                and "\nE" in text and copilot_adapter.embedded_retry_failure(text)
+                                and not self.retry_fence.closing_offset(text + "\n"))
+                    if not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text)):
+                        self.record_progress()
+                        end = end or len(text)
+                        await self.replay_retry_chunks(text[:end])
+                        if end == len(text):
+                            return
+                        text = text[end:]
+                        quoted = False
                 continuing_message = named and self.continues_message(message_id)
                 # A retry notice can end exactly at the frame boundary.
                 # The next frame may supply the separator we held for it.

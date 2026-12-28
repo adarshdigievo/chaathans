@@ -1348,7 +1348,8 @@ export function Transcript({
       if (!peer.review_of || peer.helper_of || activeRun(peer)) continue;
       const writer = runsById.get(peer.review_of);
       const revision = writer?.revision_run_id && runsById.get(writer.revision_run_id);
-      const result = revision && revision.status === "completed" && lastReplyByRun.has(revision.id) ? revision : writer;
+      const result = revision && revision.status === "completed" && !revision.proactive_outdated &&
+        lastReplyByRun.has(revision.id) ? revision : writer;
       const replies = messagesByRun.get(peer.id);
       if (!result || !lastReplyByRun.has(result.id) || !lastReplyByRun.has(peer.id) ||
           replies?.some(m => m.role !== "assistant" || m.proposal || m.attachments?.length || m.memory_undo)) continue;
@@ -1538,6 +1539,8 @@ export function Transcript({
               className={progressNote ? "transcript-notice" : "message " + (m.role === "user" ? "user" : "assistant")}
             >
               {resultPeers && r?.origin === "watch" && <h3 className="watch-result-title">{r.revision_of ? "Revised result" : "Watch result"}</h3>}
+              {r?.watch_kind === "schedule" && r.revision_of && r.proactive_outdated && r.final_message_id === m.id &&
+                <h3 className="watch-result-title">Outdated revision</h3>}
               {progressNote ? <MessageSquare aria-hidden="true"/> : updatedDecision ? <>
                 <div className="reply-decision" role="status" aria-label="Decision update">
                   {decisions.map((text, i) => <p key={i}>{text}</p>)}

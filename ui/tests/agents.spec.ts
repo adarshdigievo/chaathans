@@ -8525,4 +8525,12 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   await expect(original.getByText("The release landed on Tuesday.",{exact:true})).toBeHidden();
   await expect(page.locator('[data-message-id="corrected-result"] + .result-reviews')).toHaveCount(1);
   await expect(reports.locator(".review-report")).toHaveCount(2);
+
+  Object.assign(revision,{proactive_outdated:"A newer schedule occurrence started."});
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Watch result"})).toBeVisible();
+  await expect(page.getByText("The release landed on Tuesday.",{exact:true})).toBeVisible();
+  await expect(page.locator('[data-message-id="release-final"] + .result-reviews')).toHaveCount(1);
+  await expect(page.getByRole("heading",{name:"Outdated revision"})).toBeVisible();
+  await expect(page.getByText("Corrected release link.",{exact:true})).toBeVisible();
 });
