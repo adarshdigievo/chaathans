@@ -111,7 +111,7 @@ def bundled_notices(text):
             continue
         if not line.endswith("\n") and retry_notice_prefix(line.lstrip()):
             break
-        if not is_notice(line.strip()):
+        if not (is_notice(line.strip()) or is_skill_warning(line)):
             break
         notices.append(line.strip())
         pos += len(line)
@@ -119,7 +119,10 @@ def bundled_notices(text):
         return None
     rest = text[pos:]
     tail = rest.lstrip()
-    if (not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
+    # A complete retry line can share a frame with a partial answer.
+    # Keep the retry state for any subsequent terminal diagnostic.
+    if (any(is_retry_notice(line) for line in notices)
+            or not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
             or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
         return notices, rest
     return None

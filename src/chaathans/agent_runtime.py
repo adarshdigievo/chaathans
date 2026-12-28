@@ -1497,7 +1497,14 @@ class Session:
                 self.prompt_deadline = deadline
                 self.pending_retry_error = None
                 self.copilot_retrying = False
-                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                try:
+                    result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                except BaseException:
+                    # On disconnect, timeout or cancellation, do not publish
+                    # an unclassified header. Tools may already have run.
+                    self.retry_prefix = ""
+                    await self.replay_retry_chunks()
+                    raise
                 await self.flush_retry_prefix()
                 if self.pending_retry_error and result.get("stopReason") == "end_turn":
                     raise AgentError(str(self.pending_retry_error))

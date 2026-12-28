@@ -852,3 +852,68 @@ def test_copilot_tagged_reply_inside_notice_keeps_diagnostic_private(tmp_path, n
     assert "".join(session.text) == "Partial"
     assert [e["text"] for e in events if e["type"] == "notice"] == [notice]
     assert not any("private" in e.get("text", "") for e in events)
+
+
+@pytest.mark.parametrize("failure", ["disconnect", "timeout", "cancel"])
+@pytest.mark.parametrize("prefix", ["I", "Error: Execution failed: Failed to get response from the AI model; retried 5 times "])
+def test_interrupted_copilot_prompt_preserves_activity(tmp_path, failure, prefix):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(event_type, **extra):
+        await session.notify("session/update", {"sessionId": session.id, "update": {"sessionUpdate": event_type, **extra}})
+
+    async def request(*args, **kwargs):
+        await send("agent_message_chunk", content={"type": "text", "text": prefix})
+        await send("tool_call", toolCallId="t", kind="read", title="Read", status="in_progress")
+        await send("tool_call_update", toolCallId="t", status="completed")
+        await send("agent_message_chunk", messageId="answer", content={"type": "text", "text": "Partial"})
+        if failure == "timeout":
+            raise TimeoutError
+        if failure == "cancel":
+            raise asyncio.CancelledError("Cancelled")
+        raise AgentError("Disconnected")
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    expected = {"disconnect": "Disconnected", "timeout": "stopped reporting", "cancel": "Cancelled"}
+    with pytest.raises(asyncio.CancelledError if failure == "cancel" else AgentError, match=expected[failure]):
+        asyncio.run(session.request_prompt([]))
+    assert [e["text"] if e["type"] == "delta" else e["type"] for e in events] == ["tool", "tool", "Partial"]
+    assert "Execution failed" not in str(events)
+
+
+@pytest.mark.parametrize("order", ["prose", "skill_first", "skill_last"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, ending):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    notice = "Info: Response was interrupted due to a server error."
+    warning = ("Warning: 7 of 36 skills exceeded the 15,000-character skill prompt budget and were "
+               "partially or completely redacted. Set SKILL_CHAR_BUDGET to adjust (too many skills "
+               "can degrade model performance).")
+    lines = {"prose": [notice, "Partial answer"], "skill_first": [warning, notice],
+             "skill_last": [notice, warning]}[order]
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+        for text in (ending.join(lines), failure):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="HTTP 502"):
+        asyncio.run(session.request_prompt([]))
+    assert [e["text"] for e in events] == lines
+    assert "".join(session.text) == ("Partial answer" if order == "prose" else "")
