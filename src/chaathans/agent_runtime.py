@@ -1529,6 +1529,14 @@ class Session:
         else:
             self.after_progress = True
 
+    async def emit_activity(self, event):
+        if self.retry_prefix:
+            # The host derives transcript boundaries from the event stream.
+            # Delay only publication, never tool tracking or idle-time updates.
+            self.retry_deltas.append((len(self.retry_prefix), None, event))
+        else:
+            await self.emit(event)
+
     async def replay_retry_chunks(self, text=""):
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
@@ -1540,7 +1548,10 @@ class Session:
                 indent = ""
             start = offset
             if message_id is None:
-                self.after_progress = True
+                if delta is None:
+                    self.after_progress = True
+                else:
+                    await self.emit(delta)
                 continue
             continuing = self.continues_message(message_id)
             if not continuing and not delta.strip():
@@ -1575,7 +1586,7 @@ class Session:
                 boundary = False
                 for _, message_id, delta in self.retry_deltas:
                     if message_id is None:
-                        boundary = True
+                        boundary = boundary or delta is None
                     elif boundary and message_id not in self.message_texts and delta.strip():
                         continuing_answer = True
                         break
@@ -1702,10 +1713,10 @@ class Session:
                     return
                 if self.retry_prefix and named and (
                     message_id == self.current_message_id
-                    or (message_id not in self.message_texts and self.retry_prefix.lstrip().startswith("E"))
+                    or (message_id not in self.message_texts and self.retry_prefix.lstrip().startswith(("E", "I")))
                 ):
                     # A tagged partial reply can arrive between two fragments
-                    # of the same untagged failure. Classify them independently.
+                    # of the same untagged failure or retry notice.
                     if message_id not in self.message_texts:
                         if message_id in self.prior_message_ids and self.has_new_message_id:
                             return
@@ -1841,7 +1852,7 @@ class Session:
                 if isinstance(text, str) and text:
                     self.mark_reply_boundary()
                     self.record_progress()
-                    await self.emit({"type": "reasoning", "text": text})
+                    await self.emit_activity({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
                 self.mark_reply_boundary()
@@ -1873,16 +1884,16 @@ class Session:
                 self.record_progress()
             last.update(changes, seen=True)
             for image in tool_images(update):
-                await self.emit(image)
-            await self.emit(event)
+                await self.emit_activity(image)
+            await self.emit_activity(event)
             if evidence:
-                await self.emit(evidence)
+                await self.emit_activity(evidence)
         elif kind == "plan":
             entries = update.get("entries", [])
             if entries != self.last_plan:
                 self.last_plan = entries
                 self.record_progress()
-            await self.emit({"type": "plan", "entries": entries})
+            await self.emit_activity({"type": "plan", "entries": entries})
         elif kind == "usage_update":
             if self.provider == "claude" and (observed := acp_allowance.claude_rate_update(
                 update.get("_meta", {}).get("_claude/rateLimit")

@@ -16,6 +16,8 @@ from chaathans.agent_runtime import Session
     ([("one", "A"), ("two", "Reply"), ("one", "B")], ["AB", "Reply"]),
     ([("same", "Don't split "), ("same", "a sentence.")], ["Don't split a sentence."]),
     ([(None, "Hello"), (None, " there.")], ["Hello there."]),
+    ([("a", "Checking that "), (None, "I"), ("reasoning", None)], ["Checking that I"]),
+    ([("a", "Checking that "), (None, "I"), ("tool", None)], ["Checking that I"]),
     ([(None, "No ID. "), ("one", "Same reply."), (None, " More.")], ["No ID. Same reply. More."]),
     ([(None, "Checking."), ("tool", None), (None, "Found it.")], ["Checking.", "Found it."]),
     ([(None, "Checking."), ("tool", None), ("answer", "Found it.")], ["Checking.", "Found it."]),
@@ -25,10 +27,11 @@ from chaathans.agent_runtime import Session
      ["Checking.", "Found it."]),
     ([(None, "Checking."), ("reasoning", None), (None, "Found it.")], ["Checking.", "Found it."]),
 ])
-def test_native_message_boundaries_in_chat_summary_and_review(tmp_path, chunks, expected):
+@pytest.mark.parametrize("provider", ["codex", "copilot"])
+def test_native_message_boundaries_in_chat_summary_and_review(tmp_path, chunks, expected, provider):
     class ChunkRuntime(Runtime):
         async def run_agent(self, *, emit, **kwargs):
-            session = Session("codex", tmp_path, tmp_path, False, False, {})
+            session = Session(provider, tmp_path, tmp_path, False, False, {})
             session.id = "fixture"
             session.emit = emit
             for message_id, text in chunks:
@@ -44,6 +47,7 @@ def test_native_message_boundaries_in_chat_summary_and_review(tmp_path, chunks, 
                 if message_id is not None:
                     update["messageId"] = message_id
                 await session.notify("session/update", {"sessionId": session.id, "update": update})
+            await session.flush_retry_prefix()
             return {"text": "".join(session.text), "session_id": session.id, "stop_reason": "end_turn"}
 
     with client(tmp_path, ChunkRuntime()) as http:
@@ -60,7 +64,10 @@ def test_native_message_boundaries_in_chat_summary_and_review(tmp_path, chunks, 
         assert all(message["content"].startswith(deltas[start]) for message, start in zip(replies, starts))
         if any(text is None for _, text in chunks):
             activity = next(e["seq"] for e in done["events"] if e["type"] in ("tool", "reasoning"))
-            assert starts[0] < activity < starts[-1]
+            if len(expected) == 1:
+                assert max(deltas) < activity
+            else:
+                assert starts[0] < activity < starts[-1]
         assert done["summary"] == expected[-1]
         assert json.loads(artifacts.read(tmp_path, done["review_digest"]))["answer"] == expected[-1]
         assert [row["id"] for row in http.get("/api/responses/recent").json()] == [messages[-1]["id"]]
@@ -814,3 +821,34 @@ def test_copilot_held_notice_ends_at_a_line_break(tmp_path, notice, newline, tai
         asyncio.run(session.request_prompt([]))
         assert events[0] == {"type": "notice", "text": notice}
         assert "".join(session.text).lstrip("\r\n") == tail
+
+
+@pytest.mark.parametrize("notice", [
+    "Info: Response was interrupted due to a server error.",
+    "Info: Reconnecting · attempt 12",
+    "Info: Request failed due to a transient API error. Retrying...",
+])
+def test_copilot_tagged_reply_inside_notice_keeps_diagnostic_private(tmp_path, notice):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+        for text, identifier in [(notice[:9], None), ("Partial", "a"), (notice[9:], None), (failure, None)]:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                "messageId": identifier,
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="HTTP 502"):
+        asyncio.run(session.request_prompt([]))
+    assert "".join(session.text) == "Partial"
+    assert [e["text"] for e in events if e["type"] == "notice"] == [notice]
+    assert not any("private" in e.get("text", "") for e in events)
