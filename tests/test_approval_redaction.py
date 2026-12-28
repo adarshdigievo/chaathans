@@ -1187,3 +1187,113 @@ def test_non_codex_patch_can_be_revoked_but_not_reused(tmp_path, provider, repla
         assert retry["outcome"]["outcome"] == "cancelled"
 
     asyncio.run(run())
+
+
+def test_mode_widened_while_prompt_waits_for_write_lock(tmp_path):
+    from chaathans.acp_transport import AgentError
+
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        session.id = "s"
+        session.expected_permission = session.reported_permission = "default"
+        stream = asyncio.StreamReader()
+        sent = []
+
+        def write(data):
+            sent.append(json.loads(data))
+            stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}\n')
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, session.notify, session.handle,
+                                         check_prompt=session.check_prompt_permissions)
+        try:
+            async with conn.lock:
+                prompt = asyncio.create_task(session.request_prompt([]))
+                await asyncio.sleep(0)
+                assert conn.pending and not conn.prompt_open
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "current_mode_update", "currentModeId": "bypassPermissions",
+                }})
+            with pytest.raises(AgentError, match="widened"):
+                await asyncio.wait_for(prompt, timeout=2)
+            assert not sent and not conn.pending and not conn.prompt_open
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+def test_permission_replacement_withdraws_cached_inputs_until_refreshed(tmp_path):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"toolCallId": "t", "kind": "edit", "title": "Write File"}
+        params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        update = {**call, "sessionUpdate": "tool_call", "rawInput": {"file_path": "notes", "content": "old"}}
+        await session.notify("session/update", {"sessionId": "s", "update": update})
+        initial = await session.handle_request("session/request_permission", params)
+        assert initial.still_allowed()
+        replacement = {**call, "rawInput": {"file_path": "other", "content": "new"}}
+        fresh = await session.handle_request("session/request_permission", {**params, "toolCall": replacement})
+        assert fresh.still_allowed() and not initial.still_allowed()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress",
+        }})
+        omitted = await session.handle_request("session/request_permission", params)
+        assert omitted["outcome"]["outcome"] == "cancelled"
+        assert session.ask.await_count == 2
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            **replacement, "sessionUpdate": "tool_call_update",
+        }})
+        assert (await session.handle_request("session/request_permission", params)).still_allowed()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["claude", "copilot"])
+def test_text_output_does_not_revoke_non_patch_permission(tmp_path, provider):
+    async def run():
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"toolCallId": "t", "title": "Read file", "kind": "read", "rawInput": {"path": "notes"}}
+        grant = await session.handle_request("session/request_permission", {
+            "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
+        })
+        assert grant.still_allowed()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Working"}}],
+        }})
+        assert grant.still_allowed()
+
+    asyncio.run(run())
+
+
+def test_trailing_tool_update_is_displayed_without_permission_evidence(tmp_path):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id = "s"
+        session.emit = AsyncMock()
+        stream = asyncio.StreamReader()
+        conn = session.conn = Connection(SimpleNamespace(stdout=stream), session.notify, session.handle)
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+        conn.pending[1] = ("session/prompt", conn._prompt_response)
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
+                  "rawInput": {"path": "notes"}}
+        stream.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}\n')
+        stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                     "params": {"sessionId": "s", "update": update}}).encode() + b"\n")
+        stream.feed_eof()
+        await conn.reader
+        assert session.tool_activity["t"]["outcome"] == "completed"
+        assert session.emit.await_args.args[0]["type"] == "tool"
+        assert not session.tool_calls and not session.permission_evidence
+
+    asyncio.run(run())

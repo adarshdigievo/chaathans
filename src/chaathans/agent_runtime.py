@@ -1349,7 +1349,10 @@ class Session:
         except OSError as exc:
             raise AgentError("Chaathans could not start the agent's launcher. Check that its CLI is installed "
                              "and can run on this computer, then retry.") from exc
-        self.conn = Connection(proc, self.notify, self.handle, credential=session_secrets(env, setup.get("mcpServers", [])))
+        self.conn = Connection(
+            proc, self.notify, self.handle, credential=session_secrets(env, setup.get("mcpServers", [])),
+            check_prompt=self.check_prompt_permissions,
+        )
         client_meta = {"terminal_output_delta": True}
         if self.provider == "copilot":
             interactive = not (self.background or self.review or self.planning or self.extensions.get("command_preview"))
@@ -1572,11 +1575,14 @@ class Session:
             self.waiting_for_owner = False
             self.record_progress()
 
-    async def request_prompt(self, blocks):
+    def check_prompt_permissions(self):
         if self.permissions_widened:
             if self.provider.startswith("registry-"):
                 raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
             raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
+
+    async def request_prompt(self, blocks):
+        self.check_prompt_permissions()
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
@@ -1717,6 +1723,10 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
+            # A trailing status can share a batch with the prompt response.
+            # Keep its activity visible without seeding later approvals.
+            if self.conn is not None and not self.conn.prompt_open:
+                return await self.emit_tool_update(update)
             tool_key = getattr(update, "approval_key", update["toolCallId"])
             if isinstance(update, RedactedTool):
                 self.tool_calls.setdefault(tool_key, {})["redacted"] = True
@@ -1756,7 +1766,10 @@ class Session:
             # Other adapters can supply an inline patch but cannot inherit
             # one. Track replacements for revocation only, outside tool_calls.
             if self.provider != "codex" and "content" in update:
-                values["content"] = update["content"] if isinstance(update["content"], list) else []
+                parts = update["content"] if isinstance(update["content"], list) else []
+                values["content"] = parts if any(isinstance(c, dict) and c.get("type") == "diff" for c in parts) else None
+            if "_superseded" in evidence:
+                evidence["_superseded"].difference_update(values)
             # An explicit repeat of an older input after a request for a
             # different value is a change, even if the cache looks identical.
             evidence.update(values)
@@ -1765,23 +1778,7 @@ class Session:
             # if the provider restores the previous value before the write.
             for recheck in tuple(evidence.get("_guards", ())):
                 recheck()
-            from .browser_evidence import tool_images
-
-            event, evidence = observe_tool(update, self.id, self.terminals)
-            # Identical status notifications and quota counters can continue on an idle connection.
-            call_id = event["id"]
-            last = self.tool_activity.setdefault(call_id, {})
-            if "status" in update:
-                last["outcome"] = update["status"]
-            changes = {key: hash(event[key]) for key in ("input", "result", "status") if key in event}
-            if not last or any(last.get(key) != value for key, value in changes.items()) or (event.get("terminal") or {}).get("output_delta"):
-                self.record_progress()
-            last.update(changes, seen=True)
-            for image in tool_images(update):
-                await self.emit(image)
-            await self.emit(event)
-            if evidence:
-                await self.emit(evidence)
+            await self.emit_tool_update(update)
         elif kind == "plan":
             entries = update.get("entries", [])
             if entries != self.last_plan:
@@ -1799,6 +1796,24 @@ class Session:
                 {k: update[k] for k in ("used", "size", "cost") if k in update}
             )
             await self.emit({"type": "usage", **self.usage})
+
+    async def emit_tool_update(self, update):
+        from .browser_evidence import tool_images
+        event, evidence = observe_tool(update, self.id, self.terminals)
+        # Identical status notifications and quota counters can continue on an idle connection.
+        call_id = event["id"]
+        last = self.tool_activity.setdefault(call_id, {})
+        if "status" in update:
+            last["outcome"] = update["status"]
+        changes = {key: hash(event[key]) for key in ("input", "result", "status") if key in event}
+        if not last or any(last.get(key) != value for key, value in changes.items()) or (event.get("terminal") or {}).get("output_delta"):
+            self.record_progress()
+        last.update(changes, seen=True)
+        for image in tool_images(update):
+            await self.emit(image)
+        await self.emit(event)
+        if evidence:
+            await self.emit(evidence)
 
     async def handle(self, method, params):
         outcome = await self.handle_request(method, params)
@@ -1947,6 +1962,14 @@ class Session:
         automatic_patch = False
         for recheck in tuple(tracked.get("_guards", ())):
             recheck(expected, patch_content)
+        # Once a request replaces a cached input, an omitted field cannot
+        # silently revert to the old action. Only a tool update refreshes it.
+        stale = tracked.setdefault("_superseded", set())
+        for key in ("rawInput", "title", "kind", "name", "locations"):
+            if key in requested and key in prior and snapshot(requested[key]) != snapshot(prior[key]):
+                stale.add(key)
+        if stale.difference(requested):
+            return denied
         owner = self.ask
 
         def matches_evidence():

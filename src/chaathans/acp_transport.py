@@ -198,9 +198,10 @@ def redact_credential(value, secret, *, options=None, config_option=False, choic
 
 
 class Connection:
-    def __init__(self, process, notify, handle, *, credential=None, versioned=True):
+    def __init__(self, process, notify, handle, *, credential=None, versioned=True, check_prompt=None):
         self.process = process
         self.notify = notify
+        self.check_prompt = check_prompt
         self.handle = handle
         self.versioned = versioned
         self.credentials = (credential,) if isinstance(credential, str) else tuple(credential or ())
@@ -306,6 +307,10 @@ class Connection:
                 message = {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
             wire = json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False)
             if message.get("method") == "session/prompt":
+                # The adapter can change permissions while the write lock
+                # is busy. Recheck before publishing the prompt to the reader.
+                if self.check_prompt is not None:
+                    self.check_prompt()
                 # Until the prompt is written, late callbacks cannot belong to it.
                 self._private_calls.clear()
                 # A delayed reader can still be dispatching the previous
@@ -511,7 +516,7 @@ class Connection:
                         # Keep delayed tool evidence out of the next prompt's
                         # approval cache. Session-wide mode updates still apply.
                         if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
-                                and (not self.prompt_open or self._frames_read <= self._before_prompt)):
+                                and self._frames_read <= self._before_prompt):
                             continue
                         self._applying_evidence = isinstance(update, dict) and update.get("sessionUpdate") in {
                             "tool_call", "tool_call_update", "current_mode_update", "config_option_update",
