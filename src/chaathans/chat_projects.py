@@ -3,6 +3,7 @@
 import asyncio
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unicodedata
 
@@ -29,12 +30,29 @@ def component(name):
     if (not isinstance(name, str) or not 1 <= len(name) <= 100 or name.endswith((" ", "."))
             or not valid_spelling(name) or not project_inspect._visible(name)):
         raise ValueError("Use a single project or folder name without path separators.")
+    # Linux limits directory components by encoded bytes, even for names
+    # under the character cap. The managed root may not exist until approval.
+    if sys.platform == "linux":
+        root = projects_root()
+        try:
+            limit = os.pathconf(root if root.exists() else root.parent, "PC_NAME_MAX")
+        except (OSError, ValueError):
+            limit = -1  # Unknown limit. The actual directory operation is still authoritative.
+        if limit > 0 and len(os.fsencode(name)) > limit:
+            raise ValueError("Choose a shorter project or folder name for this filesystem.")
     return name
 
 
 def project_name_key(name):
     # Compare canonical spellings without changing the path approved by the owner.
-    return unicodedata.normalize("NFC", name.casefold())
+    # Reorder marks before folding can turn U+0345 into a separate letter.
+    decomposed = unicodedata.normalize("NFD", name)
+    return unicodedata.normalize("NFC", decomposed.casefold())
+
+
+def matching_projects(store, name):
+    key = project_name_key(name)
+    return [p for p in store.items("project") if project_name_key(p["name"]) == key]
 
 
 def folder_identity(path):
@@ -165,6 +183,9 @@ def create(store, chat, name, staged, *, move_chat, moving_run=None):
             or in_checkout(path.parent) or os.path.lexists(path) or project_lifecycle.by_folder(store, path)):
         raise ValueError("This folder is unavailable. Choose a new name or move to an open project.")
     with store.transaction():
+        # Another chat may have opened an equivalent name during approval or staging.
+        if matching_projects(store, name):
+            raise ValueError("A project with this name is open. Use move_chat or choose another name.")
         project = store.add("project", name=name, path=str(path), mode="open", is_git=False,
                             task_chat_id=chat["id"], task_folder_id=folder_identity(staged))
         project_marker(staged, project).touch(mode=0o600, exist_ok=False)
@@ -210,8 +231,7 @@ async def handle(store, run, args, area, *, owner, ask):
             name = component(name)
         elif not isinstance(name, str) or not name.strip():
             raise ValueError("Choose an open project by name.")
-        key = project_name_key(name)
-        matches = [p for p in store.items("project") if project_name_key(p["name"]) == key]
+        matches = matching_projects(store, name)
         if not creating:
             if len(matches) != 1:
                 raise ValueError("Choose a unique open project by name.")
@@ -220,7 +240,9 @@ async def handle(store, run, args, area, *, owner, ask):
                 return {"project": target["name"], "moved": False, "already_here": True}
             await confirm(ask, f"Move this conversation to {target['path']}? Its schedules will pause and access will reset to Auto.")
             with store.transaction():
-                if store.get("project", target["id"])["path"] != target["path"]:
+                current = matching_projects(store, name)
+                if (len(current) != 1 or current[0]["id"] != target["id"]
+                        or current[0]["path"] != target["path"]):
                     raise ValueError("The destination changed. Try again.")
                 move(store, active_chat(), target, moving_run=run["id"])
             return {"project": target["name"], "moved": True, "schedules_paused": True}

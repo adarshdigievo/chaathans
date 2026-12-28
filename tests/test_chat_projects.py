@@ -123,24 +123,70 @@ def test_managed_project_keeps_combining_marks_in_names(tmp_path, monkeypatch, n
         assert (root / name / folder / "notes.txt").read_bytes() == b"first"
 
 
-def test_canonically_equivalent_project_names_are_ambiguous(tmp_path):
+def test_managed_name_respects_linux_filesystem_byte_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_projects, "projects_root", lambda: tmp_path / "projects")
+    if chat_projects.sys.platform != "linux":
+        monkeypatch.setattr(chat_projects.sys, "platform", "linux")
+        monkeypatch.setattr(os, "pathconf", lambda path, key: 255, raising=False)
+    elif os.pathconf(tmp_path, "PC_NAME_MAX") != 255:
+        pytest.skip("This filesystem has a different component length limit.")
+    name = "കു" * 42 + "ക"
+    assert len(os.fsencode(name)) == 255
+    assert chat_projects.component(name) == name
+    with pytest.raises(ValueError, match="shorter"):
+        chat_projects.component(name + "ു")
+
+
+@pytest.mark.parametrize("names", [
+    ("Café", "Cafe\u0301"),
+    ("α\u0345\u0301", "α\u0301\u0345"),
+])
+def test_canonically_equivalent_project_names_are_ambiguous(tmp_path, names):
     async def unexpected(question):
         pytest.fail("An ambiguous project should never be offered for approval.")
 
     with closing(Store(tmp_path / "state")) as store:
-        for index, name in enumerate(("Café", "Cafe\u0301")):
+        for index, name in enumerate(names):
             path = tmp_path / str(index)
             path.mkdir()
             store.add("project", name=name, path=str(path))
         chat = store.add("chat", title="Reports")
         run = store.add("run", chat_id=chat["id"], status="running")
-        move = dict(action="move_chat", project_name="Café")
+        move = dict(action="move_chat", project_name=names[0])
         with pytest.raises(ValueError, match="unique open project"):
             asyncio.run(chat_projects.handle(store, run, move, tmp_path, owner=True, ask=unexpected))
         assert not store.get("chat", chat["id"]).get("project_id")
 
 
-@pytest.mark.parametrize("name,requested", [("R&D (C++)", "R&D (C++)"), ("Cafe\u0301", "CAFÉ")])
+@pytest.mark.parametrize("action", ["create_project", "move_chat"])
+def test_equivalent_name_opened_during_approval_blocks_the_change(tmp_path, monkeypatch, action):
+    root = tmp_path / "projects"
+    monkeypatch.setattr(chat_projects, "projects_root", lambda: root)
+    with closing(Store(tmp_path / "state")) as store:
+        chat = store.add("chat", title="Reports")
+        run = store.add("run", chat_id=chat["id"], status="running")
+        if action == "move_chat":
+            target = tmp_path / "target"
+            target.mkdir()
+            store.add("project", name="Café", path=str(target))
+
+        async def allow(question):
+            other = tmp_path / "other"
+            other.mkdir()
+            store.add("project", name="Cafe\u0301", path=str(other))
+            return {"option": "allow"}
+
+        args = dict(action=action, project_name="Café", move_chat=True)
+        with pytest.raises(ValueError, match="destination changed|name is open"):
+            asyncio.run(chat_projects.handle(store, run, args, tmp_path, owner=True, ask=allow))
+        assert not store.get("chat", chat["id"]).get("project_id")
+        assert not (root / "Café").exists()
+        assert len(store.items("project")) == (2 if action == "move_chat" else 1)
+
+
+@pytest.mark.parametrize("name,requested", [
+    ("R&D (C++)", "R&D (C++)"), ("Cafe\u0301", "CAFÉ"), ("\u1fb4", "\u1fb3\u0301"),
+])
 def test_existing_project_requires_owner_choice_and_preserves_scope(tmp_path, monkeypatch, name, requested):
     driver = Agent()
     monkeypatch.setattr(chat_projects, "projects_root", lambda: tmp_path / "projects")
