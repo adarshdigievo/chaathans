@@ -35,7 +35,7 @@ def text_result(value):
     return None
 
 
-def observe_tool(update, session_id, terminals):
+def observe_tool(update, session_id, terminals, *, credentials=()):
     """Return the partial tool event and optional terminal-exit evidence for its run."""
     call = update["toolCallId"]
     event = {"type": "tool", "id": call, "session_id": session_id}
@@ -99,6 +99,11 @@ def observe_tool(update, session_id, terminals):
         chunk = delta["data"]
         prior = terminal["raw"]
         raw_text = prior + chunk
+        # The transport scrubs each frame separately. A credential split
+        # across output chunks becomes visible only after joining them.
+        for secret in credentials:
+            if secret:
+                raw_text = raw_text.replace(secret, "[redacted]")
         redacted = SECRET.sub("[redacted]", raw_text)[-OUTPUT_LIMIT:]
         sanitized_chunk = SECRET.sub("[redacted]", chunk)
         if (SECRET.sub("[redacted]", prior) + sanitized_chunk)[-OUTPUT_LIMIT:] == redacted:

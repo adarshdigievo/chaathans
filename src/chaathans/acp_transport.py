@@ -100,6 +100,16 @@ class RedactedTool(dict):
 class LateToolStatus(dict):
     """A terminal status read after another prompt started, for display only."""
 
+    def __init__(self, update):
+        # Select only output from the already scrubbed frame. Never copy
+        # inputs, patches, locations or provider-specific approval metadata.
+        super().__init__({key: update[key] for key in ("sessionUpdate", "toolCallId", "status", "rawOutput")
+                          if key in update})
+        meta = update.get("_meta")
+        if isinstance(meta, dict):
+            fields = ("terminal_info", "terminal_output", "terminal_output_delta", "terminal_exit")
+            self["_meta"] = {key: meta[key] for key in fields if isinstance(meta.get(key), dict)}
+
 
 def redact_payload(message, field, request_method, secret):
     """Decode permission notifications before scrubbing their user-controlled values."""
@@ -223,10 +233,12 @@ def permission_values(kind, payload):
 
 
 class Connection:
-    def __init__(self, process, notify, handle, *, credential=None, versioned=True, check_prompt=None):
+    def __init__(self, process, notify, handle, *, credential=None, versioned=True, check_prompt=None,
+                 read_permissions=permission_values):
         self.process = process
         self.notify = notify
         self.check_prompt = check_prompt
+        self.read_permissions = read_permissions
         self.handle = handle
         self.versioned = versioned
         self.credentials = (credential,) if isinstance(credential, str) else tuple(credential or ())
@@ -403,7 +415,7 @@ class Connection:
                 raise AgentDisconnected() from exc
             value = await asyncio.wait_for(result, timeout)
             if result in self._newer_modes:
-                confirmed = permission_values(method, value)
+                confirmed = self.read_permissions(method, value)
                 if any(key in confirmed and confirmed[key] != mode for key, mode in self._newer_modes[result].items()):
                     raise AgentError("The agent changed its permissions during setup. The prompt was withheld.")
             if method == "session/prompt" and isinstance(value, dict) and value.get("stopReason") == "error":
@@ -572,9 +584,7 @@ class Connection:
                         if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
                                 and self._frames_read <= self._before_prompt):
                             if update.get("status") in ("completed", "failed") and isinstance(update.get("toolCallId"), str):
-                                status = LateToolStatus(sessionUpdate=update["sessionUpdate"],
-                                                        toolCallId=update["toolCallId"], status=update["status"])
-                                await self.notify(msg["method"], {**params, "update": status})
+                                await self.notify(msg["method"], {**params, "update": LateToolStatus(update)})
                             continue
                         self._applying_mode = isinstance(update, dict) and update.get("sessionUpdate") in (
                             "current_mode_update", "config_option_update",
@@ -587,7 +597,7 @@ class Connection:
                                     "session/new", "session/resume", "session/load",
                                     "session/set_config_option", "session/set_model", "session/set_mode",
                                 ):
-                                    latest = permission_values(update["sessionUpdate"], update)
+                                    latest = self.read_permissions(update["sessionUpdate"], update)
                                     self._newer_modes.setdefault(waiting, {}).update(latest)
                         self._applying_evidence = isinstance(update, dict) and update.get("sessionUpdate") in {
                             "tool_call", "tool_call_update", "current_mode_update", "config_option_update",

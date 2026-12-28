@@ -27,7 +27,8 @@ from .native_sessions import claude_history, list_native_sessions as list_native
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
-    PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
+    PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool,
+    permission_values, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1359,7 +1360,7 @@ class Session:
                              "and can run on this computer, then retry.") from exc
         self.conn = Connection(
             proc, self.notify, self.handle, credential=session_secrets(env, setup.get("mcpServers", [])),
-            check_prompt=self.check_prompt_permissions,
+            check_prompt=self.check_prompt_permissions, read_permissions=self.read_permissions,
         )
         client_meta = {"terminal_output_delta": True}
         if self.provider == "copilot":
@@ -1574,6 +1575,25 @@ class Session:
         finally:
             self.waiting_for_owner = False
             self.record_progress()
+
+    def read_permissions(self, kind, payload):
+        selection = self.extensions.get("registry_mode")
+        if not selection or not self.provider.startswith("registry-"):
+            return permission_values(kind, payload)
+        if not isinstance(payload, dict):
+            return {}
+        if kind == "current_mode_update":
+            return {registry_runtime.LEGACY_MODE_ID: payload.get("currentModeId")}
+        # A registry configuration replaces the advertised controls. A
+        # missing selector or choice withdraws the previous confirmation.
+        if kind == "config_option_update":
+            options = registry_runtime.mode_options(payload.get("configOptions"), previous=self.options)
+        else:
+            options = registry_runtime.mode_options(payload.get("configOptions"), payload.get("modes"))
+        selector = registry_runtime.selected_mode(options, selection)
+        if selector is None and kind != "config_option_update":
+            return {}
+        return {selection["config_id"]: (selector or {}).get("currentValue")}
 
     def check_prompt_permissions(self):
         if self.permissions_widened:
@@ -1810,7 +1830,7 @@ class Session:
 
     async def emit_tool_update(self, update):
         from .browser_evidence import tool_images
-        event, evidence = observe_tool(update, self.id, self.terminals)
+        event, evidence = observe_tool(update, self.id, self.terminals, credentials=getattr(self.conn, "credentials", ()))
         # Identical status notifications and quota counters can continue on an idle connection.
         call_id = event["id"]
         last = self.tool_activity.setdefault(call_id, {})
@@ -1980,12 +2000,15 @@ class Session:
             if key in requested and key in prior and snapshot(requested[key]) != snapshot(prior[key]):
                 stale.add(key)
         locations = call.get("locations", prior.get("locations", []))
-        if (call.get("kind") or prior.get("kind")) == "edit":
+        if "edit" in (call.get("kind"), prior.get("kind")):
             # A retry cannot hide paths disclosed in an earlier request or
             # notification. Only a tool update can narrow the affected files.
             paths = edit_paths(locations)
             known = tracked.get("_edit_paths", set())
             if paths is None or known is None or not known <= paths:
+                # A conflicting request may itself disclose another file.
+                # Wait for a fresh locations update before trusting this ID.
+                tracked["_edit_paths"] = None
                 return denied
             tracked["_edit_paths"] = paths
         if stale.difference(requested):
@@ -2132,6 +2155,13 @@ class Session:
                 allowed = copilot_adapter.private_edit(self.work, raw)
             elif kind == "edit" and raw is None and native_tool is None:
                 allowed = experiment_workspace.allowed_patch(self.work, call, cached_patch)
+                if allowed and self.provider != "codex":
+                    # The first inline patch may follow empty progress. Once
+                    # updated, a retry must repeat the latest patch exactly.
+                    version = versions.get("content")
+                    if (tracked.setdefault("_first_patch_version", version) is not version
+                            and patch_content != before["content"]):
+                        return denied
                 automatic_patch = allowed
             else:
                 allowed = False

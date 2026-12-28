@@ -1174,9 +1174,16 @@ def test_non_codex_patch_can_be_revoked_but_not_reused(tmp_path, provider, repla
         patch = [{"type": "diff", "path": "notes", "newText": "test"}]
         call = {"toolCallId": "edit", "kind": "edit", "locations": [{"path": "notes"}]}
         params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
-        grant = await session.handle_request("session/request_permission", {
-            **params, "toolCall": {**call, "content": patch},
-        })
+
+        async def request(content):
+            return await session.handle_request("session/request_permission", {
+                **params, "toolCall": {**call, "content": content},
+            })
+
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            **call, "sessionUpdate": "tool_call", "content": [],
+        }})
+        grant = await request(patch)
         assert grant.still_allowed()
         for content in (patch, replacement):
             await session.notify("session/update", {"sessionId": "s", "update": {
@@ -1185,6 +1192,14 @@ def test_non_codex_patch_can_be_revoked_but_not_reused(tmp_path, provider, repla
             assert grant.still_allowed() == (content == patch)
         retry = await session.handle_request("session/request_permission", params)
         assert retry["outcome"]["outcome"] == "cancelled"
+        assert (await request(patch))["outcome"]["outcome"] == "cancelled"
+        latest = replacement or [{**patch[0], "newText": "fresh"}]
+        if not replacement:
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                **call, "sessionUpdate": "tool_call_update", "content": latest,
+            }})
+        assert (await request(latest)).still_allowed()
+        assert not grant.still_allowed()
 
     asyncio.run(run())
 
@@ -1280,6 +1295,67 @@ def test_prompt_observes_mode_changes_in_the_confirmation_batch(tmp_path, monkey
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("change", ["changed", "removed", "choice_removed", "duplicate", "same", "before", "other"])
+def test_registry_prompt_checks_the_selected_control_after_confirmation(tmp_path, monkeypatch, change):
+    from chaathans.acp_transport import AgentError
+
+    async def run():
+        selection = {"config_id": "opaque/id", "value": "manual"}
+        session = Session("registry-example", tmp_path, tmp_path, False, False, {"registry_mode": selection})
+        stream = asyncio.StreamReader()
+        sent = []
+        control = {"id": "opaque/id", "type": "select", "category": "permissions", "currentValue": "manual",
+                   "options": [{"value": "manual"}, {"value": "auto"}]}
+        previous = {**control, "currentValue": "auto"}
+        other = {**control, "id": "other"}
+
+        def write(data):
+            message = json.loads(data)
+            method = message["method"]
+            sent.append(method)
+            if method == "initialize":
+                result = {"protocolVersion": 1}
+            elif method == "session/new":
+                result = {"sessionId": "s", "configOptions": [previous, other]}
+            elif method == "session/set_config_option":
+                assert message["params"]["configId"] == selection["config_id"]
+                result = {"configOptions": [control, other]}
+            else:
+                assert method == "session/prompt"
+                result = {"stopReason": "end_turn"}
+            frames = [{"id": message["id"], "result": result}]
+            if method == "session/set_config_option":
+                latest = {"removed": [other], "choice_removed": [{**control, "options": [{"value": "auto"}]}],
+                          "duplicate": [control, previous], "same": [control, other],
+                          "other": [control, {**other, "currentValue": "auto"}]}.get(change, [previous, other])
+                frames.insert(0 if change == "before" else 1, {"method": "session/update", "params": {
+                    "sessionId": "s", "update": {"sessionUpdate": "config_option_update", "configOptions": latest},
+                }})
+            stream.feed_data(b"".join(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n" for frame in frames))
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        await session.open(None, AsyncMock(), custom_launch=(["fixture"], {}, {"cwd": str(tmp_path)}, tmp_path))
+
+        async def prompt():
+            await session.apply_registry_mode(selection)
+            await session.request_prompt([])
+
+        try:
+            if change in {"same", "before", "other"}:
+                await asyncio.wait_for(prompt(), 2)
+                assert sent[-1] == "session/prompt"
+            else:
+                with pytest.raises(AgentError, match="permission|mode"):
+                    await asyncio.wait_for(prompt(), 2)
+                assert "session/prompt" not in sent
+        finally:
+            stream.feed_eof()
+            await session.conn.reader
+
+    asyncio.run(run())
+
+
 def test_mode_widened_while_prompt_waits_for_write_lock(tmp_path):
     from chaathans.acp_transport import AgentError
 
@@ -1353,7 +1429,7 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
 
 
 @pytest.mark.parametrize("provider", ["codex", "claude"])
-@pytest.mark.parametrize("source", ["notification", "request"])
+@pytest.mark.parametrize("source", ["notification", "request", "conflict", "changed_kind"])
 def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, source):
     async def run():
         background = provider == "claude"
@@ -1372,6 +1448,8 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
             update["content"] = [{"type": "diff", "path": "one.py", "newText": "new"}]
         if source == "notification":
             update["locations"] = locations
+        elif source in {"conflict", "changed_kind"}:
+            update["locations"] = locations[:1]
         await session.notify("session/update", {"sessionId": "s", "update": update})
 
         async def request(**fields):
@@ -1383,12 +1461,19 @@ def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, so
 
         if source == "request":
             assert await request(locations=locations) == "cancelled"
+        if source in {"conflict", "changed_kind"}:
+            kind = "read" if source == "changed_kind" else "edit"
+            assert await request(kind=kind, locations=locations[1:]) == "cancelled"
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "edit", "status": "in_progress",
+            }})
+            assert await request(kind="edit", locations=locations[:1]) == "cancelled"
         assert await request() == "cancelled"
         assert await request(locations=[]) == "cancelled"
         assert await request(locations=locations[:1]) == "cancelled"
         session.ask.assert_not_awaited()
         await session.notify("session/update", {"sessionId": "s", "update": {
-            "sessionUpdate": "tool_call_update", "toolCallId": "edit", "locations": locations[:1],
+            "sessionUpdate": "tool_call_update", "toolCallId": "edit", "kind": "edit", "locations": locations[:1],
         }})
         assert await request() == "selected"
 
@@ -1460,30 +1545,46 @@ def test_text_output_does_not_revoke_non_patch_permission(tmp_path, provider):
 
 
 @pytest.mark.parametrize("status", ["completed", "failed"])
-def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tmp_path, status):
+@pytest.mark.parametrize("output", ["rawOutput", "terminal_output", "terminal_output_delta", "split"])
+def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tmp_path, status, output):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.id = "s"
         stream = asyncio.StreamReader()
         retry = asyncio.Event()
         events = []
+        code = 0 if status == "completed" else 7
+        text = "result fixture-private sk-proj-" + "x" * 24
+        initial = {}
+        if output == "split":
+            initial = {"_meta": {"terminal_output_delta": {"terminal_id": "term", "data": "result fixture-"}}}
+            text = text.removeprefix("result fixture-")
+        if output == "rawOutput":
+            result = {"rawOutput": {"stdout": text, "exitCode": code}}
+        else:
+            field = "terminal_output_delta" if output == "split" else output
+            result = {"_meta": {"terminal_info": {"terminal_id": "term", "cwd": "/work"},
+                                field: {"terminal_id": "term", "data": text},
+                                "terminal_exit": {"terminal_id": "term", "exit_code": code}}}
 
         async def emit(event):
             if event["type"] == "plan":
                 await retry.wait()
             events.append(event)
 
-        def update(kind, **fields):
+        def update(event_type, **fields):
             return {"method": "session/update", "params": {"sessionId": "s", "update": {
-                "sessionUpdate": kind, **fields,
+                "sessionUpdate": event_type, **fields,
             }}}
 
         def write(data):
             identifier = json.loads(data)["id"]
             reply = {"id": identifier, "result": {"stopReason": "end_turn"}}
             if identifier == 1:
-                frames = [update("tool_call", toolCallId="t", status="in_progress"), reply, update("plan", entries=[]),
-                          update("tool_call_update", toolCallId="t", status=status, rawInput={"file_path": "old"}),
+                frames = [update("tool_call", toolCallId="t", kind="execute", status="in_progress", **initial),
+                          reply, update("plan", entries=[]),
+                          update("tool_call_update", toolCallId="t", status=status, rawInput={"command": "old"},
+                                 content=[{"type": "diff", "path": "old", "newText": "old"}], **result),
                           update("tool_call_update", toolCallId="unseen", status=status)]
             else:
                 retry.set()
@@ -1492,7 +1593,7 @@ def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tm
 
         session.emit = emit
         proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
-        conn = session.conn = Connection(proc, session.notify, session.handle)
+        conn = session.conn = Connection(proc, session.notify, session.handle, credential="fixture-private")
         try:
             await asyncio.wait_for(session.request_prompt([]), 2)
             await asyncio.wait_for(session.request_prompt([]), 2)
@@ -1500,7 +1601,17 @@ def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tm
                 ("t", "in_progress"), ("t", status),
             ]
             assert session.tool_activity["t"]["outcome"] == status
-            assert "old" not in str(events)
+            final = [e for e in events if e["type"] == "tool"][-1]
+            assert final["result"] == "result [redacted] [redacted]"
+            assert final["terminal"]["exit_code"] == code
+            if output == "split":
+                assert final["terminal"]["output"] == final["result"]
+                assert "output_delta" not in final["terminal"]
+            if output != "rawOutput":
+                assert final["terminal"]["exited"] and final["terminal"]["cwd"] == "/work"
+            proof, = [e for e in events if e["type"] == "evidence"]
+            assert proof["content"] == f"Exit code {code}.\nresult [redacted] [redacted]"
+            assert not any(value in str(events) for value in ("old", "fixture-private", "sk-proj-"))
             assert not session.tool_calls and not session.permission_evidence
         finally:
             retry.set()
