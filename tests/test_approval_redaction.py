@@ -570,3 +570,30 @@ def test_permission_preserves_identity_and_withdraws_pending_dialog(tmp_path, ca
             assert not reply.still_allowed()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("where", ["params", "request", "update"])
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_invalid_mcp_flags_cannot_authorize_native_attachment(tmp_path, where, value):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {})
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.work = tmp_path
+        attachment = tmp_path / "notes"
+        attachment.write_text("fixture")
+        session.attachment_paths = {attachment}
+        call = {"toolCallId": "t", "kind": "read", "rawInput": {"path": "notes"}}
+        params = {"toolCall": call, "sessionId": "s", "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        if where == "params":
+            params["_meta"] = {"is_mcp_tool_approval": value}
+        elif where == "request":
+            call["_meta"] = {"is_mcp_tool_call": value}
+        else:
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "t", "_meta": {"is_mcp_tool_call": value},
+            }})
+        reply = await session.handle_request("session/request_permission", params)
+        assert reply["outcome"]["outcome"] == "cancelled"
+
+    asyncio.run(run())

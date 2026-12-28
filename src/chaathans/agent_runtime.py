@@ -1026,6 +1026,9 @@ def permission_fields(call):
         values["conflicting_identity"] = True
         return values
     if "is_mcp_tool_call" in meta:
+        if not isinstance(meta["is_mcp_tool_call"], bool):
+            values["conflicting_identity"] = True
+            return values
         values["mcp"] = meta["is_mcp_tool_call"]
     if claude:
         if claude.get("mcpServer") is not None:
@@ -1813,10 +1816,16 @@ class Session:
         server = tracked.get("server", prior.get("server"))
         if server and server != requested.get("server"):
             return denied
-        meta = params.get("_meta")
-        if meta is not None and not isinstance(meta, dict):
+        if isinstance(params, RedactedTool) or prior.get("redacted"):
             return denied
-        mcp = (meta or {}).get("is_mcp_tool_approval") is True
+        # Normalize the optional metadata envelope once, before applying
+        # provider policies. A supplied permission marker must be boolean.
+        if "_meta" in params and params["_meta"] is None:
+            params = {**params, "_meta": {}}
+        meta = params.get("_meta", {})
+        if not isinstance(meta, dict) or not isinstance(meta.get("is_mcp_tool_approval", False), bool):
+            return denied
+        mcp = meta.get("is_mcp_tool_approval", False)
         if self.provider == "codex":
             if ((tracked.get("mcp") is True and not mcp)
                     or ("mcp" in requested and requested["mcp"] is not mcp)):
@@ -1844,8 +1853,6 @@ class Session:
                     return False
             return True
 
-        if isinstance(params, RedactedTool) or prior.get("redacted"):
-            return denied
         withdrawn = False
         dialog = None
 
@@ -1916,7 +1923,7 @@ class Session:
             if (self.provider == "claude" and claude.get("mcpServer", {}).get("name") == "chaathans-workspace"
                     and claude.get("toolName") in {"run_pr_tests", "read_pr_file", "mcp__chaathans-workspace__read_pr_file", "mcp__chaathans-workspace__run_pr_tests"}):
                 return grant_once
-            if (self.provider == "codex" and mcp
+            if (self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
                     and title in {"mcp.chaathans-workspace.run_pr_tests", "mcp.chaathans-workspace.read_pr_file"}):
                 return grant_once
         if self.extensions.get("task_workspace") and not (self.review or self.planning) and tool_id and (
