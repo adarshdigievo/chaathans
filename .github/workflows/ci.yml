@@ -44,6 +44,9 @@ jobs:
         run: node --test desktop/test/window-bounds.test.cjs
       - name: Check managed project folders on the native filesystem
         run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
+      - name: Test Codex sign-in links on macOS
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/test_codex_auth_link.py
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py

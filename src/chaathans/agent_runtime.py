@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -373,6 +374,75 @@ async def provider_allowance(provider):
 
 def codex_auth_file():
     return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
+
+
+def codex_link_uses_session(source, auth):
+    """Would linking the session to this profile make a symlink loop?"""
+    # Compare entries, not final destinations. Two independent profiles
+    # pointing at today's account can receive different sign-ins later.
+    seen = set()
+    while True:
+        try:
+            entry = source.lstat()
+        except FileNotFoundError:
+            # A profile may not have a sign-in (or even a directory) yet.
+            if source.name != auth.name:
+                return False
+            try:
+                return auth.parent.samefile(source.parent)
+            except FileNotFoundError:
+                return auth.parent.resolve() == source.parent.resolve()
+        if not stat.S_ISLNK(entry.st_mode):
+            return False
+        try:
+            if os.path.samestat(entry, auth.lstat()):
+                return True
+        except FileNotFoundError:
+            pass
+        identity = entry.st_dev, entry.st_ino
+        if identity in seen:
+            raise AgentError("Could not share your Codex sign-in. The selected profile contains a link loop.")
+        seen.add(identity)
+        source = source.parent / source.readlink()
+
+
+def share_codex_sign_in(home):
+    auth = home / "auth.json"
+    source = codex_auth_file().absolute()
+    try:
+        if os.name == "nt":
+            if not source.is_file():
+                return
+            # A legacy session can keep even a new session's target multiply
+            # linked. Do not let Codex spend a refresh token it cannot save.
+            if source.stat().st_nlink > 1:
+                raise AgentError(
+                    "The Codex sign-in still has a hard link. Close other Codex sessions, "
+                    "sign out of Codex and sign in again, then retry."
+                )
+            if auth.exists() and auth.samefile(source):
+                return
+        else:
+            if auth.is_symlink():
+                if auth.readlink() == source:
+                    return
+            elif auth.exists():
+                return
+            if codex_link_uses_session(source, auth):
+                return
+
+        # Stage beside the session file so a failed switch leaves it intact.
+        with tempfile.TemporaryDirectory(dir=home) as staging:
+            temp = Path(staging) / "auth.json"
+            temp.symlink_to(source)
+            temp.replace(auth)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:  # ERROR_PRIVILEGE_NOT_HELD
+            raise AgentError(
+                "Chaathans needs Windows Developer Mode to share your Codex sign-in. "
+                "Turn on Developer Mode in Windows Settings, then try again."
+            ) from exc
+        raise AgentError(f"Could not share your Codex sign-in with this session: {exc.strerror}") from exc
 
 
 def install_skills(directory, skills, provider):
@@ -776,33 +846,7 @@ def prepare(
             native_owner_tools=native_owner_tools,
             permission_mode=permission_mode,
         )
-        auth = home / "auth.json"
-        source_auth = codex_auth_file().absolute()
-        if os.name == "nt" and source_auth.is_file():
-            # A legacy session can keep even a new session's target multiply
-            # linked. Do not let Codex spend a refresh token it cannot save.
-            if source_auth.stat().st_nlink > 1:
-                raise AgentError(
-                    "The Codex sign-in still has a hard link. Close other Codex sessions, "
-                    "sign out of Codex and sign in again, then retry."
-                )
-            if not auth.exists() or not auth.samefile(source_auth):
-                # Codex refuses to save refreshed credentials while its account file has
-                # a hard link, and a copy would go stale because refresh tokens work once.
-                temp = home / "auth-link.tmp"
-                temp.unlink(missing_ok=True)
-                try:
-                    temp.symlink_to(source_auth)
-                    temp.replace(auth)
-                except OSError as exc:
-                    if exc.winerror == 1314:  # ERROR_PRIVILEGE_NOT_HELD
-                        raise AgentError(
-                            "Chaathans needs Windows Developer Mode to share your Codex sign-in. "
-                            "Turn on Developer Mode in Windows Settings, then try again."
-                        ) from exc
-                    raise AgentError(f"Could not share your Codex sign-in with this session: {exc.strerror}") from exc
-        elif not auth.is_symlink() and not auth.exists() and os.name != "nt":
-            auth.symlink_to(source_auth)
+        share_codex_sign_in(home)
     else:
         reads = ["Read", "Glob", "Grep"]
         if external:
