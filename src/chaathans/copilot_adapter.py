@@ -72,21 +72,38 @@ def retry_failure_prefix(text):
     return False
 
 
-def bundled_failure(text):
-    """One untagged frame can contain both the retry notice and an error line."""
-    first, _, rest = text.lstrip().partition("\n")
-    if first.rstrip() == RETRY_NOTICE and rest.strip() and (
-        retry_failure_prefix(rest) or response_failure(rest) or rest.startswith("Error: Execution failed: ")
-    ):
-        return rest
+def bundled_retries(text):
+    """Separate complete notice lines only when another diagnostic follows."""
+    part = text.lstrip()
+    if not part.startswith(RETRY_NOTICE):
+        return None
+    lines = re.match(r"(?:" + re.escape(RETRY_NOTICE) + r"[ \t]*\r?\n)+", part)
+    if not lines:
+        return None
+    rest = part[lines.end():]
+    tail = rest.lstrip()
+    if tail and (RETRY_NOTICE.startswith(tail) or retry_failure_prefix(rest)
+                 or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
+        return lines[0].count("\n"), rest
     return None
+
+
+def continues_diagnostic(prefix, text, retrying):
+    """After activity, distinguish a split header/status from a new answer."""
+    partial = response_failure(prefix)
+    if partial and partial.reading_code:
+        return text[0] in "0123456789"
+    combined = prefix + text
+    if truncated_retry_failure(prefix):
+        return retry_failure_prefix(combined) or response_failure(combined) is not None
+    return diagnostic_start(combined, retrying)
 
 
 def diagnostic_start(text, retrying):
     """A held fragment of prose must not mask a fresh provider frame."""
     part = text.lstrip()
     return bool(part) and (
-        RETRY_NOTICE.startswith(part) or is_notice(text) or bundled_failure(text) is not None
+        RETRY_NOTICE.startswith(part) or is_notice(text) or bundled_retries(text) is not None
         or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
         or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
     )

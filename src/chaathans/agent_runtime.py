@@ -1550,7 +1550,7 @@ class Session:
             self.retry_activity = False
             from . import copilot_adapter
             if text.startswith("Error: Execution failed: ") or copilot_adapter.truncated_retry_failure(text):
-                self.mark_response_failure(copilot_adapter.ResponseFailure())
+                self.mark_response_failure(copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure())
                 await self.replay_retry_chunks()
             else:
                 await self.replay_retry_chunks(text)
@@ -1661,7 +1661,18 @@ class Session:
                     self.pending_retry_error.consume(text)
                     self.record_progress()
                     return
-                if self.retry_prefix and named and message_id == self.current_message_id:
+                if self.retry_prefix and named and (
+                    message_id == self.current_message_id
+                    or (message_id not in self.message_texts and self.retry_prefix.lstrip().startswith("E"))
+                ):
+                    # A tagged partial reply can arrive between two fragments
+                    # of the same untagged failure. Classify them independently.
+                    if message_id not in self.message_texts:
+                        if message_id in self.prior_message_ids and self.has_new_message_id:
+                            return
+                        if message_id not in self.prior_message_ids:
+                            self.has_new_message_id = True
+                        self.retry_activity = True
                     self.retry_deltas.append((len(self.retry_prefix), message_id, text))
                     self.record_progress()
                     return
@@ -1669,9 +1680,10 @@ class Session:
                     # A tool or thought can separate two parts of a diagnostic.
                     # Only split off a new answer if it cannot finish the header.
                     from . import copilot_adapter
-                    if not copilot_adapter.diagnostic_start(self.retry_prefix + text, self.copilot_retrying):
+                    if not copilot_adapter.continues_diagnostic(self.retry_prefix, text, self.copilot_retrying):
+                        progress = self.after_progress
                         await self.flush_retry_prefix()
-                        self.after_progress = True
+                        self.after_progress = progress
                     self.retry_activity = False
                 if self.retry_prefix and not named:
                     from . import copilot_adapter
@@ -1731,17 +1743,23 @@ class Session:
                     from . import copilot_adapter
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
-                    if remainder := copilot_adapter.bundled_failure(text):
+                    if bundle := copilot_adapter.bundled_retries(text):
+                        count, text = bundle
                         self.copilot_retrying = True
-                        await self.emit({"type": "notice", "text": copilot_adapter.RETRY_NOTICE})
-                        text = remainder
+                        for _ in range(count):
+                            await self.emit({"type": "notice", "text": copilot_adapter.RETRY_NOTICE})
+                    if self.copilot_retrying and text.lstrip("\r\n").startswith("Error: Execution failed: "):
+                        text = text.lstrip("\r\n")
                     error = copilot_adapter.response_failure(text)
                     # Execution failures were already explicit provider diagnostics
                     # before retry notices were added. They need no preceding notice.
                     execution_failure = text.startswith("Error: Execution failed: ")
                     if error and (self.copilot_retrying or execution_failure):
-                        self.mark_response_failure(error)
+                        if error.reading_code and len(error.code) < 3:
+                            self.retry_prefix = text
+                            return
                         await self.replay_retry_chunks()
+                        self.mark_response_failure(error)
                         return
                     part = text.lstrip()
                     if ("Error: Execution failed: ".startswith(text)
@@ -1754,8 +1772,8 @@ class Session:
                     # after partial output. Tagged quotations bypass this path.
                     continuing = self.text and not self.after_progress
                     if execution_failure:
-                        self.mark_response_failure(copilot_adapter.ResponseFailure())
                         await self.replay_retry_chunks()
+                        self.mark_response_failure(copilot_adapter.ResponseFailure())
                         return
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
                         await self.replay_retry_chunks()

@@ -304,12 +304,15 @@ def test_copilot_retry_notice_and_diagnostic_can_split_at_any_character(tmp_path
                 await session.request_prompt([])
             if first:
                 assert events.pop(1 if chunks[0] == notice else 0)["text"] == first
-            assert events == [{"type": "notice", "text": notice}]
+            assert events == [{"type": "notice", "text": notice}] * "".join(chunks).count(notice)
             assert "".join(session.text) == (first or "")
 
     async def run():
         await attempt((notice, "    ", failure.split("Last error:")[0]), recover=True)
         await attempt((notice + "\n" + failure,))
+        await attempt((notice + "\n" + notice + "\n" + failure,))
+        await attempt((notice + "\r\n" + notice, failure))
+        await attempt((notice + "\n" + notice[:12], notice[12:] + "\n" + failure))
         await attempt((notice[:10], notice[10:] + "\r\n" + failure[:23], failure[23:]))
         for i in range(1, len(notice)):
             await attempt((notice[:i], notice[i:], failure))
@@ -539,6 +542,7 @@ def test_copilot_retry_distinguishes_fragmented_failure_from_an_answer(tmp_path,
     "exhausted", "wrapped", "wrapped_alone", "recovered", "quoted", "untagged", "split",
     "retry_quote", "blank", "fallback", "tagged", "wrapped_blank", "wrapped_tagged_blank",
     "wrapped_detail", "wrapped_status", "wrapped_prefix", "fallback_blank", "truncated",
+    "newline", "bundled_newline",
 ])
 def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -573,6 +577,10 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
             chunks = ("Error: Execution failed: private-provider-detail", " private")
         if mode == "fallback_blank":
             chunks = (retry, "\n", "Error: Execution failed: private-provider-detail")
+        if mode in {"newline", "bundled_newline"}:
+            chunks = (retry, "\nError: Execution failed: private-provider-detail")
+            if mode == "bundled_newline":
+                chunks = ("\n".join(chunks),)
         if mode == "truncated":
             chunks = (retry, error.split("502")[0])
         if mode == "tagged":
@@ -594,7 +602,7 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if mode in {"fallback", "fallback_blank", "truncated"}:
+    if mode in {"fallback", "fallback_blank", "truncated", "newline", "bundled_newline"}:
         with pytest.raises(AgentError, match="Copilot") as failure:
             asyncio.run(session.request_prompt([]))
         assert "private-provider-detail" not in str(failure.value)
@@ -610,3 +618,53 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         expected = {"recovered": "Reviewed successfully.", "tagged": "Reviewed successfully.", "quoted": retry + error}
         assert "".join(e["text"] for e in events if e["type"] == "delta") == "".join(session.text)
         assert "".join(session.text) == expected.get(mode, error + " is the quoted warning.")
+
+
+@pytest.mark.parametrize("boundary", ["thought", "tool", "message"])
+@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer"])
+def test_copilot_interrupted_diagnostic(tmp_path, boundary, split):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def update(kind, text, **extra):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, **extra,
+        }})
+
+    async def request(*args, **kwargs):
+        header = "Error: Failed to get response from the AI model; retried 5 times "
+        wrapped = header.replace("Error: ", "Error: Execution failed: ")
+        first, last = {
+            "header": (header, "Last error: 502 private"),
+            "wrapper": ("Error: Execution ", "failed: private"),
+            "code": (header + "Last error: 5", "02 private"),
+            "two_digits": (header + "Last error: 50", "2 private"),
+            "answer": (header + "Last error: 5", "Clean answer"),
+            "wrapped_answer": (wrapped, "Clean answer"),
+        }[split]
+        await update("agent_message_chunk", "Info: Request failed due to a transient API error. Retrying...")
+        await update("agent_message_chunk", first)
+        if boundary == "tool":
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read", "kind": "read",
+            }})
+        elif boundary == "thought":
+            await update("agent_thought_chunk", "Thinking")
+        else:
+            await update("agent_message_chunk", "Partial ", messageId="c")
+        await update("agent_message_chunk", last)
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if split.endswith("answer"):
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == ("Partial " if boundary == "message" else "") + "Clean answer"
+    else:
+        with pytest.raises(AgentError, match="Copilot" if split == "wrapper" else "HTTP 502"):
+            asyncio.run(session.request_prompt([]))
+    assert not any("private" in e.get("text", "") for e in events)
