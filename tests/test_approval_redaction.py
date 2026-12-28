@@ -703,3 +703,45 @@ def test_unlocked_permission_writer_checks_a_batch_before_replying(tail):
         )
 
     asyncio.run(run())
+
+
+def test_positional_notification_does_not_disconnect_pending_request():
+    async def run():
+        stream = asyncio.StreamReader()
+        sent = asyncio.Event()
+        stdin = SimpleNamespace(write=lambda data: sent.set(), drain=AsyncMock())
+        notify = AsyncMock()
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), notify, None)
+        response = asyncio.create_task(conn.request("initialize", {}, timeout=2))
+        await asyncio.wait_for(sent.wait(), 2)
+        stream.feed_data(b'{"jsonrpc":"2.0","method":"extension/notice","params":[1]}\n'
+                         b'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n')
+        try:
+            assert await response == {"ok": True}
+            notify.assert_awaited_once_with("extension/notice", [1])
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("marker", [False, True, None])
+def test_unattended_codex_remote_permission_rejects_native_identity(tmp_path, marker):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, True, False, {
+            "mcp_servers": [{"name": "fixture", "enabled_tools": ["read"]}],
+        })
+        session.id = "s"
+        session.emit = AsyncMock()
+        if marker is not None:
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t", "_meta": {"is_mcp_tool_call": marker},
+            }})
+        reply = await session.handle_request("session/request_permission", {
+            "sessionId": "s", "toolCall": {"toolCallId": "t", "title": "mcp.fixture.read"},
+            "_meta": {"is_mcp_tool_approval": True}, "options": [{"kind": "allow_once", "optionId": "ok"}],
+        })
+        assert reply["outcome"]["outcome"] == ("cancelled" if marker is False else "selected")
+
+    asyncio.run(run())

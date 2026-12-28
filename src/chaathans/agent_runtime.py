@@ -1860,7 +1860,7 @@ class Session:
             return denied
         mcp = meta.get("is_mcp_tool_approval", False)
         if self.provider == "codex":
-            if ((tracked.get("mcp") is True and not mcp)
+            if (("mcp" in tracked and tracked["mcp"] is not mcp)
                     or ("mcp" in requested and requested["mcp"] is not mcp)):
                 return denied
             requested["mcp"] = mcp

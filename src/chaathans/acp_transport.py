@@ -430,8 +430,9 @@ class Connection:
                         if isinstance(params, dict):
                             self.withdraw_form(params.get("requestId"))
                     else:
-                        update = (msg.get("params") or {}).get("update") or {}
-                        self._applying_evidence = msg["method"] == "session/update" and update.get("sessionUpdate") in {
+                        params = msg.get("params")
+                        update = params.get("update") if msg["method"] == "session/update" and isinstance(params, dict) else None
+                        self._applying_evidence = isinstance(update, dict) and update.get("sessionUpdate") in {
                             "tool_call", "tool_call_update", "current_mode_update", "config_option_update",
                         }
                         try:
