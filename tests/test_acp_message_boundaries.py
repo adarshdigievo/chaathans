@@ -663,9 +663,12 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
         assert "".join(session.text) == expected.get(mode, error + " is the quoted warning.")
 
 
-@pytest.mark.parametrize("boundary", ["thought", "tool", "message"])
+@pytest.mark.parametrize("boundary", ["thought", "tool", "message", "published"])
 @pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer"])
-def test_copilot_interrupted_diagnostic(tmp_path, boundary, split):
+def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
@@ -699,6 +702,8 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split):
             await update("agent_thought_chunk", "Thinking")
         else:
             await update("agent_message_chunk", "Partial ", messageId="c")
+            if boundary == "published":
+                await session.retry_timer
         await update("agent_message_chunk", last)
         return {"stopReason": "end_turn"}
 
@@ -706,7 +711,7 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split):
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     if split.endswith("answer"):
         asyncio.run(session.request_prompt([]))
-        assert "".join(session.text) == ("Partial " if boundary == "message" else "") + "Clean answer"
+        assert "".join(session.text) == ("Partial " if boundary in ("message", "published") else "") + "Clean answer"
     else:
         with pytest.raises(AgentError, match="Copilot" if split == "wrapper" else "HTTP 502"):
             asyncio.run(session.request_prompt([]))
@@ -977,13 +982,14 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
-@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between"])
+@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between",
+                                  "info", "warning"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
     notice = "Info: Request failed due to a transient API error. Retrying..."
-    answer = "Partial answer in progress"
+    answer = {"info": "Info: Test report", "warning": "Warning: Expected delay"}.get(case, "Partial answer in progress")
 
     async def emit(event):
         events.append(event)
@@ -1012,7 +1018,7 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
             elif case == "notice_last":
                 await send("agent_message_chunk", ending.join([answer, notice]))
                 await send("agent_message_chunk", error)
-            elif case == "notice_between":
+            elif case in ("notice_between", "info", "warning"):
                 await send("agent_message_chunk", ending.join([answer, notice, error]))
             elif case in {"early", "example"}:
                 await send("agent_message_chunk", ending.join([notice, answer, "E"]))
@@ -1241,3 +1247,45 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
     assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": ["I"],
                       "error": [], "bundled": ["I", "Clean answer"]}[case]
     assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("pause", ["none", "partial", "thought", "late"])
+@pytest.mark.parametrize("boundary", ["thought", "tool"])
+def test_copilot_repeated_partial_id_cannot_recover_a_failure(tmp_path, monkeypatch, pause, boundary):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+
+    async def update(kind, text, message_id=None):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, "messageId": message_id,
+        }})
+
+    async def request(*args, **kwargs):
+        await update("agent_message_chunk", "Info: Request failed due to a transient API error. Retrying...")
+        await update("agent_message_chunk", "Error: Failed to get response from the AI model; retried 5 times ")
+        await update("agent_message_chunk", "Partial", "c")
+        if pause == "partial":
+            await session.retry_timer
+        if boundary == "thought":
+            await update("agent_thought_chunk", "Thinking")
+        else:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tool", "title": "Read", "kind": "read",
+            }})
+        if pause == "thought":
+            await session.retry_timer
+        await update("agent_message_chunk", " more", "c")
+        if pause == "late":
+            await session.retry_timer
+        return {"stopReason": "end_turn"}
+
+    async def emit(event):
+        pass
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="Copilot"):
+        asyncio.run(session.request_prompt([]))

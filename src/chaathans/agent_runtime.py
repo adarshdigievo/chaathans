@@ -1559,11 +1559,15 @@ class Session:
     def retry_recovery(self):
         boundary = self.published_boundary
         answer = self.published_answer
+        # Treat the first nonblank occurrence as the start of a message,
+        # whether or not the timer has put it in message_texts yet.
+        seen = set()
         for _, message_id, delta in self.retry_deltas:
             if message_id is None:
                 boundary = boundary or delta is None
-            elif boundary and message_id not in self.message_texts and delta.strip():
-                answer = True
+            elif delta.strip() and message_id not in seen and message_id not in self.message_texts:
+                seen.add(message_id)
+                answer = answer or boundary
         return boundary, answer
 
     def continues_message(self, message_id):
@@ -1637,11 +1641,13 @@ class Session:
                 error = copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure()
                 # A fresh tagged answer after an intervening tool or thought
                 # can also recover, even when there is no more untagged text.
-                if self.published_answer:
-                    # The timer already replayed the new answer after a boundary.
+                boundary, recovered = self.retry_recovery()
+                if self.published_answer or (continuing_answer and not boundary):
+                    # No tool or thought separated the partial reply from
+                    # this continuation. Keep them in one message even if
+                    # the timer already published the first part.
                     await self.replay_retry_chunks()
                     return
-                _, recovered = self.retry_recovery()
                 continuing_answer = continuing_answer or recovered
                 if continuing_answer:
                     self.mark_response_failure(error)

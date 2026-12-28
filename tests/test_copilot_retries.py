@@ -158,3 +158,43 @@ def test_repair_updates_only_the_matching_completed_schedule(tmp_path, case):
         assert store.get("run", run["id"])["status"] == "failed"
         expected = {**watch, "last_status": "failed"} if case == "latest" else watch
         assert store.get("watch", watch["id"]) == expected
+
+
+@pytest.mark.parametrize("case", ["latest", "newer", "other_chat", "failed", "missing"])
+def test_legacy_revision_restores_only_its_completed_original(tmp_path, case):
+    with closing(Store(tmp_path)) as store:
+        run, _ = save_legacy_turn(store)
+        chat_id = run["chat_id"]
+        original = store.add("run", chat_id="other" if case == "other_chat" else chat_id,
+                             status="failed" if case == "failed" else "completed", source_run_id="source")
+        store.update("run", run["id"], revision_of="deleted" if case == "missing" else original["id"],
+                     source_run_id="source", schedule_owner_chat_id=chat_id)
+        chat = store.update("chat", chat_id, latest_result_id="later" if case == "newer" else run["id"])
+        notice = {"kind": "finding", "target": chat_id, "run": run["id"]}
+        store.set_setting("proactive-notices", [notice, {"run": "other"}])
+
+    with closing(Store(tmp_path)) as store:
+        assert store.get("run", run["id"])["status"] == "failed"
+        assert store.get("chat", chat_id) == ({**chat, "latest_result_id": original["id"]} if case == "latest" else chat)
+        expected = {**notice, "run": original["id"]} if case == "latest" else notice
+        assert store.setting("proactive-notices", []) == [expected, {"run": "other"}]
+
+
+@pytest.mark.parametrize("evidence", ["receipt", "saved", "both"])
+def test_repair_leaves_an_already_delivered_notebook_result_untouched(tmp_path, evidence):
+    with closing(Store(tmp_path)) as store:
+        run, message = save_legacy_turn(store)
+        run = store.update("run", run["id"], notebook_target={"page_id": "page", "extension_id": "ext"},
+                           notebook_delivery={"status": "saved"} if evidence != "receipt" else None)
+        store.db.execute("INSERT INTO notebook_pages VALUES ('page','ext',NULL,'Notes','Owner edits',2,'a','b')")
+        if evidence != "saved":
+            store.db.execute("INSERT INTO notebook_deliveries VALUES ('watch','slot','page',?,'a','slot')", (run["id"],))
+        events = store.events(run["id"])
+        receipts = store.db.execute("SELECT * FROM notebook_deliveries").fetchall()
+
+    with closing(Store(tmp_path)) as store:
+        assert store.get("run", run["id"]) == run
+        assert store.get("message", message["id"]) == message
+        assert store.events(run["id"]) == events
+        assert store.db.execute("SELECT * FROM notebook_deliveries").fetchall() == receipts
+        assert store.db.execute("SELECT markdown FROM notebook_pages WHERE id='page'").fetchone() == ("Owner edits",)

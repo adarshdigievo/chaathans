@@ -146,7 +146,12 @@ def closed_code_fences(text):
 
 def embedded_retry_notice(text):
     """Find a full or split retry line after prose, outside quoted logs."""
-    if "\nI" not in text or text.lstrip().startswith(("Info:", "Warning:", "Error: ")):
+    if "\nI" not in text:
+        return None
+    # Ordinary Info: and Warning: prose can precede a real retry line.
+    # Leave leading provider notices to the bundle parser.
+    first = text.lstrip().partition("\n")[0].rstrip()
+    if first.startswith("Error: ") or is_notice(first) or is_skill_warning(first):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)

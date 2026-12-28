@@ -27,22 +27,47 @@ def _recorded_failure(store, run_id, first, content):
         return failure
 
 
+def _restore_result(store, run):
+    # Undo the promotion in Host.finish only if no newer result replaced it.
+    original = run["revision_of"]
+    changed = store.db.execute("""
+        UPDATE objects SET data=json_set(data,'$.latest_result_id',?)
+        WHERE kind='chat' AND id=? AND json_extract(data,'$.latest_result_id')=?
+          AND EXISTS (
+            SELECT 1 FROM objects r WHERE r.kind='run' AND r.id=?
+              AND json_extract(r.data,'$.chat_id')=? AND json_extract(r.data,'$.status')='completed'
+              AND json_extract(r.data,'$.source_run_id')=?
+          )
+    """, (original, run["chat_id"], run["id"], original, run["chat_id"], run["source_run_id"]))
+    if changed.rowcount:
+        notices = store.setting("proactive-notices", [])
+        if any(n.get("run") == run["id"] for n in notices):
+            store.set_setting("proactive-notices", [
+                {**n, "run": original} if n.get("run") == run["id"] else n for n in notices
+            ])
+
+
 def repair_retry_failures(store):
     # A message alone could be a quoted log. Require the original untagged
     # frames, the unchanged final message and its matching completion event.
     with store.transaction():
+        # A notebook entry may have been edited since delivery. Keep the
+        # result and receipt intact together until they can be reconciled.
         candidates = store.db.execute("""
             SELECT r.id, m.id, json_extract(m.data,'$.first_event_seq'), json_extract(m.data,'$.content')
             FROM objects r JOIN objects m ON m.kind='message' AND m.id=json_extract(r.data,'$.final_message_id')
             WHERE r.kind='run' AND json_extract(r.data,'$.status')='completed'
               AND json_extract(r.data,'$.provider')='copilot' AND json_extract(r.data,'$.stop_reason')='end_turn'
               AND json_extract(r.data,'$.summary') LIKE ?
+              AND json_extract(r.data,'$.notebook_delivery.status') IS NOT 'saved'
+              AND NOT EXISTS (SELECT 1 FROM notebook_deliveries d WHERE d.run_id=r.id)
               AND json_extract(r.data,'$.summary')=substr(json_extract(m.data,'$.content'),1,200)
               AND json_extract(m.data,'$.run_id')=r.id
               AND json_extract(m.data,'$.chat_id')=json_extract(r.data,'$.chat_id')
               AND json_extract(m.data,'$.mode') IS NULL AND json_extract(m.data,'$.proposal') IS NULL
               AND json_extract(m.data,'$.role')='assistant' AND NOT coalesce(json_extract(m.data,'$.imported'),0)
         """, (RETRY_NOTICE + "%",)).fetchall()
+        revisions = []
         for run_id, message_id, first, content in candidates:
             failure = _recorded_failure(store, run_id, first, content)
             if not failure:
@@ -63,3 +88,8 @@ def repair_retry_failures(store):
                       AND json_extract(data,'$.last_status')='completed'
                 """, (run["watch_id"], run["source_run_id"]))
             store.event(run_id, {"type": "status", "status": "failed", "text": summary})
+            if run.get("revision_of") and run.get("source_run_id"):
+                revisions.append(run)
+        # The original may itself have needed repair in this transaction.
+        for revision in revisions:
+            _restore_result(store, revision)
