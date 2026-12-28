@@ -121,6 +121,62 @@ def test_session_directory_alias_does_not_replace_its_own_link(tmp_path, account
     assert session.read_text() == "first sign-in"
 
 
+@pytest.mark.parametrize("indirect", [False, True])
+def test_profile_link_through_session_keeps_working(tmp_path, account, monkeypatch, indirect):
+    session = open_session(tmp_path)
+    profile = tmp_path / "selected"
+    profile.mkdir()
+    target = profile / "auth.json"
+    if indirect:
+        target.symlink_to("forward")
+        target = profile / "forward"
+    target.symlink_to(os.path.relpath(session, profile))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    assert open_session(tmp_path).samefile(account)
+    assert (profile / "auth.json").read_text() == "first sign-in"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix sessions can link to a pending sign-in.")
+def test_profile_link_to_missing_session_does_not_create_a_loop(tmp_path, account, monkeypatch):
+    session = open_session(tmp_path)
+    session.unlink()
+    profile = tmp_path / "selected"
+    profile.mkdir()
+    target = profile / "auth.json"
+    target.symlink_to(session)
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    assert not open_session(tmp_path).is_symlink()
+    session.write_text("new sign-in")
+    assert target.read_text() == "new sign-in"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows requires a readable account file.")
+def test_circular_profile_leaves_the_working_link_intact(tmp_path, account, monkeypatch):
+    session = open_session(tmp_path)
+    profile = tmp_path / "selected"
+    profile.mkdir()
+    (profile / "auth.json").symlink_to("forward")
+    (profile / "forward").symlink_to("auth.json")
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    with pytest.raises(agent_runtime.AgentError, match="link loop"):
+        open_session(tmp_path)
+    assert session.samefile(account)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows checks current file identity.")
+def test_independent_profile_link_can_change_its_target(tmp_path, account, monkeypatch):
+    session = open_session(tmp_path)
+    other = tmp_path / "selected" / "auth.json"
+    other.parent.mkdir()
+    other.symlink_to(account)
+    monkeypatch.setenv("CODEX_HOME", str(other.parent))
+    assert open_session(tmp_path).samefile(account)
+    other.unlink()
+    other.write_text("second sign-in")
+    assert session.read_text() == "second sign-in"
+    assert account.read_text() == "first sign-in"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Unix checks the stored link target.")
 def test_unreadable_link_stops_the_switch_cleanly(tmp_path, account, monkeypatch):
     session = open_session(tmp_path)

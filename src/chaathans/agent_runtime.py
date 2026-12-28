@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -375,6 +376,36 @@ def codex_auth_file():
     return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
 
 
+def codex_link_uses_session(source, auth):
+    """Would linking the session to this profile make a symlink loop?"""
+    # Compare entries, not final destinations. Two independent profiles
+    # pointing at today's account can receive different sign-ins later.
+    seen = set()
+    while True:
+        try:
+            entry = source.lstat()
+        except FileNotFoundError:
+            # A profile may not have a sign-in (or even a directory) yet.
+            if source.name != auth.name:
+                return False
+            try:
+                return auth.parent.samefile(source.parent)
+            except FileNotFoundError:
+                return auth.parent.resolve() == source.parent.resolve()
+        if not stat.S_ISLNK(entry.st_mode):
+            return False
+        try:
+            if os.path.samestat(entry, auth.lstat()):
+                return True
+        except FileNotFoundError:
+            pass
+        identity = entry.st_dev, entry.st_ino
+        if identity in seen:
+            raise AgentError("Could not share your Codex sign-in. The selected profile contains a link loop.")
+        seen.add(identity)
+        source = source.parent / source.readlink()
+
+
 def share_codex_sign_in(home):
     auth = home / "auth.json"
     source = codex_auth_file().absolute()
@@ -392,19 +423,12 @@ def share_codex_sign_in(home):
             if auth.exists() and auth.samefile(source):
                 return
         else:
-            # Compare directories, not the account files. Aliases of this
-            # session would make auth.json link back to itself. A new profile
-            # can still be missing its directory or its first sign-in.
-            try:
-                same_home = home.samefile(source.parent)
-            except FileNotFoundError:
-                same_home = home.resolve() == source.parent.resolve()
-            if same_home:
-                return
             if auth.is_symlink():
                 if auth.readlink() == source:
                     return
             elif auth.exists():
+                return
+            if codex_link_uses_session(source, auth):
                 return
 
         # Stage beside the session file so a failed switch leaves it intact.
