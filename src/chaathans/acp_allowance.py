@@ -314,7 +314,10 @@ def clear_probe(stage):
     from .windows_data import check_path, remove_stage
 
     for entry in stage.iterdir():
-        if stat.S_ISDIR(check_path(entry).st_mode):
+        if entry.name == "auth.json" and entry.is_symlink():
+            # Unlink the staged login itself, never traverse its target.
+            entry.unlink()
+        elif stat.S_ISDIR(check_path(entry).st_mode):
             remove_stage(entry)
         else:
             unlink_probe_file(entry)
@@ -566,8 +569,8 @@ async def inspect(provider, cli, node, agents, env, auth_file):
         return None
     if provider == "codex" and os.name != "nt" and not auth_file.is_file():
         return None
-    # Windows hard links work without Developer Mode and must stay on the
-    # same volume as the login, even when TEMP points to another drive.
+    # Keep the leased Windows probe location so abandoned stages from
+    # previous versions are reclaimed before checking the login.
     parent = None
     if provider == "codex" and os.name == "nt":
         auth_file = await asyncio.to_thread(windows_login, auth_file)
@@ -578,7 +581,16 @@ async def inspect(provider, cli, node, agents, env, auth_file):
         if provider == "codex":
             link = Path(tmp) / "auth.json"
             if os.name == "nt":
-                await finish_cleanup(asyncio.to_thread(link.hardlink_to, auth_file))
+                # Even a read-only account query may refresh the sign-in.
+                # Codex cannot replace a multiply linked Windows account file.
+                try:
+                    if (await asyncio.to_thread(auth_file.stat)).st_nlink != 1:
+                        return None
+                    await finish_cleanup(asyncio.to_thread(link.symlink_to, auth_file))
+                except OSError:
+                    # No Developer Mode or symlink privilege. Leave usage
+                    # unavailable instead of copying or hard-linking the login.
+                    return None
             else:
                 link.symlink_to(auth_file.absolute())
             env.update(CODEX_HOME=tmp, HOME=tmp)

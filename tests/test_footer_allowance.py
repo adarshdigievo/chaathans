@@ -474,7 +474,7 @@ def test_recover_populated_slot_before_reusing_it(tmp_path):
         assert not list(Path(fresh).iterdir())
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows hard-link volume")
+@pytest.mark.skipif(os.name != "nt", reason="Windows redirected login")
 def test_login_staging_uses_resolved_file_and_directory(tmp_path, monkeypatch):
     original = tmp_path / "auth.json"
     original.write_text("{}")
@@ -488,13 +488,40 @@ def test_login_staging_uses_resolved_file_and_directory(tmp_path, monkeypatch):
     async def probe(*args, **kwargs):
         directory = Path(kwargs["cwd"])
         assert directory.is_relative_to(resolved.parent)
-        assert (directory / "auth.json").samefile(resolved)
+        login = directory / "auth.json"
+        assert login.is_symlink() and login.samefile(resolved)
+        # A Codex refresh atomically replaces the target even if the
+        # account query did not explicitly request a token refresh.
+        assert resolved.stat().st_nlink == 1
+        fresh = resolved.with_suffix(".tmp")
+        fresh.write_text("refreshed")
+        fresh.replace(login.resolve(strict=True))
+        assert login.read_text() == "refreshed"
         checked.append(directory)
         raise OSError("fixture")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", probe)
     asyncio.run(acp_allowance.inspect("codex", sys.executable, None, None, {}, original))
     assert len(checked) == 1 and not checked[0].exists()
+    assert resolved.read_text() == "refreshed" and original.read_text() == "{}"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Codex login sharing")
+@pytest.mark.parametrize("case", ["no_symlinks", "legacy_link"])
+def test_probe_requires_safe_login_sharing(tmp_path, monkeypatch, case):
+    auth = tmp_path / "auth.json"
+    auth.write_text("fixture")
+    if case == "legacy_link":
+        (tmp_path / "prior").hardlink_to(auth)
+    else:
+        def refuse(*args, **kwargs):
+            raise PermissionError("No symbolic links")
+
+        monkeypatch.setattr(os, "symlink", refuse)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("Unsafe probe"))
+    assert asyncio.run(acp_allowance.inspect("codex", sys.executable, None, None, {}, auth)) is None
+    assert auth.read_text() == "fixture"
+    assert not (tmp_path / ".chaathans-usage" / "probe").exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows delayed handle release")
@@ -860,7 +887,7 @@ def test_native_usage_from_provider_list_to_footer(tmp_path, monkeypatch, provid
             assert argv[1:] == ("app-server", "--listen", "stdio://")
             assert Path(kwargs["env"]["CODEX_HOME"]) == directory
             link = directory / "auth.json"
-            assert link.samefile(auth) and link.is_symlink() == (os.name != "nt")
+            assert link.samefile(auth) and link.is_symlink() and auth.stat().st_nlink == 1
             script = """
 import json, sys
 for line in sys.stdin:
