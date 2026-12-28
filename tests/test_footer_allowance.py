@@ -944,6 +944,8 @@ def test_native_usage_from_provider_list_to_footer(tmp_path, monkeypatch, provid
             output = b'{"loggedIn":true,"authMethod":"claude.ai","accountUuid":"fixture"}'
         else:
             return run(argv, **kwargs)
+        if os.name == "nt":
+            assert kwargs.get("creationflags", 0) & subprocess.CREATE_NO_WINDOW
         return subprocess.CompletedProcess(argv, 0, output, b"")
 
     async def probe(*argv, **kwargs):

@@ -1204,3 +1204,38 @@ def test_provider_discovery_keeps_a_newer_windows_balance(tmp_path):
             store.close()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure", ["before", "after"])
+def test_inconclusive_windows_identity_preserves_exhaustion(tmp_path, failure):
+    async def exercise():
+        store = Store(tmp_path)
+        native = Native()
+        native.account_tag = lambda identity: "tag-" + identity
+        native.providers = lambda: [{"id": "claude", "available": True, "allowance_account": "tag-old"}]
+        identities = iter([None] if failure == "before" else ["old", None])
+        native.allowance_identity = lambda provider: next(identities, "old")
+
+        async def probe(provider):
+            return None
+
+        native.provider_allowance = probe
+        host = Host(store, native)
+        instant = datetime.now(UTC)
+        host.record_allowance({
+            "provider": "claude", "observed_at": instant.timestamp(), "reset_eligible": False,
+            "source": "Claude ACP rate-limit event", "windows": [{"name": "weekly", "status": "exhausted"}],
+        }, "old")
+        try:
+            result = await host.account_usage.get("claude")
+            assert result["status"] == "unavailable" and result["report"] is None
+            for text in ("Check the migration", "Verify the updated schema"):
+                turn(store, None, instant - timedelta(minutes=45), text)
+            await host.suggestion_planner.scan({}, instant)
+            assert not native.calls
+            assert planner.exhausted(planner.current_windows(store, "claude", instant))
+        finally:
+            await host.stop()
+            store.close()
+
+    asyncio.run(exercise())

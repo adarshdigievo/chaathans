@@ -91,6 +91,10 @@ class AccountUsage:
         store = self.host.store
         bindings = store.setting("allowance_bindings", {})
         reports = store.setting("allowances", {})
+        # An inconclusive probe cannot show this balance, but it also cannot
+        # establish a switch and lift an exhausted Windows account's hold.
+        if not identity and windows_balance(reports.get(provider, {})):
+            return
         if provider in reports and (not identity or bindings.get(provider) != identity):
             reports.pop(provider)
             bindings.pop(provider, None)

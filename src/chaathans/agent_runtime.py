@@ -221,6 +221,8 @@ def _provider_status(provider):
         try:
             command = [cli, *(["auth", "status", "--json"] if provider == "claude" else ["login", "status"])]
             probe = dict(cwd=tempfile.gettempdir(), env=env, capture_output=True, check=False)
+            if os.name == "nt":
+                probe["creationflags"] = subprocess.CREATE_NO_WINDOW
             try:
                 result = subprocess.run(command, timeout=6, **probe)
             except subprocess.TimeoutExpired:
@@ -346,6 +348,7 @@ def allowance_identity(provider, auth=None):
                 result = subprocess.run(
                     [cli, "auth", "status", "--json"], cwd=tempfile.gettempdir(),
                     env={**base_env(), "CLAUDE_CODE_SAFE_MODE": "1"}, capture_output=True, timeout=4,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
                 if result.returncode:
                     return None
