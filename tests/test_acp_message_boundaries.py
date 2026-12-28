@@ -1608,6 +1608,45 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     assert "private" not in "".join(session.text)
 
 
+@pytest.mark.parametrize("fenced", [False, True])
+@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize("separator, prefix", [
+    ("\n", "E"), ("\n\n", "E"), ("\r\n", "Error"), ("\r\n\r\n", "Err"), (" \n\t\n", "Error: "),
+])
+def test_streamed_fenced_code_retains_breaks_before_possible_error(tmp_path, fenced, failure, separator, prefix):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    start = "~~~text\nx = 1" if fenced else "First line."
+    answer = "Error: Execution failed: private" if failure else "Error: example"
+    if not failure and prefix == "E":
+        answer = "Else:" if fenced else "Everything passed."
+    closing = "\n~~~" if fenced else ""
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        notice = "Info: Request failed due to a transient API error. Retrying..."
+        for chunk in (notice, start, separator + prefix, answer[len(prefix):], closing):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if failure:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "private" not in str(events)
+    else:
+        asyncio.run(session.request_prompt([]))
+    expected = start if failure else start + separator + answer + closing
+    assert "".join(session.text) == expected
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == expected
+
+
 @pytest.mark.parametrize("held", ["I", "E", "Error"])
 @pytest.mark.parametrize("retry", [False, True])
 @pytest.mark.parametrize("case", ["indented", "split", "unwrapped", "code"])

@@ -2030,6 +2030,10 @@ class Session:
                             if (self.retry_fence and self.retry_fence.quoted and not self.retry_fence.closing_offset(newline)
                                     and len(text) <= 8192 and "\n" not in text.rstrip("\r\n")):
                                 quote = newline + text
+                        else:
+                            # Whitespace alone is not evidence of a quotation.
+                            # Hold it for prose and discard it on failure.
+                            self.retry_indents[None] = self.retry_indents.get(None, "") + partial + newline
                     # A tentative " Error" in ordinary code must replay with
                     # whitespace intact. Strip only a confirmed wrapper.
                     wrapper = text.lstrip() if quoted else text.lstrip("\r\n")
