@@ -749,8 +749,15 @@ def test_held_notice_preserves_streaming_and_tool_boundary(tmp_path, notice):
 
 
 @pytest.mark.parametrize("boundary", ["agent_thought_chunk", "tool_call"])
-@pytest.mark.parametrize("case", ["prose", "indent", "end", "same_id", "new_answer", "after_progress"])
-def test_copilot_keeps_activity_in_arrival_order(tmp_path, boundary, case):
+@pytest.mark.parametrize("case", ["prose", "indent", "end", "same_id", "new_answer", "after_progress",
+                                  "new_answer_before_timer", "new_answer_after_timer"])
+def test_copilot_keeps_activity_in_arrival_order(tmp_path, boundary, case, monkeypatch):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0.01)
+    timing = case
+    if case.startswith("new_answer"):
+        case = "new_answer"
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
@@ -775,8 +782,12 @@ def test_copilot_keeps_activity_in_arrival_order(tmp_path, boundary, case):
             if case == "same_id":
                 await update("agent_message_chunk", " can", messageId="a")
         await update(boundary, "Thinking", toolCallId="t", title="Read")
+        if timing == "new_answer_after_timer":
+            await asyncio.sleep(0.1)
         if case != "end":
             await update("agent_message_chunk", "Answer", messageId="b" if case == "new_answer" else None)
+        if timing == "new_answer_before_timer":
+            await asyncio.sleep(0.1)
         return {"stopReason": "end_turn"}
 
     session.emit = emit
@@ -1180,7 +1191,7 @@ def test_whitespace_id_cannot_release_copilot_provider_detail(tmp_path, first):
     assert "private" not in str(events)
 
 
-@pytest.mark.parametrize("case", ["text", "fragment", "diagnostic"])
+@pytest.mark.parametrize("case", ["text", "fragment", "diagnostic", "bundled", "error"])
 def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatch, case):
     from chaathans import agent_runtime
 
@@ -1198,14 +1209,20 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
         }})
 
     async def request(*args, **kwargs):
-        await update("agent_message_chunk", "I")
+        await update("agent_message_chunk", "Err" if case == "error" else "I")
         await update("tool_call", "", toolCallId="tool", title="Read", status="in_progress")
         if case == "text":
             await update("agent_message_chunk", "Answer", messageId="answer")
         await asyncio.sleep(0.1)
+        if case == "error":
+            assert [event["type"] for event in events] == ["tool"]
+            await update("agent_message_chunk", "or: Execution failed: private")
+            return {"stopReason": "end_turn"}
         assert [event["type"] for event in events][:2] == ["delta", "tool"]
         if case == "text":
             assert events[-1]["text"] == "Answer"
+        elif case == "bundled":
+            await update("agent_message_chunk", "nfo: Request failed due to a transient API error. Retrying...\r\nClean answer")
         elif case == "fragment":
             await update("agent_message_chunk", " am back")
         else:
@@ -1215,11 +1232,12 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case == "diagnostic":
-        with pytest.raises(AgentError, match="HTTP 502"):
+    if case in {"diagnostic", "error"}:
+        with pytest.raises(AgentError, match="HTTP 502" if case == "diagnostic" else "Copilot"):
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
     deltas = [event["text"] for event in events if event["type"] == "delta"]
-    assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": ["I"]}[case]
+    assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": ["I"],
+                      "error": [], "bundled": ["I", "Clean answer"]}[case]
     assert "private" not in str(events)

@@ -1074,6 +1074,7 @@ class Session:
         self.retry_lock = asyncio.Lock()
         self.retry_timer = None
         self.retry_published = 0
+        self.published_boundary = self.published_answer = False
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1528,6 +1529,7 @@ class Session:
             self.retry_activity = False
             self.retry_deltas.clear()
             self.retry_published = 0
+            self.published_boundary = self.published_answer = False
             self.stop_retry_timer()
 
     def stop_retry_timer(self):
@@ -1545,10 +1547,24 @@ class Session:
                 # Publish ambiguous prose in order but keep its copy for
                 # recognizing a late diagnostic. Never publish an error header.
                 prefix = self.retry_prefix
-                text = "" if prefix.lstrip().startswith(("Error:", "Info:")) else prefix
+                text = prefix if prefix.lstrip() == "I" else ""
                 published = max(self.retry_published, len(text))
+                # Publishing changes message_texts. Capture whether the
+                # reply was new while its original ID is still observable.
+                boundary, answer = self.retry_recovery()
                 await self.replay_retry_chunks(text)
                 self.retry_published = published
+                self.published_boundary, self.published_answer = boundary, answer
+
+    def retry_recovery(self):
+        boundary = self.published_boundary
+        answer = self.published_answer
+        for _, message_id, delta in self.retry_deltas:
+            if message_id is None:
+                boundary = boundary or delta is None
+            elif boundary and message_id not in self.message_texts and delta.strip():
+                answer = True
+        return boundary, answer
 
     def continues_message(self, message_id):
         # A pending failure keeps late fragments with their old message. A
@@ -1578,6 +1594,7 @@ class Session:
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
         start, self.retry_published = self.retry_published, 0
+        self.published_boundary = self.published_answer = False
         indent = self.retry_indents.pop(None, "") if text else ""
         for offset, message_id, delta in self.retry_deltas:
             if text and offset > start:
@@ -1620,13 +1637,12 @@ class Session:
                 error = copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure()
                 # A fresh tagged answer after an intervening tool or thought
                 # can also recover, even when there is no more untagged text.
-                boundary = False
-                for _, message_id, delta in self.retry_deltas:
-                    if message_id is None:
-                        boundary = boundary or delta is None
-                    elif boundary and message_id not in self.message_texts and delta.strip():
-                        continuing_answer = True
-                        break
+                if self.published_answer:
+                    # The timer already replayed the new answer after a boundary.
+                    await self.replay_retry_chunks()
+                    return
+                _, recovered = self.retry_recovery()
+                continuing_answer = continuing_answer or recovered
                 if continuing_answer:
                     self.mark_response_failure(error)
                 await self.replay_retry_chunks()
@@ -1868,6 +1884,7 @@ class Session:
                         # Activity offsets refer to the original frame. Anything
                         # inside the stripped notices precedes the first answer.
                         removed = len(text) - len(remaining)
+                        self.retry_published = max(0, self.retry_published - removed)
                         self.retry_deltas = [(max(0, offset - removed), mid, item)
                                              for offset, mid, item in self.retry_deltas]
                         text = remaining
