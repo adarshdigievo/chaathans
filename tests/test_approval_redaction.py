@@ -657,3 +657,49 @@ def test_invalid_mcp_flags_cannot_authorize_native_attachment(tmp_path, where, v
         assert reply["outcome"]["outcome"] == "cancelled"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("tail", ["status", "another_request", "changed"])
+def test_unlocked_permission_writer_checks_a_batch_before_replying(tail):
+    from chaathans.acp_transport import PermissionGrant
+
+    async def run():
+        stream = asyncio.StreamReader()
+        replies = []
+        sent = asyncio.Event()
+        valid = True
+
+        async def handle(method, params):
+            return PermissionGrant("once", lambda: valid)
+
+        async def notify(method, params):
+            nonlocal valid
+            if "rawInput" in params["update"]:
+                valid = False
+
+        def write(data):
+            replies.append(json.loads(data))
+            if len(replies) == (2 if tail == "another_request" else 1):
+                sent.set()
+
+        stdin = SimpleNamespace(write=write, drain=AsyncMock())
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), notify, handle)
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+        request = {"jsonrpc": "2.0", "id": 1, "method": "session/request_permission",
+                   "params": {"toolCall": {"toolCallId": "t"}}}
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
+        if tail == "changed":
+            update["rawInput"] = {"path": "other"}
+        following = {"jsonrpc": "2.0", "method": "session/update", "params": {"update": update}}
+        if tail == "another_request":
+            following = {**request, "id": 2, "params": {"toolCall": {"toolCallId": "u"}}}
+        stream.feed_data(b"".join(json.dumps(frame).encode() + b"\n" for frame in (request, following)))
+        await asyncio.wait_for(sent.wait(), 2)
+        stream.feed_eof()
+        await conn.reader
+        assert {r["id"]: r["result"]["outcome"]["outcome"] for r in replies} == (
+            {1: "cancelled"} if tail == "changed" else {1: "selected", 2: "selected"}
+            if tail == "another_request" else {1: "selected"}
+        )
+
+    asyncio.run(run())

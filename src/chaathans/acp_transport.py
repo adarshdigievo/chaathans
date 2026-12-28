@@ -207,6 +207,7 @@ class Connection:
         self.elicitations = {}
         self.lock = asyncio.Lock()
         self.failure = None
+        self._frames_read = 0
         self._applying_evidence = False
         self._reader_progress = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
@@ -235,11 +236,19 @@ class Connection:
         grant = message.get("result")
         guarded = permission_prompt is not None and isinstance(grant, PermissionGrant)
         if guarded:
-            # Wait outside the lock for an active permission update only.
-            # Its cancellation handler may need to write to this connection.
+            # An immediate background decision can run before read() has
+            # dispatched the next line in the same batch. Give the reader
+            # a turn for those complete lines only, without holding the lock.
             async with self.lock:
-                applying = self._applying_evidence
-            if applying and self._applying_evidence:
+                buffer = getattr(self.process.stdout, "_buffer", None)
+                queued = buffer.count(b"\n") if isinstance(buffer, (bytes, bytearray)) else 0
+                through = self._frames_read + queued
+            while self._frames_read < through:
+                before = self._frames_read
+                await asyncio.sleep(0)
+                if self._frames_read == before:
+                    break  # Do not block on an unrelated notification.
+            if self._applying_evidence:
                 await self._reader_progress.wait()
         async with self.lock:
             # No await between this check and write. StreamReader has no
@@ -368,6 +377,7 @@ class Connection:
                 line = await self.process.stdout.readline()
                 if not line:
                     break
+                self._frames_read += 1
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
