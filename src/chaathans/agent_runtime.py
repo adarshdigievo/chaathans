@@ -27,7 +27,7 @@ from .native_sessions import claude_history, list_native_sessions as list_native
 from .acp_observation import codex_setup_notice, observe_tool
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
-    PERMISSION_WITHDRAWN, Connection, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
+    PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -1061,6 +1061,14 @@ def permission_fields(call, known_server=None):
     return values
 
 
+def edit_paths(locations):
+    if isinstance(locations, list) and all(
+        isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"] for item in locations
+    ):
+        return {item["path"] for item in locations}
+    return None
+
+
 def bind_claude_identity(evidence, values, *, request=False):
     """Notifications may omit authority, but a permission must repeat it."""
     if request or "server" in values:
@@ -1456,15 +1464,14 @@ class Session:
                 )
             created["configOptions"] = confirmed
             self.expected_permission = self.reported_permission = mode
-        if (
-            self.provider == "codex"
-            and created.get("modes", {}).get("currentModeId") != (
-                acp_codex.FULL_MODE if self.extensions.get("permission_mode") == "full" else acp_codex.MODE
-            )
-        ):
-            raise AgentError(
-                "Codex did not confirm the requested permission profile. The prompt was withheld."
-            )
+        if self.provider == "codex":
+            mode = acp_codex.FULL_MODE if self.extensions.get("permission_mode") == "full" else acp_codex.MODE
+            if created.get("modes", {}).get("currentModeId") != mode:
+                raise AgentError(
+                    "Codex did not confirm the requested permission profile. The prompt was withheld."
+                )
+            # Background and review sessions must keep the same sandbox too.
+            self.expected_permission = self.reported_permission = mode
         if self.provider == "copilot":
             self.copilot_permission_modes = copilot_adapter.advertised_modes(created)
             self.copilot_catalog_revision = info.get("_catalog_profile")
@@ -1482,13 +1489,6 @@ class Session:
             if mode != "default":
                 raise AgentError("Antigravity did not confirm its default permission mode. The prompt was withheld.")
             self.expected_permission = self.reported_permission = mode
-        if self.native_owner_tools and self.provider in {"codex", "antigravity"}:
-            full = self.extensions.get("permission_mode") == "full"
-            permission = {
-                "codex": acp_codex.FULL_MODE if full else acp_codex.MODE,
-                "antigravity": "default",
-            }[self.provider]
-            self.expected_permission = self.reported_permission = permission
         self.options = self.session_options(created.get("configOptions"), created.get("models"), modes=created.get("modes"))
         if self.provider == "codex":
             self.efforts_by_model = model_catalogs.codex_efforts(self.options, created.get("models"))
@@ -1726,6 +1726,12 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
+            if isinstance(update, LateToolStatus):
+                # Finish only activity already seen in this turn. The retry
+                # may reuse the same ID for an entirely different operation.
+                if update["toolCallId"] in self.tool_activity:
+                    await self.emit_tool_update(update)
+                return
             # A trailing status can share a batch with the prompt response.
             # Keep its activity visible without seeding later approvals.
             if self.conn is not None and not self.conn.prompt_open:
@@ -1741,6 +1747,8 @@ class Session:
             if update.get("status") in ("completed", "failed"):
                 evidence["_terminal"] = True
             values = permission_fields(update, evidence.get("server") or evidence.get("_claude_server"))
+            if "locations" in values:
+                evidence["_edit_paths"] = edit_paths(values["locations"])
             # A call's remote identity is immutable, even across updates
             # received before the first permission request.
             if (values.pop("conflicting_identity", False)
@@ -1971,6 +1979,15 @@ class Session:
         for key in ("rawInput", "title", "kind", "name", "locations", "content"):
             if key in requested and key in prior and snapshot(requested[key]) != snapshot(prior[key]):
                 stale.add(key)
+        locations = call.get("locations", prior.get("locations", []))
+        if (call.get("kind") or prior.get("kind")) == "edit":
+            # A retry cannot hide paths disclosed in an earlier request or
+            # notification. Only a tool update can narrow the affected files.
+            paths = edit_paths(locations)
+            known = tracked.get("_edit_paths", set())
+            if paths is None or known is None or not known <= paths:
+                return denied
+            tracked["_edit_paths"] = paths
         if stale.difference(requested):
             return denied
         owner = self.ask
@@ -2110,7 +2127,7 @@ class Session:
         if (auto_copy and private and tool_id and not claude.get("mcpServer")
                 and not mcp):
             if native_tool in {"Write", "Edit", "Read", "Grep", "Glob"}:
-                allowed = experiment_workspace.allowed_claude_tool(self.work, kind, native_tool, raw, call.get("locations", []))
+                allowed = experiment_workspace.allowed_claude_tool(self.work, kind, native_tool, raw, locations)
             elif self.provider == "copilot" and kind == "edit" and isinstance(raw, dict):
                 allowed = copilot_adapter.private_edit(self.work, raw)
             elif kind == "edit" and raw is None and native_tool is None:
@@ -2176,7 +2193,7 @@ class Session:
                 return denied
             question = "Run this command once in the project?"
         elif codex_approval and kind == "edit":
-            raw = acp_codex.edit_preview(self.work, call, prior.get("diffs"))
+            raw = acp_codex.edit_preview(self.work, {**call, "locations": locations}, prior.get("diffs"))
             if not raw:
                 return denied
             question = "Allow these file changes once?"
@@ -2526,6 +2543,8 @@ class Session:
         return [{"type": "text", "text": text}]
 
     def public_permission(self):
+        if self.provider == "codex" and not self.native_owner_tools:
+            return {}
         if not self.expected_permission or self.reported_permission != self.expected_permission:
             return {}
         value = self.reported_permission

@@ -97,6 +97,10 @@ class RedactedTool(dict):
     """The adapter has different permission inputs. Never authorize this call."""
 
 
+class LateToolStatus(dict):
+    """A terminal status read after another prompt started, for display only."""
+
+
 def redact_payload(message, field, request_method, secret):
     """Decode permission notifications before scrubbing their user-controlled values."""
     payload = message[field]
@@ -197,6 +201,27 @@ def redact_credential(value, secret, *, options=None, config_option=False, choic
     return value
 
 
+def permission_values(kind, payload):
+    """Read built-in permission selectors from a redacted reply or notification."""
+    values = {}
+    if not isinstance(payload, dict):
+        return values
+    if kind == "current_mode_update":
+        current = payload.get("currentModeId")
+        return {"mode": current} if isinstance(current, str) else {}
+    if kind in ("session/new", "session/resume", "session/load"):
+        modes = payload.get("modes")
+        if isinstance(modes, dict) and isinstance(modes.get("currentModeId"), str):
+            values["mode"] = modes["currentModeId"]
+    options = payload.get("configOptions")
+    if isinstance(options, list):
+        for option in options:
+            if (isinstance(option, dict) and option.get("id") in ("mode", "allow_all")
+                    and isinstance(option.get("currentValue"), str)):
+                values.setdefault(option["id"], option["currentValue"])
+    return values
+
+
 class Connection:
     def __init__(self, process, notify, handle, *, credential=None, versioned=True, check_prompt=None):
         self.process = process
@@ -218,6 +243,7 @@ class Connection:
         self._before_prompt = 0
         self._applying_evidence = False
         self._applying_mode = False
+        self._newer_modes = {}
         self._reader_progress = asyncio.Event()
         self.reader = asyncio.create_task(self.read())
 
@@ -376,6 +402,10 @@ class Connection:
                     result.exception()
                 raise AgentDisconnected() from exc
             value = await asyncio.wait_for(result, timeout)
+            if result in self._newer_modes:
+                confirmed = permission_values(method, value)
+                if any(key in confirmed and confirmed[key] != mode for key, mode in self._newer_modes[result].items()):
+                    raise AgentError("The agent changed its permissions during setup. The prompt was withheld.")
             if method == "session/prompt" and isinstance(value, dict) and value.get("stopReason") == "error":
                 if error := connection_error(value.get("error")):
                     raise error
@@ -384,6 +414,7 @@ class Connection:
             raise AgentError(f"The adapter timed out during {method}.") from exc
         finally:
             self.pending.pop(identifier, None)
+            self._newer_modes.pop(result, None)
             if self._prompt_response is result:
                 self._prompt_response = None
 
@@ -540,10 +571,24 @@ class Connection:
                         # approval cache. Session-wide mode updates still apply.
                         if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
                                 and self._frames_read <= self._before_prompt):
+                            if update.get("status") in ("completed", "failed") and isinstance(update.get("toolCallId"), str):
+                                status = LateToolStatus(sessionUpdate=update["sessionUpdate"],
+                                                        toolCallId=update["toolCallId"], status=update["status"])
+                                await self.notify(msg["method"], {**params, "update": status})
                             continue
                         self._applying_mode = isinstance(update, dict) and update.get("sessionUpdate") in (
                             "current_mode_update", "config_option_update",
                         )
+                        # The reader can consume a later mode change before the
+                        # caller resumes to apply its earlier confirmation.
+                        if self._applying_mode and routing:
+                            for method, waiting in self.pending.values():
+                                if waiting.done() and method in (
+                                    "session/new", "session/resume", "session/load",
+                                    "session/set_config_option", "session/set_model", "session/set_mode",
+                                ):
+                                    latest = permission_values(update["sessionUpdate"], update)
+                                    self._newer_modes.setdefault(waiting, {}).update(latest)
                         self._applying_evidence = isinstance(update, dict) and update.get("sessionUpdate") in {
                             "tool_call", "tool_call_update", "current_mode_update", "config_option_update",
                         }

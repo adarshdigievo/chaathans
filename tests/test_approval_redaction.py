@@ -1189,6 +1189,97 @@ def test_non_codex_patch_can_be_revoked_but_not_reused(tmp_path, provider, repla
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("stage", ["ask", "auto", "codex_open", "background", "review"])
+@pytest.mark.parametrize("change", ["mode", "config", "extra_fields", "unrelated", "same", "before"])
+def test_prompt_observes_mode_changes_in_the_confirmation_batch(tmp_path, monkeypatch, stage, change):
+    from chaathans import acp_codex, agent_runtime
+    from chaathans.acp_transport import AgentError
+
+    async def run():
+        claude = stage in {"ask", "auto"}
+        owner = stage not in {"background", "review"}
+        session = Session("claude" if claude else "codex", tmp_path, tmp_path, stage == "background", stage == "review",
+                          {"native_owner_tools": owner, "permission_mode": "ask" if stage == "ask" else "auto"})
+        stream = asyncio.StreamReader()
+        sent = []
+        initial = "default" if claude else acp_codex.MODE
+        confirmed = "auto" if stage == "auto" else initial
+        wider = "bypassPermissions" if claude else acp_codex.FULL_MODE
+        mode = confirmed if change == "same" else wider
+        update = {"sessionUpdate": "current_mode_update", "currentModeId": mode}
+        if change in {"config", "extra_fields"}:
+            update = {"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "currentValue": mode}]}
+        if change == "extra_fields":
+            update["currentModeId"] = confirmed
+        blocked = change in {"mode", "config", "extra_fields"}
+        notification = {"method": "session/update", "params": {
+            "sessionId": "[redacted]-one" if change == "unrelated" else "fixture-one", "update": update,
+        }}
+
+        def write(data):
+            message = json.loads(data)
+            method = message["method"]
+            sent.append(method)
+            if method == "initialize":
+                result = {"protocolVersion": 1}
+            elif method == "session/new":
+                result = {"sessionId": "fixture-one", "modes": {"currentModeId": initial}}
+            elif method == "session/set_config_option":
+                result = {"configOptions": [{"id": "mode", "currentValue": message["params"]["value"],
+                                             "options": [{"value": "auto"}, {"value": "default"}]}]}
+            else:
+                assert method == "session/prompt"
+                result = {"stopReason": "end_turn"}
+            frames = [{"id": message["id"], "result": result}]
+            if (method == "session/new" and (stage == "codex_open" or not owner and change == "before")
+                    or method == "session/set_config_option" and message["params"]["value"] == confirmed):
+                frames.insert(0 if change == "before" else 1, notification)
+            stream.feed_data(b"".join(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n" for frame in frames))
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        monkeypatch.setattr(agent_runtime, "provider_status", lambda _: {"available": True})
+        monkeypatch.setattr(agent_runtime, "executable", lambda _: "fixture")
+        monkeypatch.setattr(agent_runtime, "entry", lambda _: "fixture")
+        monkeypatch.setattr(agent_runtime, "node", lambda: "fixture")
+        setup = {"cwd": str(tmp_path), "_meta": {"claudeCode": {"options": {"permissionMode": initial}}}}
+        env = {} if change == "extra_fields" else {"CHAATHANS_MCP_CRED_1": "fixture"}
+        monkeypatch.setattr(agent_runtime, "prepare", lambda *args: (env, setup))
+        emit = AsyncMock()
+
+        async def prompt():
+            await session.open(None, emit)
+            if stage == "auto":
+                await session.apply_claude_auto(emit)
+            if not owner:
+                assert not session.public_permission()
+                session.emit = emit
+                session.extensions["mcp_servers"] = [{"name": "local", "enabled_tools": ["read"]}]
+                if change != "before":
+                    stream.feed_data(json.dumps({"jsonrpc": "2.0", **notification}).encode() + b"\n")
+                    await asyncio.sleep(0)
+                reply = await session.handle_request("session/request_permission", {
+                    "sessionId": session.id, "toolCall": {"toolCallId": "read", "title": "mcp.local.read"},
+                    "_meta": {"is_mcp_tool_approval": True}, "options": [{"kind": "allow_once", "optionId": "ok"}],
+                })
+                assert reply["outcome"]["outcome"] == ("cancelled" if blocked else "selected")
+            await session.request_prompt([])
+
+        try:
+            if blocked:
+                with pytest.raises(AgentError, match="permission"):
+                    await asyncio.wait_for(prompt(), 2)
+                assert "session/prompt" not in sent
+            else:
+                await asyncio.wait_for(prompt(), 2)
+                assert sent[-1] == "session/prompt"
+        finally:
+            stream.feed_eof()
+            await session.conn.reader
+
+    asyncio.run(run())
+
+
 def test_mode_widened_while_prompt_waits_for_write_lock(tmp_path):
     from chaathans.acp_transport import AgentError
 
@@ -1261,6 +1352,49 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+@pytest.mark.parametrize("source", ["notification", "request"])
+def test_omitted_locations_cannot_hide_an_incomplete_edit(tmp_path, provider, source):
+    async def run():
+        background = provider == "claude"
+        session = Session(provider, tmp_path / "project", tmp_path, background, False,
+                          {"maintainer_experiment": True} if background else {"native_owner_tools": True})
+        session.work = tmp_path / "workspace" if background else session.project
+        session.work.mkdir()
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        locations = [{"path": "one.py"}, {"path": "missing.py"}]
+        update = {"sessionUpdate": "tool_call", "toolCallId": "edit", "kind": "edit"}
+        if background:
+            update.update(name="Write", rawInput={"file_path": "one.py", "content": "new"})
+        else:
+            update["content"] = [{"type": "diff", "path": "one.py", "newText": "new"}]
+        if source == "notification":
+            update["locations"] = locations
+        await session.notify("session/update", {"sessionId": "s", "update": update})
+
+        async def request(**fields):
+            reply = await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {"toolCallId": "edit", **fields},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+            return reply["outcome"]["outcome"]
+
+        if source == "request":
+            assert await request(locations=locations) == "cancelled"
+        assert await request() == "cancelled"
+        assert await request(locations=[]) == "cancelled"
+        assert await request(locations=locations[:1]) == "cancelled"
+        session.ask.assert_not_awaited()
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "edit", "locations": locations[:1],
+        }})
+        assert await request() == "selected"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("provider, cached, inline", [
     ("claude", {"rawInput": {"file_path": "notes", "content": "old"}},
      {"rawInput": {"file_path": "other", "content": "new"}}),
@@ -1321,6 +1455,57 @@ def test_text_output_does_not_revoke_non_patch_permission(tmp_path, provider):
             "content": [{"type": "content", "content": {"type": "text", "text": "Working"}}],
         }})
         assert grant.still_allowed()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tmp_path, status):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id = "s"
+        stream = asyncio.StreamReader()
+        retry = asyncio.Event()
+        events = []
+
+        async def emit(event):
+            if event["type"] == "plan":
+                await retry.wait()
+            events.append(event)
+
+        def update(kind, **fields):
+            return {"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": kind, **fields,
+            }}}
+
+        def write(data):
+            identifier = json.loads(data)["id"]
+            reply = {"id": identifier, "result": {"stopReason": "end_turn"}}
+            if identifier == 1:
+                frames = [update("tool_call", toolCallId="t", status="in_progress"), reply, update("plan", entries=[]),
+                          update("tool_call_update", toolCallId="t", status=status, rawInput={"file_path": "old"}),
+                          update("tool_call_update", toolCallId="unseen", status=status)]
+            else:
+                retry.set()
+                frames = [reply]
+            stream.feed_data(b"".join(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n" for frame in frames))
+
+        session.emit = emit
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, session.notify, session.handle)
+        try:
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            assert [(e["id"], e["status"]) for e in events if e["type"] == "tool"] == [
+                ("t", "in_progress"), ("t", status),
+            ]
+            assert session.tool_activity["t"]["outcome"] == status
+            assert "old" not in str(events)
+            assert not session.tool_calls and not session.permission_evidence
+        finally:
+            retry.set()
+            stream.feed_eof()
+            await conn.reader
 
     asyncio.run(run())
 
