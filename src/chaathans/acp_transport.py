@@ -13,6 +13,7 @@ from .acp_workspace import SECRET
 
 # Distinguish a provider's withdrawal from a host shutdown, which saves the form.
 FORM_WITHDRAWN = object()
+PERMISSION_WITHDRAWN = object()
 
 
 def process_group():
@@ -133,7 +134,7 @@ def redact_payload(message, field, request_method, secret):
             clean = redact_credential({k: v for k, v in update.items() if k not in ("sessionUpdate", "toolCallId")}, secret)
             clean["sessionUpdate"] = kind
             clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
-            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content")
+            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content", "locations")
             if isinstance(update, RedactedTool) or any(clean.get(k) != update.get(k) for k in fields):
                 clean = RedactedTool(clean)
             return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
@@ -280,6 +281,16 @@ class Connection:
                 self._prompt_response = None
 
     async def serve(self, message, permission_prompt=None):
+        # Drop the owner dialog as soon as its turn finishes, including errors
+        # and cancellation. A queued callback must never interrupt send().
+        handler = asyncio.current_task()
+
+        def withdraw(_):
+            if handler is not None:
+                handler.cancel(PERMISSION_WITHDRAWN)
+
+        if permission_prompt is not None:
+            permission_prompt.add_done_callback(withdraw)
         try:
             try:
                 if (message["method"] == "session/request_permission"
@@ -288,13 +299,22 @@ class Connection:
                 else:
                     result = await self.handle(message["method"], message.get("params", {}))
             except asyncio.CancelledError as exc:
-                if exc.args != (FORM_WITHDRAWN,):
+                if exc.args == (PERMISSION_WITHDRAWN,):
+                    result = {"outcome": {"outcome": "cancelled"}}
+                elif exc.args == (FORM_WITHDRAWN,):
+                    result = {"action": "cancel"}
+                else:
                     raise
-                result = {"action": "cancel"}
             finally:
+                handler = None
+                if permission_prompt is not None:
+                    permission_prompt.remove_done_callback(withdraw)
                 identifier = message["id"]
                 if type(identifier) in (int, str) and self.elicitations.get(identifier) is asyncio.current_task():
                     self.elicitations.pop(identifier)
+            if isinstance(result, PermissionGrant):
+                # Let the reader apply buffered updates before revalidation.
+                await asyncio.sleep(0)
             await self.send({"id": message["id"], "result": result}, permission_prompt=permission_prompt)
         except (KeyError, ValueError):
             await self.send(
@@ -371,6 +391,10 @@ class Connection:
                         task = asyncio.create_task(self.serve(msg, prompt))
                         self.serving.add(task)
                         task.add_done_callback(self.serving.discard)
+                        if prompt is not None:
+                            # Capture the permission evidence in wire order before
+                            # a buffered update can replace the cached inputs.
+                            await asyncio.sleep(0)
                         if msg["method"] == "elicitation/create" and type(msg["id"]) in (int, str):
                             self.elicitations[msg["id"]] = task
                     elif msg["method"] == "$/cancel_request":

@@ -121,7 +121,41 @@ def test_permission_result_is_bound_to_the_original_prompt(when):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("change", ["redacted", "wider", "changed", "same", "status"])
+def test_finished_prompt_withdraws_permission_without_waiting_for_owner():
+    async def run():
+        stream = asyncio.StreamReader()
+        started, sent = asyncio.Event(), asyncio.Event()
+        lock = asyncio.Lock()
+        replies = []
+
+        async def handle(_method, _params):
+            async with lock:
+                started.set()
+                await asyncio.Event().wait()
+
+        def write(data):
+            replies.append(json.loads(data))
+            sent.set()
+
+        stdin = SimpleNamespace(write=write, drain=AsyncMock())
+        conn = Connection(SimpleNamespace(stdout=stream, stdin=stdin), AsyncMock(), handle)
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+        stream.feed_data(b'{"jsonrpc":"2.0","method":"session/request_permission","id":10,"params":{}}\n')
+        await asyncio.wait_for(started.wait(), 2)
+        conn._prompt_response.set_result({})
+        await asyncio.wait_for(sent.wait(), 2)
+        assert not lock.locked()
+        stream.feed_eof()
+        await conn.reader
+        assert [r["result"]["outcome"]["outcome"] for r in replies] == ["cancelled"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [
+    "redacted", "wider", "changed", "same", "status", "repeated_prior", "reverted", "buffered",
+    "location", "server", "name", "matching_server",
+])
 def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, change):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
@@ -149,9 +183,18 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         conn._prompt_response = asyncio.get_running_loop().create_future()
         params = {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "Inspect", "rawInput": {"path": "shown"}},
                   "options": [{"optionId": "ok", "kind": "allow_once"}]}
+        if change in {"server", "matching_server", "name"}:
+            params["toolCall"]["_meta"] = {"claudeCode": {"toolName": "read", "mcpServer": {"name": "one"}}}
+            session.background = True
+            session.extensions["mcp_servers"] = [{"name": "one", "enabled_tools": ["read"]}]
         async with conn.lock:
             stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/request_permission",
                                          "id": 10, "params": params}).encode() + b"\n")
+            if change == "buffered":
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t",
+                                                   "rawInput": {"path": "other"}},
+                }}).encode() + b"\n")
             await asyncio.wait_for(ready.wait(), 3)
             if change == "wider":
                 session.reported_permission = "acceptEdits"
@@ -159,6 +202,17 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
                 update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}
                 if change == "redacted":
                     update = RedactedTool(update)
+                if change == "location":
+                    update["locations"] = [{"path": "different"}]
+                if change in {"server", "name", "matching_server"}:
+                    update["_meta"] = {"claudeCode": {"toolName": "write" if change == "name" else "read",
+                                                      "mcpServer": {"name": "two" if change == "server" else "one"}}}
+                if change == "reverted":
+                    await session.notify("session/update", {"sessionId": "s", "update": {
+                        **update, "rawInput": {"path": "shown"},
+                    }})
+                if change in {"reverted", "repeated_prior"}:
+                    update["rawInput"] = {}
                 if change in {"same", "changed"}:
                     update["rawInput"] = {"path": "shown" if change == "same" else "other"}
                 await session.notify("session/update", {"sessionId": "s", "update": update})
@@ -166,7 +220,7 @@ def test_approval_evidence_is_rechecked_when_the_writer_is_ready(tmp_path, chang
         stream.feed_eof()
         await conn.reader
         outcome = replies[0]["result"]["outcome"]["outcome"]
-        assert outcome == ("selected" if change in {"same", "status"} else "cancelled")
+        assert outcome == ("selected" if change in {"same", "status", "matching_server"} else "cancelled")
 
     asyncio.run(run())
 
@@ -216,8 +270,9 @@ def test_scheduled_fetch_rechecks_approval_after_public_url_check(tmp_path, monk
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("inline", [False, True])
 @pytest.mark.parametrize("replacement", [[], [{"type": "text", "text": "Withdrawn"}]])
-def test_withdrawn_tool_preview_cancels_pending_and_subsequent_approvals(tmp_path, replacement):
+def test_withdrawn_tool_preview_cancels_pending_and_subsequent_approvals(tmp_path, replacement, inline):
     async def run():
         session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.work = session.project
@@ -237,6 +292,9 @@ def test_withdrawn_tool_preview_cancels_pending_and_subsequent_approvals(tmp_pat
         session.ask = AsyncMock(side_effect=approve)
         request = {"sessionId": "s", "toolCall": {"toolCallId": "t", "kind": "edit"},
                    "options": [{"optionId": "ok", "kind": "allow_once"}]}
+        if inline:
+            # This payload does not supply a diff. The owner sees the cached preview.
+            request["toolCall"]["content"] = replacement
         for _ in range(2):
             reply = await session.handle_request("session/request_permission", request)
             assert reply["outcome"]["outcome"] == "cancelled"
