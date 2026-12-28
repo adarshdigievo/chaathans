@@ -1080,7 +1080,10 @@ def test_delayed_reader_cannot_attach_buffered_approval_to_next_prompt(split):
         paused, resume, replied = asyncio.Event(), asyncio.Event(), asyncio.Event()
         messages = []
 
-        async def notify(*_):
+        received = []
+
+        async def notify(method, params):
+            received.append(params["update"]["sessionUpdate"])
             paused.set()
             await resume.wait()
 
@@ -1098,6 +1101,11 @@ def test_delayed_reader_cannot_attach_buffered_approval_to_next_prompt(split):
         stream.feed_data(b'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan"}}}\n')
         await asyncio.wait_for(paused.wait(), 2)
         permission = b'{"jsonrpc":"2.0","method":"session/request_permission","id":42,"params":{}}\n'
+        for kind in ("tool_call", "tool_call_update", "current_mode_update"):
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "s", "update": {"sessionUpdate": kind, "toolCallId": "edit",
+                    "content": [{"type": "diff", "path": "notes", "newText": "old"}]},
+            }}).encode() + b"\n")
         stream.feed_data(permission[:20] if split else permission)
         prompt = asyncio.create_task(conn.request("session/prompt", {"sessionId": "s"}))
         await asyncio.sleep(0)
@@ -1113,6 +1121,7 @@ def test_delayed_reader_cannot_attach_buffered_approval_to_next_prompt(split):
         await conn.reader
         outcomes = {m["id"]: m["result"]["outcome"]["outcome"] for m in messages if "result" in m}
         assert outcomes == {42: "cancelled", 43: "selected"}
+        assert received == ["plan", "current_mode_update"]
 
     asyncio.run(run())
 
@@ -1140,5 +1149,41 @@ def test_private_patch_replacement_revokes_queued_grant(tmp_path, replacement):
         })
         assert other["outcome"]["outcome"] == "cancelled"
         assert not grant.still_allowed()
+        retry = await session.handle_request("session/request_permission", params)
+        assert retry["outcome"]["outcome"] == "cancelled"
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            **call, "sessionUpdate": "tool_call_update", "content": patch,
+        }})
+        fresh = await session.handle_request("session/request_permission", params)
+        assert fresh.still_allowed()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["claude", "copilot"])
+@pytest.mark.parametrize("replacement", [[], [{"type": "diff", "path": "notes", "newText": "other"}]])
+def test_non_codex_patch_can_be_revoked_but_not_reused(tmp_path, provider, replacement):
+    async def run():
+        project = tmp_path / "project"
+        project.mkdir()
+        session = Session(provider, project, tmp_path, True, False, {"maintainer_experiment": True})
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id = "s"
+        session.emit = AsyncMock()
+        patch = [{"type": "diff", "path": "notes", "newText": "test"}]
+        call = {"toolCallId": "edit", "kind": "edit", "locations": [{"path": "notes"}]}
+        params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        grant = await session.handle_request("session/request_permission", {
+            **params, "toolCall": {**call, "content": patch},
+        })
+        assert grant.still_allowed()
+        for content in (patch, replacement):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                **call, "sessionUpdate": "tool_call_update", "content": content,
+            }})
+            assert grant.still_allowed() == (content == patch)
+        retry = await session.handle_request("session/request_permission", params)
+        assert retry["outcome"]["outcome"] == "cancelled"
 
     asyncio.run(run())

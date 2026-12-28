@@ -1743,6 +1743,7 @@ class Session:
                 # A status-only update omits content and keeps it intact.
                 content = update["content"] if isinstance(update["content"], list) else []
                 values["content"] = content
+                evidence.pop("_patch_withdrawn", None)
             # Observing a field for revocation must never make it available
             # as an implicit input to a previously ineligible permission.
             if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
@@ -1752,6 +1753,10 @@ class Session:
                 details.update(values)
                 if "content" in values:
                     details["diffs"] = [c for c in values["content"] if isinstance(c, dict) and c.get("type") == "diff"]
+            # Other adapters can supply an inline patch but cannot inherit
+            # one. Track replacements for revocation only, outside tool_calls.
+            if self.provider != "codex" and "content" in update:
+                values["content"] = update["content"] if isinstance(update["content"], list) else []
             # An explicit repeat of an older input after a request for a
             # different value is a change, even if the cache looks identical.
             evidence.update(values)
@@ -1932,7 +1937,13 @@ class Session:
         # update. Withdraw the previous dialog or queued grant before asking.
         # The private patch policy treats explicit empty or non-diff content
         # as a withdrawal. Only an omitted field can reuse the previous patch.
-        patch_content = snapshot(call.get("content", prior.get("content")))
+        # A replacement also invalidates implicit reuse on subsequent requests.
+        # Only a tool update can refresh the cache. Keep the owner preview
+        # separate so the foreground fallback still shows the original diff.
+        if "content" in call and snapshot(inline) != snapshot(prior.get("content")):
+            tracked["_patch_withdrawn"] = True
+        cached_patch = None if tracked.get("_patch_withdrawn") else prior.get("content")
+        patch_content = snapshot(call.get("content", cached_patch))
         automatic_patch = False
         for recheck in tuple(tracked.get("_guards", ())):
             recheck(expected, patch_content)
@@ -2077,7 +2088,7 @@ class Session:
             elif self.provider == "copilot" and kind == "edit" and isinstance(raw, dict):
                 allowed = copilot_adapter.private_edit(self.work, raw)
             elif kind == "edit" and raw is None and native_tool is None:
-                allowed = experiment_workspace.allowed_patch(self.work, call, prior.get("content"))
+                allowed = experiment_workspace.allowed_patch(self.work, call, cached_patch)
                 automatic_patch = allowed
             else:
                 allowed = False

@@ -508,6 +508,11 @@ class Connection:
                     else:
                         params = msg.get("params")
                         update = params.get("update") if msg["method"] == "session/update" and isinstance(params, dict) else None
+                        # Keep delayed tool evidence out of the next prompt's
+                        # approval cache. Session-wide mode updates still apply.
+                        if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
+                                and (not self.prompt_open or self._frames_read <= self._before_prompt)):
+                            continue
                         self._applying_evidence = isinstance(update, dict) and update.get("sessionUpdate") in {
                             "tool_call", "tool_call_update", "current_mode_update", "config_option_update",
                         }
