@@ -52,12 +52,33 @@ def is_notice(text):
     )) or is_retry_notice(text)
 
 
+SKILL_WARNING = (
+    "Warning: ", " of ", " skills exceeded the ",
+    "-character skill prompt budget and were partially or completely redacted. "
+    "Set SKILL_CHAR_BUDGET to adjust (too many skills can degrade model performance).",
+)
+
+
 def is_skill_warning(text):
-    return bool(re.fullmatch(
-        r"Warning: [\d,]+ of [\d,]+ skills exceeded the [\d,]+-character skill prompt budget "
-        r"and were partially or completely redacted\. Set SKILL_CHAR_BUDGET to adjust "
-        r"\(too many skills can degrade model performance\)\.", text.strip(),
-    ))
+    return bool(re.fullmatch(r"[\d,]+".join(map(re.escape, SKILL_WARNING)), text.strip()))
+
+
+def skill_warning_prefix(text):
+    """Hold only a possible leading budget warning, including partial counts."""
+    if not text.startswith("W") or len(text) > 256:
+        return False
+    for index, literal in enumerate(SKILL_WARNING):
+        if index:
+            count = re.match(r"[\d,]+", text)
+            if not count:
+                return not text
+            text = text[count.end():]
+        if len(text) < len(literal):
+            return literal.startswith(text)
+        if not text.startswith(literal):
+            return False
+        text = text[len(literal):]
+    return False
 
 
 def retry_failure_prefix(text):
@@ -131,7 +152,7 @@ def bundled_notices(text):
     return None
 
 
-def closed_code_fences(text):
+def code_fences(text):
     """Only a matching closing fence confirms that the lines are a quotation."""
     opening = None
     for line in re.finditer(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$", text, re.MULTILINE):
@@ -142,6 +163,19 @@ def closed_code_fences(text):
         elif marker.startswith(opening[1]) and not info.strip(" \t"):
             yield opening.start(), line.end()
             opening = None
+    if opening is not None:
+        yield opening.start(), None
+
+
+def closed_code_fences(text):
+    return (pair for pair in code_fences(text) if pair[1] is not None)
+
+
+def pending_code_fence(text):
+    if "`" not in text and "~" not in text:
+        return False
+    return (any(end is None for _, end in code_fences(text))
+            or bool(re.search(r"(?:^|\n) {0,3}(?:`{1,2}|~{1,2})$", text)))
 
 
 def embedded_retry_notice(text):
@@ -214,6 +248,7 @@ def diagnostic_start(text, retrying):
     part = text.lstrip()
     return bool(part) and (
         retry_notice_prefix(part) or is_notice(text) or bundled_notices(text) is not None
+        or skill_warning_prefix(part) or is_skill_warning(part)
         or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
         or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
     )

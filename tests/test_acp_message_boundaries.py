@@ -664,7 +664,8 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
 
 
 @pytest.mark.parametrize("boundary", ["thought", "tool", "message", "published"])
-@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer"])
+@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer",
+                                  "split_i_answer", "split_e_answer"])
 def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
     from chaathans import agent_runtime
 
@@ -691,6 +692,8 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
             "two_digits": (header + "Last error: 50", "2 private"),
             "answer": (header + "Last error: 5", "Clean answer"),
             "wrapped_answer": (wrapped, "Clean answer"),
+            "split_i_answer": (header + "Last error: 5", "I fixed it."),
+            "split_e_answer": (header + "Last error: 50", "Everything passed."),
         }[split]
         await update("agent_message_chunk", "Info: Request failed due to a transient API error. Retrying...")
         await update("agent_message_chunk", first)
@@ -704,6 +707,9 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
             await update("agent_message_chunk", "Partial ", messageId="c")
             if boundary == "published":
                 await session.retry_timer
+        if split.startswith("split_"):
+            await update("agent_message_chunk", last[0])
+            last = last[1:]
         await update("agent_message_chunk", last)
         return {"stopReason": "end_turn"}
 
@@ -711,7 +717,9 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     if split.endswith("answer"):
         asyncio.run(session.request_prompt([]))
-        assert "".join(session.text) == ("Partial " if boundary in ("message", "published") else "") + "Clean answer"
+        answer = {"split_i_answer": "I fixed it.", "split_e_answer": "Everything passed."}
+        prefix = "Partial " if boundary in ("message", "published") else ""
+        assert "".join(session.text) == prefix + answer.get(split, "Clean answer")
     else:
         with pytest.raises(AgentError, match="Copilot" if split == "wrapper" else "HTTP 502"):
             asyncio.run(session.request_prompt([]))
@@ -1052,7 +1060,8 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
 
 @pytest.mark.parametrize("marker", ["~~~", "```", "````"])
 @pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error"])
-def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, case):
+@pytest.mark.parametrize("split", [False, True])
+def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, case, split):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
@@ -1073,7 +1082,8 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
         events.append(event)
 
     async def request(*args, **kwargs):
-        for part in ("Info: Request failed due to a transient API error. Retrying...", text):
+        parts = text.splitlines(keepends=True) if split and case != "nested_error" else [text]
+        for part in ("Info: Request failed due to a transient API error. Retrying...", *parts):
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
             }})
@@ -1087,7 +1097,8 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
     if case in {"closed", "after"}:
-        assert "".join(session.text) == prose
+        # A separator already streamed with the preceding prose is preserved.
+        assert "".join(session.text) == prose + ("\r\n" if split and case == "after" else "")
     assert "private" not in str(events)
 
 
@@ -1224,9 +1235,9 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
             assert [event["type"] for event in events] == ["tool"]
             await update("agent_message_chunk", "or: Execution failed: private")
             return {"stopReason": "end_turn"}
-        assert [event["type"] for event in events][:2] == ["delta", "tool"]
+        assert [event["type"] for event in events] == ["tool"]
         if case == "text":
-            assert events[-1]["text"] == "Answer"
+            return {"stopReason": "end_turn"}
         elif case == "bundled":
             await update("agent_message_chunk", "nfo: Request failed due to a transient API error. Retrying...\r\nClean answer")
         elif case == "fragment":
@@ -1244,8 +1255,8 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
     else:
         asyncio.run(session.request_prompt([]))
     deltas = [event["text"] for event in events if event["type"] == "delta"]
-    assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": ["I"],
-                      "error": [], "bundled": ["I", "Clean answer"]}[case]
+    assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": [],
+                      "error": [], "bundled": ["Clean answer"]}[case]
     assert "private" not in str(events)
 
 
@@ -1289,3 +1300,29 @@ def test_copilot_repeated_partial_id_cannot_recover_a_failure(tmp_path, monkeypa
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     with pytest.raises(AgentError, match="Copilot"):
         asyncio.run(session.request_prompt([]))
+
+
+@pytest.mark.parametrize("split", [1, 9, 12, 28, 45, 80, 110, -1])
+def test_copilot_split_skill_budget_warning(tmp_path, split):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "fixture"
+    warning = ("Warning: 7 of 36 skills exceeded the 15,000-character skill prompt budget and were "
+               "partially or completely redacted. Set SKILL_CHAR_BUDGET to adjust (too many skills "
+               "can degrade model performance).")
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for part in (warning[:split], warning[split:], "Clean answer"):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    assert [event["type"] for event in events] == ["notice", "delta"]
+    assert "".join(session.text) == "Clean answer"

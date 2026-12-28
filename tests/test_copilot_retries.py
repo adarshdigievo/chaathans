@@ -198,3 +198,40 @@ def test_repair_leaves_an_already_delivered_notebook_result_untouched(tmp_path, 
         assert store.events(run["id"]) == events
         assert store.db.execute("SELECT * FROM notebook_deliveries").fetchall() == receipts
         assert store.db.execute("SELECT markdown FROM notebook_pages WHERE id='page'").fetchone() == ("Owner edits",)
+
+
+def test_failed_revision_does_not_hide_original_from_recent_responses(tmp_path):
+    with closing(Store(tmp_path)) as store:
+        revision, _ = save_legacy_turn(store)
+        chat = revision["chat_id"]
+        original = store.add("run", chat_id=chat, origin="watch", source_run_id="source",
+                             status="completed", schedule_owner_chat_id=chat, finished_at=now())
+        msg = store.add("message", chat_id=chat, role="assistant", run_id=original["id"], content="Original report")
+        store.update("run", original["id"], final_message_id=msg["id"])
+        store.update("run", revision["id"], revision_of=original["id"], source_run_id="source", schedule_owner_chat_id=chat)
+        store.update("chat", chat, latest_result_id=revision["id"])
+        assert not any(m["id"] == msg["id"] for m in store.recent_responses())
+
+    with closing(Store(tmp_path)) as store:
+        assert store.get("run", revision["id"])["status"] == "failed"
+        assert any(m["id"] == msg["id"] for m in store.recent_responses())
+
+
+@pytest.mark.parametrize("requester", ["configuration", "user"])
+def test_repair_cancels_only_queued_reviews_of_the_failed_writer(tmp_path, requester):
+    with closing(Store(tmp_path)) as store:
+        writer, _ = save_legacy_turn(store)
+        def review(parent, status):
+            return store.add("run", chat_id=writer["chat_id"], origin="review", review_of=parent,
+                             status=status, review_digest="original", review_requester=requester)
+        queued = review(writer["id"], "queued")
+        done = review(writer["id"], "completed")
+        other = review("another", "queued")
+
+    with closing(Store(tmp_path)) as store:
+        cancelled = store.get("run", queued["id"])
+        assert cancelled["status"] == "cancelled" and cancelled["finished_at"]
+        assert not cancelled["review_digest"] and cancelled["updated_at"] == queued["updated_at"]
+        assert store.events(queued["id"])[-1]["status"] == "cancelled"
+        assert store.get("run", done["id"]) == done
+        assert store.get("run", other["id"]) == other

@@ -861,6 +861,8 @@ export function RunDetails({
   const inspectorReview = inTranscript && !inspectorSlot && !r.summary?.trim() && data && canRequestReview(r, data);
   const inspectorDecisions = reveal && (pendingApprovals.length > 0 || waiting && r.question);
   const isReview = !!r.review_of || r.origin === "review";
+  const canRetrySchedule = r.origin === "watch" && r.watch_kind === "schedule" && r.source_run_id &&
+    !r.tonight_id && !r.revision_of && !r.review_of && !r.retry_run_id;
   const canRetryReview = isReview && (!r.helper_of || !r.retry_run_id || retryActive);
   const retryInReport = inTranscript && r.experiment_result && r.experiment_pattern && !r.experiment_pattern.original_chat_id;
   const retryExperiment = r.experiment && !retryInReport && !r.retry_run_id &&
@@ -962,7 +964,7 @@ export function RunDetails({
           </button>
         )}
       {["blocked", "failed", "interrupted", "cancelled"].includes(r.status) &&
-        (r.origin === "user" || canRetryReview || retryExperiment || (r.github_work && r.source_run_id && !r.retry_run_id)) && (
+        (r.origin === "user" || canRetryReview || canRetrySchedule || retryExperiment || (r.github_work && r.source_run_id && !r.retry_run_id)) && (
           <button className="secondary run-retry" disabled={submittingCommand || retryActive} onClick={() => command("retry")}>
             {retryActive ? "Retry in progress" : r.helper_of ? "Retry assignment" : isReview ? "Retry review" : retryExperiment ? "Retry experiment" : "Retry turn"}
           </button>

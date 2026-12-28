@@ -6500,6 +6500,29 @@ for (const saved of [false, true]) test(`${saved ? "saved" : "new"} failures sta
   expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
 });
 
+test("failed schedule can retry in place with the original run ID", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Daily report"});
+  const failed = run({id:"daily-failure", chat_id:chat.id, origin:"watch", watch_kind:"schedule",
+    schedule_owner_chat_id:chat.id, source_run_id:"trigger", provider:"copilot", status:"failed",
+    started_at:stamp, finished_at:stamp, summary:"Retry this turn.", final_message_id:"failure"});
+  const messages = [{id:"failure", role:"assistant", mode:"run_failure", content:failed.summary,
+    run_id:failed.id, created_at:stamp}];
+  await overlay(page, state => {state.runs = [failed];});
+  await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[failed], messages}}));
+  await page.route("**/api/runs/daily-failure/events?*", route => route.fulfill({json:[]}));
+  const requests: string[] = [];
+  await page.route("**/api/runs/daily-failure/retry", route => {
+    requests.push(route.request().method());
+    return route.fulfill({json:{run:{...failed, status:"queued"}}});
+  });
+  await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+  const retry = page.locator('[data-message-id="failure"]').getByRole("button", {name:"Retry turn"});
+  await expect(retry).toBeEnabled();
+  await retry.press("Enter");
+  await expect.poll(() => requests).toEqual(["POST"]);
+});
+
 test("retrying a schedule on the same run only gives the recovered answer reply actions", async ({page, workspace}) => {
   await page.goto(workspace.url);
   const chat = await post(page, "/api/chats", {title:"Daily report"});

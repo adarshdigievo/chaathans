@@ -1073,7 +1073,7 @@ class Session:
         self.retry_deltas = []
         self.retry_lock = asyncio.Lock()
         self.retry_timer = None
-        self.retry_published = 0
+        self.retry_fence = []
         self.published_boundary = self.published_answer = False
         self.after_progress = False
         self.last_used = time.monotonic()
@@ -1514,6 +1514,14 @@ class Session:
                     raise
                 async with self.retry_lock:
                     self.stop_retry_timer()
+                    if self.retry_fence:
+                        # An unclosed fence is not evidence of a quotation.
+                        # Reclassify the collected text with the normal privacy rules.
+                        text = "".join(self.retry_fence)
+                        self.retry_fence.clear()
+                        await self.apply_notification("session/update", {"sessionId": self.id, "update": {
+                            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                        }}, final_fence=True)
                     await self.flush_retry_prefix()
                 if self.pending_retry_error and result.get("stopReason") == "end_turn":
                     raise AgentError(str(self.pending_retry_error))
@@ -1528,7 +1536,7 @@ class Session:
             self.retry_indents.clear()
             self.retry_activity = False
             self.retry_deltas.clear()
-            self.retry_published = 0
+            self.retry_fence.clear()
             self.published_boundary = self.published_answer = False
             self.stop_retry_timer()
 
@@ -1544,16 +1552,22 @@ class Session:
         await asyncio.sleep(RETRY_ACTIVITY_DELAY)
         async with self.retry_lock:
             if self.retry_prefix and self.retry_deltas:
-                # Publish ambiguous prose in order but keep its copy for
-                # recognizing a late diagnostic. Never publish an error header.
-                prefix = self.retry_prefix
-                text = prefix if prefix.lstrip() == "I" else ""
-                published = max(self.retry_published, len(text))
+                if self.retry_prefix.lstrip() == "I":
+                    # A partial notice must not become a persisted answer.
+                    # Release live activity, retaining only the positions of
+                    # boundaries and tagged text until the prefix is known.
+                    pending, self.retry_deltas = self.retry_deltas, []
+                    for item in pending:
+                        _, message_id, delta = item
+                        if message_id is None and delta is not None:
+                            await self.emit(delta)
+                        else:
+                            self.retry_deltas.append(item)
+                    return
                 # Publishing changes message_texts. Capture whether the
                 # reply was new while its original ID is still observable.
                 boundary, answer = self.retry_recovery()
-                await self.replay_retry_chunks(text)
-                self.retry_published = published
+                await self.replay_retry_chunks()
                 self.published_boundary, self.published_answer = boundary, answer
 
     def retry_recovery(self):
@@ -1597,7 +1611,7 @@ class Session:
     async def replay_retry_chunks(self, text=""):
         # Same-message deltas can interleave an untagged prefix. Keep them in
         # arrival order if it is prose, or emit only the deltas for a diagnostic.
-        start, self.retry_published = self.retry_published, 0
+        start = 0
         self.published_boundary = self.published_answer = False
         indent = self.retry_indents.pop(None, "") if text else ""
         for offset, message_id, delta in self.retry_deltas:
@@ -1702,7 +1716,7 @@ class Session:
             elif self.retry_timer is None:
                 self.retry_timer = asyncio.create_task(self.release_retry_activity())
 
-    async def apply_notification(self, method, params):
+    async def apply_notification(self, method, params, *, final_fence=False):
         if method != "session/update":
             return
         update = params.get("update", {})
@@ -1772,10 +1786,17 @@ class Session:
         if kind == "agent_message_chunk":
             block = update.get("content", {})
             if block.get("type") == "text" and (text := block.get("text")):
-                if self.conn is not None and not self.conn.prompt_open:
+                if not final_fence and self.conn is not None and not self.conn.prompt_open:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
+                if self.retry_fence and not named:
+                    self.retry_fence.append(text)
+                    self.record_progress()
+                    if "`" not in text and "~" not in text:
+                        return
+                    text = "".join(self.retry_fence)
+                    self.retry_fence.clear()
                 if (not named and self.pending_retry_error
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new
@@ -1815,6 +1836,10 @@ class Session:
                             # This chunk followed activity and did not finish
                             # the diagnostic, so it starts the next answer.
                             self.after_progress = True
+                            if text.strip():
+                                # A held I or E still needs its next fragment.
+                                # The truncated code no longer owns that text.
+                                self.pending_retry_error.awaiting_detail = False
                     self.retry_activity = False
                 if self.retry_prefix and not named:
                     from . import copilot_adapter
@@ -1890,7 +1915,6 @@ class Session:
                         # Activity offsets refer to the original frame. Anything
                         # inside the stripped notices precedes the first answer.
                         removed = len(text) - len(remaining)
-                        self.retry_published = max(0, self.retry_published - removed)
                         self.retry_deltas = [(max(0, offset - removed), mid, item)
                                              for offset, mid, item in self.retry_deltas]
                         text = remaining
@@ -1901,6 +1925,9 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
+                    if self.copilot_retrying and not final_fence and copilot_adapter.pending_code_fence(text):
+                        self.retry_fence.append(text)
+                        return
                     if self.copilot_retrying and (split := copilot_adapter.embedded_retry_failure(text)):
                         partial, newline, text = split
                         if partial.strip():
@@ -1924,6 +1951,7 @@ class Session:
                     part = text.lstrip()
                     if ("Error: Execution failed: ".startswith(text)
                             or copilot_adapter.retry_notice_prefix(part)
+                            or ((not self.text or self.after_progress) and copilot_adapter.skill_warning_prefix(part))
                             or ((self.copilot_retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
                         return

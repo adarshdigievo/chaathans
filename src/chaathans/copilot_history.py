@@ -48,6 +48,8 @@ def _restore_result(store, run):
 
 
 def repair_retry_failures(store):
+    from .store import now
+
     # A message alone could be a quoted log. Require the original untagged
     # frames, the unchanged final message and its matching completion event.
     with store.transaction():
@@ -78,6 +80,13 @@ def repair_retry_failures(store):
             store.update("message", message_id, touch=False, mode="run_failure", content=summary)
             run = store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
                                summary=summary, review_digest=None)
+            # Each queued review owns a copy of the original packet. Neither
+            # manual nor configured reviewers should dispatch that old answer.
+            for review in store.items("run", review_of=run_id, status="queued"):
+                reason = "Review cancelled because the original Copilot turn failed."
+                store.update("run", review["id"], touch=False, status="cancelled", finished_at=now(),
+                             summary=reason, review_digest=None, network_retry_at=None)
+                store.event(review["id"], {"type": "status", "status": "cancelled", "text": reason})
             # Match Host.finish without changing timestamps, sending alerts
             # or replacing the status of a newer schedule check.
             if (run.get("schedule_owner_chat_id") and run.get("source_run_id") and run.get("watch_id")
