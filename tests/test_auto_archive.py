@@ -58,6 +58,70 @@ def test_daily_rules_keep_pins_work_drafts_and_recently_restored_chats(tmp_path)
         assert http.get("/api/auto-archive").json() == []
 
 
+def test_confirmed_archive_skips_drafts_published_during_final_scan(tmp_path, monkeypatch):
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+        fields = ("draft", "attachments", "draft-context", "draft.tmp", "attachments.tmp", "draft-context.tmp")
+        chats = [store.add("chat", title=field, archived=False, created_at=earlier(45)) for field in fields]
+        cleared = store.add("chat", title="Cleared", archived=False, created_at=earlier(45))
+        drafts = store.directory / "desktop" / "composer-drafts"
+        drafts.mkdir(parents=True)
+        (drafts / (cleared["id"] + ".draft-context")).write_text("[]")
+        ids = [m["id"] for m in http.get("/api/auto-archive").json()]
+        assert ids == [c["id"] for c in chats] + [cleared["id"]]
+        eligible = auto_archive.eligible
+        checks = 0
+
+        def publish(store, settings, instant, chat, active, current):
+            nonlocal checks
+            result = eligible(store, settings, instant, chat, active, current)
+            if chat["id"] == cleared["id"]:
+                checks += 1
+                if checks == 2:
+                    # Earlier rows passed their final checks. Model both stages of
+                    # composer-drafts.cjs writing a temporary file and renaming it.
+                    for row, field in zip(chats, fields):
+                        path = drafts / (row["id"] + "." + field.removesuffix(".tmp"))
+                        temp = path.with_name(path.name + ".tmp")
+                        temp.write_bytes(b'["unsent"]')
+                        if not field.endswith(".tmp"):
+                            temp.replace(path)
+            return result
+
+        monkeypatch.setattr(auto_archive, "eligible", publish)
+        assert post(http, "/auto-archive", ids) == {"archived": 1}
+        assert store.get("chat", cleared["id"])["archived"]
+        assert all(store.get("chat", c["id"]) == c for c in chats)
+        assert http.get("/api/auto-archive").json() == []
+
+
+def test_daily_archive_preserves_draft_saved_while_writing_later_chat(tmp_path, monkeypatch):
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+        store.set_setting("archive-checked-inactive", earlier(2))
+        first, last = [store.add("chat", title=title, archived=False, created_at=earlier(45))
+                       for title in ("First", "Last")]
+        drafts = store.directory / "desktop" / "composer-drafts"
+        drafts.mkdir(parents=True)
+        draft = drafts / (first["id"] + ".draft")
+        update = store.update
+
+        def publish(collection, identifier, **changes):
+            if identifier == last["id"] and changes.get("archived") and not draft.exists():
+                temp = draft.with_suffix(".draft.tmp")
+                temp.write_text("Unsent")
+                temp.replace(draft)
+            return update(collection, identifier, **changes)
+
+        monkeypatch.setattr(store, "update", publish)
+        asyncio.run(auto_archive.daily(store, earlier(0)))
+        assert draft.read_text() == "Unsent"
+        assert store.get("chat", first["id"]) == first
+        assert store.get("chat", last["id"])["archived"]
+
+
 def test_only_verified_merges_age_and_new_activity_invalidates_preview(tmp_path,monkeypatch):
     calls = []
     def read(path):

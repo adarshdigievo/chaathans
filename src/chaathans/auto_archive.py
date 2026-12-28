@@ -126,12 +126,21 @@ def protected(store, chat, active):
         return True
     if identifier in active:
         return True
+    return saved_draft(store, identifier)
+
+
+def saved_draft(store, identifier):
     drafts = store.directory / "desktop" / "composer-drafts"
-    if any((drafts / f"{identifier}.{field}").is_file() for field in ("draft", "attachments")):
-        return True
-    # The desktop composer writes the literal JSON array [] when cleared.
-    # Preserve the chat if its reference selection cannot be verified.
     try:
+        # The desktop renames each temporary file into place. Check the
+        # temporary names first so a rename cannot slip between the two reads.
+        for field in ("draft.tmp", "attachments.tmp", "draft-context.tmp", "draft", "attachments"):
+            try:
+                (drafts / f"{identifier}.{field}").lstat()
+            except FileNotFoundError:
+                continue
+            return True
+        # The desktop composer writes the literal JSON array [] when cleared.
         return (drafts / f"{identifier}.draft-context").read_bytes().strip() != b"[]"
     except FileNotFoundError:
         return False
@@ -277,11 +286,26 @@ async def scan(store, stamp, ids=None, *, due=None):
 
 
 def archive(store, stamp, targets):
+    archived = 0
     with store.transaction():
+        originals = {}
         for target in targets:
-            store.update("chat", target["id"], archived=True, archived_at=stamp, touch=False,
+            identifier = target["id"]
+            if saved_draft(store, identifier):
+                continue
+            originals[identifier] = store.db.execute(
+                "SELECT data FROM objects WHERE kind='chat' AND id=?", (identifier,)
+            ).fetchone()
+            store.update("chat", identifier, archived=True, archived_at=stamp, touch=False,
                          archive_reason="Auto-archived · " + target["reason"])
-    return len(targets)
+        # SQLite does not lock the desktop composer. Undo just the rows whose
+        # drafts appeared while writing the batch, before making it visible.
+        for identifier, original in originals.items():
+            if saved_draft(store, identifier):
+                store.db.execute("UPDATE objects SET data=? WHERE kind='chat' AND id=?", (original[0], identifier))
+            else:
+                archived += 1
+    return archived
 
 
 async def apply(store, stamp, ids=None):
