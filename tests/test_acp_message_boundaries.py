@@ -920,7 +920,7 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
-@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example"])
+@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -943,12 +943,16 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
             await send("agent_message_chunk", notice[7:] + ending + answer)
         else:
             error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
-            if case == "wrapped":
+            if case in {"wrapped", "leading_wrapped"}:
                 error = "Error: Execution failed: private"
             if case == "plain":
                 error = "Error: Failed to get response from the AI model; retried manually."
             frame = ending.join([notice, answer, error])
-            if case in {"early", "example"}:
+            if case.startswith("leading"):
+                await send("agent_message_chunk", notice)
+                await send("agent_message_chunk", error + ending + "E")
+                await send("agent_message_chunk", "xample")
+            elif case in {"early", "example"}:
                 await send("agent_message_chunk", ending.join([notice, answer, "E"]))
                 await send("agent_message_chunk", error[1:] if case == "early" else "xample text")
             elif case == "split":
@@ -965,7 +969,9 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
     else:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
-    if case == "example":
+    if case.startswith("leading"):
+        assert not session.text
+    elif case == "example":
         assert "".join(session.text) == answer + ending + "Example text"
     elif case == "plain":
         assert "".join(session.text).endswith("retried manually.")
@@ -973,4 +979,45 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
         assert "".join(session.text) == answer
     if case == "thought":
         assert [e["type"] for e in events] == ["notice", "reasoning", "delta"]
+    assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("marker", ["~~~", "```", "````"])
+@pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error"])
+def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, case):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    quoted = "Error: Execution failed: example"
+    prose = f"Example:\r\n{marker}text\r\n{quoted}"
+    if case in {"closed", "after"}:
+        prose += f"\r\n{marker}\r\nExplanation."
+    if case == "mismatched":
+        prose += "\r\n" + ("```" if marker.startswith("~") else "~~~")
+    error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+    text = prose
+    if case == "after":
+        text += "\r\n" + error
+    if case == "nested_error":
+        text = error + "\nError: Execution failed: private"
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for part in ("Info: Request failed due to a transient API error. Retrying...", text):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case == "closed":
+        asyncio.run(session.request_prompt([]))
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    if case in {"closed", "after"}:
+        assert "".join(session.text) == prose
     assert "private" not in str(events)

@@ -128,10 +128,35 @@ def bundled_notices(text):
     return None
 
 
+def closed_code_fences(text):
+    """Only a matching closing fence confirms that the lines are a quotation."""
+    opening = None
+    for line in re.finditer(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$", text, re.MULTILINE):
+        marker, info = line.groups()
+        if opening is None:
+            if marker[0] != "`" or "`" not in info:
+                opening = line
+        elif marker.startswith(opening[1]) and not info.strip(" \t"):
+            yield opening.start(), line.end()
+            opening = None
+
+
 def embedded_retry_failure(text):
     """A retry frame can include partial prose before its final error line."""
+    # The first diagnostic owns all following lines, including apparent
+    # new headers or fragments in the provider's private error detail.
+    if text.lstrip("\r\n").startswith("Error: Execution failed: ") or response_failure(text):
+        return None
+    if "\nE" not in text:
+        return None
+    fences = closed_code_fences(text)
+    fence = next(fences, None)
     for match in re.finditer(r"\r?\n(?=E)", text):
         start = match.end()
+        while fence and start >= fence[1]:
+            fence = next(fences, None)
+        if fence and start >= fence[0]:
+            continue
         # Only a short suffix can still be an incomplete header.
         if len(text) - start > 256 and not text.startswith("Error: ", start):
             continue
