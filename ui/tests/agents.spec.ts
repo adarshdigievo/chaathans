@@ -8510,13 +8510,22 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   const beforeLast = dots.nth(-2);
   const grouped = await beforeLast.getAttribute("aria-haspopup") === "menu";
   await beforeLast.click();
-  if (grouped) await choices.getByRole("menuitem").filter({hasText:"Check release 249"}).click();
+  if (grouped) {
+    await expect(choices).toBeVisible();
+    await choices.getByRole("menuitem").filter({hasText:"Check release 249"}).click();
+  }
   await expect(message(496)).toBeFocused();
   await expect(dots.nth(-2)).toHaveAttribute("aria-current","location");
   await expect(transcript.locator("[data-message-id]")).toHaveCount(80);
   await expect(transcript.getByRole("button",{name:"Show newer messages"})).toHaveCount(0);
-  // The next chat poll brings in older prompts ahead of the focused turn.
+  // Hovering a different turn should only temporarily replace the focused preview.
   await dots.last().focus();
+  await dots.first().hover();
+  await expect(nav.getByRole("tooltip")).toContainText("Check release 1");
+  await page.mouse.move(440,270);
+  await expect(dots.last()).toBeFocused();
+  await expect(nav.getByRole("tooltip")).toContainText("Check release 250");
+  // The next chat poll brings in older prompts ahead of the focused turn.
   messages.unshift({...messages[0], id:"earlier-prompt", content:"Earlier question"});
   await expect(dots.last()).toHaveAttribute("aria-label", /^Turn 251 of 251/, {timeout:12000});
   await expect(dots.last()).toBeFocused();

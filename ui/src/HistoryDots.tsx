@@ -121,7 +121,13 @@ export function HistoryDots({viewport, prompts, reveal, transcriptId, start, end
     requestAnimationFrame(() => { target.top = viewport.current?.scrollTop; });
   }
   return <nav ref={nav} className="history-dots" aria-label="Chat history" style={{height}}
-    onPointerLeave={() => setPreview(null)}
+    onPointerLeave={() => {
+      // WebKit can deliver a late pointer exit after closing the turn menu.
+      // Restore the focused preview unless Escape already dismissed it.
+      const dot = focused.current;
+      const fallback = dot && dot.button === document.activeElement ? dot.id : null;
+      setPreview(shown => shown === null ? null : fallback);
+    }}
     onKeyDown={event => {
       if (menu) return;
       const buttons = Array.from(nav.current!.querySelectorAll<HTMLButtonElement>(".history-dot"));
