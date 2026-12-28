@@ -128,6 +128,19 @@ def bundled_notices(text):
     return None
 
 
+def embedded_retry_failure(text):
+    """A retry frame can include partial prose before its final error line."""
+    for match in re.finditer(r"\r?\n(?=E)", text):
+        start = match.end()
+        # Only a short suffix can still be an incomplete header.
+        if len(text) - start > 256 and not text.startswith("Error: ", start):
+            continue
+        tail = text[start:]
+        if tail.startswith("Error: Execution failed: ") or response_failure(tail) or retry_failure_prefix(tail):
+            return text[:match.start()], match.group(), tail
+    return None
+
+
 def continues_diagnostic(prefix, text, retrying):
     """After activity, distinguish a split header/status from a new answer."""
     partial = response_failure(prefix)

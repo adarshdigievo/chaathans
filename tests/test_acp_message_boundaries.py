@@ -917,3 +917,60 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
         asyncio.run(session.request_prompt([]))
     assert [e["text"] for e in events] == lines
     assert "".join(session.text) == ("Partial answer" if order == "prose" else "")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+@pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example"])
+def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    answer = "Partial answer in progress"
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(kind, text):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text},
+        }})
+
+    async def request(*args, **kwargs):
+        if case == "thought":
+            await send("agent_message_chunk", notice[:7])
+            await send("agent_thought_chunk", "Thinking")
+            await send("agent_message_chunk", notice[7:] + ending + answer)
+        else:
+            error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+            if case == "wrapped":
+                error = "Error: Execution failed: private"
+            if case == "plain":
+                error = "Error: Failed to get response from the AI model; retried manually."
+            frame = ending.join([notice, answer, error])
+            if case in {"early", "example"}:
+                await send("agent_message_chunk", ending.join([notice, answer, "E"]))
+                await send("agent_message_chunk", error[1:] if case == "early" else "xample text")
+            elif case == "split":
+                await send("agent_message_chunk", frame[:-11])
+                await send("agent_message_chunk", frame[-11:])
+            else:
+                await send("agent_message_chunk", frame)
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case in ("plain", "thought", "example"):
+        asyncio.run(session.request_prompt([]))
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    if case == "example":
+        assert "".join(session.text) == answer + ending + "Example text"
+    elif case == "plain":
+        assert "".join(session.text).endswith("retried manually.")
+    else:
+        assert "".join(session.text) == answer
+    if case == "thought":
+        assert [e["type"] for e in events] == ["notice", "reasoning", "delta"]
+    assert "private" not in str(events)

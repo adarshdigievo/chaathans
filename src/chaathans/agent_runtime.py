@@ -1808,7 +1808,13 @@ class Session:
                     # A later answer can supersede a retry error. Only retain
                     # the local summary, never the untagged provider payload.
                     if bundle := copilot_adapter.bundled_notices(text):
-                        notices, text = bundle
+                        notices, remaining = bundle
+                        # Activity offsets refer to the original frame. Anything
+                        # inside the stripped notices precedes the first answer.
+                        removed = len(text) - len(remaining)
+                        self.retry_deltas = [(max(0, offset - removed), mid, item)
+                                             for offset, mid, item in self.retry_deltas]
+                        text = remaining
                         if any(copilot_adapter.is_retry_notice(line) for line in notices):
                             self.copilot_retrying = True
                         for notice in notices:
@@ -1816,6 +1822,13 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
+                    if self.copilot_retrying and (split := copilot_adapter.embedded_retry_failure(text)):
+                        partial, newline, text = split
+                        if partial.strip():
+                            await self.replay_retry_chunks(partial)
+                            # Restore the original separator if a short prefix
+                            # like "E" turns out to start ordinary prose.
+                            self.retry_indents[None] = newline
                     if self.copilot_retrying and text.lstrip("\r\n").startswith("Error: Execution failed: "):
                         text = text.lstrip("\r\n")
                     error = copilot_adapter.response_failure(text)
