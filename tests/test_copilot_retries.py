@@ -1,0 +1,144 @@
+"""Replay Copilot's unlabelled retry frames through the session and the host."""
+
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_core_api import Runtime, client, eventually, post
+
+from chaathans import message_search
+from chaathans.agent_runtime import Session
+from chaathans.store import Store, now
+
+
+NOTICE = "Info: Request failed due to a transient API error. Retrying..."
+FAILURE = ("Error: Failed to get response from the AI model; retried 5 times "
+           "(total retry wait time: 16.43 seconds) Last error: 502 Bad Gateway")
+FRAMES = [NOTICE] * 5 + [FAILURE]
+
+
+class CopilotRuntime(Runtime):
+    def providers(self):
+        return [{"id": "copilot", "available": True}]
+
+    async def run_agent(self, *, cwd, session_dir, emit, prompt, **kwargs):
+        session = Session("copilot", Path(cwd), Path(session_dir), False, False, {})
+        session.id, session.work, session.steering, session.hello = "fixture", Path(cwd), False, {}
+
+        async def request(method, params, timeout):
+            assert method == "session/prompt"
+            self.prompts.append(prompt)
+            frames = FRAMES if len(self.prompts) == 1 else [NOTICE, "Recovered."]
+            for text in frames:
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                }})
+            return {"stopReason": "end_turn"}
+
+        session.conn = SimpleNamespace(request=request, prompt_open=True)
+        return await session.turn(prompt, None, None, emit, None, None, "new")
+
+
+def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path):
+    runtime = CopilotRuntime()
+    with client(tmp_path, runtime) as http:
+        chat = post(http, "/chats", {"provider": "copilot"})
+        url = f"/chats/{chat['id']}/messages"
+
+        def finished(run):
+            def read():
+                row = http.get("/api/runs/" + run["id"]).json()
+                return row if row.get("finished_at") else None
+            return eventually(read)
+
+        failed = finished(post(http, url, {"content": "Check the report"})["run"])
+        assert failed["status"] == "failed"
+        assert "HTTP 502" in failed["summary"] and "5 retries" in failed["summary"]
+        assert not failed.get("review_digest") and len(runtime.prompts) == 1
+        assert not any(e["type"] == "delta" for e in failed["events"])
+        assert any(e["type"] == "notice" for e in failed["events"])
+        assert http.get("/api/responses/recent").json() == []
+        retried = finished(post(http, f"/runs/{failed['id']}/retry")["run"])
+        assert retried["status"] == "completed" and retried["summary"] == "Recovered."
+        messages = http.get("/api/chats/" + chat["id"]).json()["messages"]
+        notice, answer = [m for m in messages if m["role"] == "assistant"]
+        assert notice["mode"] == "run_failure" and notice["content"] == failed["summary"]
+        assert not answer.get("mode") and answer["content"] == "Recovered."
+        assert [m["preview"] for m in http.get("/api/responses/recent").json()] == ["Recovered."]
+
+
+def save_legacy_turn(store, frames=FRAMES, *, provider="copilot", named=False, imported=False):
+    chat = store.add("chat", title="Check the report")
+    content = "".join(frames)
+    run = store.add("run", chat_id=chat["id"], origin="watch", provider=provider, status="completed",
+                    stop_reason="end_turn", summary=content[:200], finished_at=now(), review_digest="old")
+    for i, text in enumerate(frames):
+        store.event(run["id"], {"type": "usage", "used": 12})
+        seq = store.event(run["id"], {"type": "delta", "text": text, **({"message_id": "quote"} if named else {})})
+        if not i:
+            first = seq
+    message = store.add("message", chat_id=chat["id"], run_id=run["id"], role="assistant",
+                        first_event_seq=first, content=content, imported=imported)
+    store.event(run["id"], {"type": "status", "status": "completed", "text": run["summary"]})
+    return store.update("run", run["id"], final_message_id=message["id"]), message
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_reopen_corrects_only_verified_copilot_retry_failures(tmp_path, monkeypatch, portable):
+    if portable:
+        monkeypatch.setattr(message_search, "has_fts5", lambda db: False)
+    with closing(Store(tmp_path)) as store:
+        run, message = save_legacy_turn(store)
+        store.event(run["id"], {"type": "notice", "text": "The repository checks finished."})
+        original = store.events(run["id"])
+        assert store.recent_responses()[0]["id"] == message["id"]
+        assert message_search.search(store, "transient")
+
+    with closing(Store(tmp_path)) as store:
+        corrected = store.get("run", run["id"])
+        reply = store.get("message", message["id"])
+        assert corrected["status"] == "failed" and corrected["stop_reason"] == "provider_error"
+        assert corrected["finished_at"] == run["finished_at"] and corrected["updated_at"] == run["updated_at"]
+        assert not corrected.get("review_digest")
+        assert reply["updated_at"] == message["updated_at"] and reply["content"] == corrected["summary"]
+        assert reply["mode"] == "run_failure"
+        assert "HTTP 502" in reply["content"] and "5 retries" in reply["content"] and "Bad Gateway" not in reply["content"]
+        assert not store.recent_responses() and not message_search.search(store, "transient")
+        events = store.events(run["id"])
+        assert events[:-1] == original
+        assert events[-1]["status"] == "failed"
+
+    with closing(Store(tmp_path)) as store:
+        assert store.events(run["id"]) == events
+        assert store.get("run", run["id"]) == corrected
+        assert store.get("message", message["id"]) == reply
+
+
+@pytest.mark.parametrize("case", ["named", "imported", "other", "recovered", "edited", "missing", "mixed",
+                                  "extra_line", "wrong_count", "later_reply"])
+def test_reopen_leaves_unconfirmed_diagnostics_alone(tmp_path, case):
+    with closing(Store(tmp_path)) as store:
+        frames = {
+            "recovered": FRAMES + ["Actual answer."],
+            "mixed": [NOTICE, "An example", FAILURE],
+            "extra_line": [NOTICE] * 5 + [FAILURE + "\nExplanation."],
+            "wrong_count": [NOTICE, FAILURE],
+        }.get(case, FRAMES)
+        run, message = save_legacy_turn(store, frames, provider="codex" if case == "other" else "copilot",
+                                        named=case == "named", imported=case == "imported")
+        if case == "edited":
+            message = store.update("message", message["id"], content=message["content"] + " Edited.")
+        if case == "missing":
+            store.db.execute("DELETE FROM events WHERE seq=?", (message["first_event_seq"],))
+        if case == "later_reply":
+            with store.transaction():
+                for _ in range(500):
+                    store.event(run["id"], {"type": "usage", "used": 24})
+                store.event(run["id"], {"type": "delta", "text": "A later reply."})
+        events = store.events(run["id"])
+
+    with closing(Store(tmp_path)) as store:
+        assert store.events(run["id"]) == events
+        assert store.get("run", run["id"]) == run
+        assert store.get("message", message["id"]) == message
