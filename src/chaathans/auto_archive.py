@@ -1,6 +1,7 @@
 """Opt-in retention rules. Never infer a chat's PR from the current branch."""
 
 import asyncio
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -11,7 +12,10 @@ from time import monotonic
 from . import chat_lifecycle, github_inbox, native_history, native_pull_requests, pull_requests, watch_chats
 from .github_source import SourceError
 from .models import AutoArchive
-from .role_watches import SEARCH_STREAMS
+from .role_watches import SEARCH_STREAMS, active_github_retry
+
+
+SWEEP_KEYS = {"inactive": "archive-sweep-inactive", "merged": "archive-sweep"}
 
 
 def rules(store):
@@ -195,11 +199,12 @@ def live_links(chats, projects):
 
 
 def final_links(chats, projects):
+    """Return current links and the Copilot imports we could not verify."""
     # Each Copilot link is read through its own read-only connection. Detect
     # commits between those reads without locking Copilot out of its database.
     imports = {c["id"] for c in chats if (c.get("native_import") or {}).get("provider") == "copilot"}
     if not imports:
-        return live_links(chats, projects)
+        return live_links(chats, projects), set()
     try:
         path = native_pull_requests.copilot_database()
         if not path.is_symlink() and path.is_file():
@@ -210,15 +215,18 @@ def final_links(chats, projects):
                 links = live_links(chats, projects)
                 if (before == db.execute("PRAGMA data_version").fetchone()
                         and not path.is_symlink() and os.path.samestat(identity, path.stat())):
-                    return links
+                    return links, {i for i in imports if links.get(i, False) is False}
     except (OSError, sqlite3.Error, RuntimeError):
         pass
     # A changing or inaccessible cache must not block unrelated local chats.
-    return live_links([c for c in chats if c["id"] not in imports], projects)
+    return live_links([c for c in chats if c["id"] not in imports], projects), imports
 
 
-async def scan(store, stamp, ids=None, *, due=None):
-    """Return candidates and retry seconds. None means the entire snapshot changed."""
+async def scan(store, stamp, ids=None, *, due=None, retry_by_rule=None):
+    """Return candidates and retry seconds. Daily checks also collect delays by rule.
+
+    None means the entire snapshot changed.
+    """
     started = monotonic()
     saved = rules(store)
     settings = saved if due is None else saved.model_copy(update={k: k in due for k in ("inactive", "merged")})
@@ -240,34 +248,49 @@ async def scan(store, stamp, ids=None, *, due=None):
     # never hold a database transaction while awaiting the network.
     merged = {}
     retry = 0
-    backoff = timestamp(store.setting("archive-retry-at", None))
     refs = list(dict.fromkeys(ref for ref in candidates.values() if ref))
-    pause = False
+    rate_limit = 0
     for start in range(0, len(refs), 4):
-        if backoff and backoff > instant:
-            retry = max(1, int((backoff - instant).total_seconds()))
+        # Reconciliation uses the same signed-in CLI and may have observed
+        # a rate limit while the previous batch was running.
+        backoff = max(timestamp(active_github_retry(store, stamp)) or instant,
+                      timestamp(store.setting("archive-retry-at", None)) or instant)
+        if backoff > instant:
+            retry = max(retry, ceil((backoff - instant).total_seconds()))
             break
         batch = refs[start:start + 4]
         times = await asyncio.gather(*(asyncio.to_thread(merge_time, *ref) for ref in batch))
         for ref, (when, delay, limited) in zip(batch, times):
-            pause |= limited
             merged[ref] = when
             # Delays apply from receipt of the response, even late in a sweep.
             if delay:
-                retry = max(retry, delay + ceil(monotonic() - started))
-        if pause or rules(store) != saved:
+                delay += ceil(monotonic() - started)
+                retry = max(retry, delay)
+                if limited:
+                    rate_limit = max(rate_limit, delay)
+        if rate_limit or rules(store) != saved:
             break
-    if pause:
-        retry_at = (instant + timedelta(seconds=retry)).isoformat()
-        store.set_setting("archive-retry-at", max(store.setting("archive-retry-at", ""), retry_at))
+    if rate_limit:
+        # Only an explicit rate limit should pause other users of the CLI.
+        for key, delay in (("archive-retry-at", retry), ("github-role-retry-at", rate_limit)):
+            retry_at = (instant + timedelta(seconds=delay)).isoformat()
+            store.set_setting(key, max(store.setting(key, ""), retry_at))
     # A workspace can be relinked while GitHub replies. Re-read both the
     # external link and local protections immediately before archiving.
     original_sources = {c["id"]: c.get("native_import") for c in chats}
-    current = await asyncio.to_thread(final_links, [c for c in chats if c["id"] in candidates], projects)
+    current, uncertain = await asyncio.to_thread(final_links, [c for c in chats if c["id"] in candidates], projects)
     if rules(store) != saved:
         return [], None
     if projects != {p["id"]: p.get("path") for p in store.items("project")}:
         return [], None
+    delays = {"merged": retry, "inactive": 0}
+    if uncertain:
+        delay = 300 + ceil(monotonic() - started)
+        for identifier in uncertain:
+            rule = "merged" if candidates.pop(identifier) else "inactive"
+            delays[rule] = max(delays[rule], delay)
+    if retry_by_rule is not None:
+        retry_by_rule.update(delays)
     all_chats = store.items("chat")
     active = active_chats(store, all_chats)
     result = []
@@ -282,30 +305,33 @@ async def scan(store, stamp, ids=None, *, due=None):
             continue
         reason = f"PR #{ref[1]} merged" if ref else f"Inactive for {settings.inactive_days} days"
         result.append({"id": identifier, "title": chat["title"], "reason": reason})
-    return result, retry
+    return result, max(delays.values())
 
 
 def archive(store, stamp, targets):
-    archived = 0
+    changes = {}
     with store.transaction():
-        originals = {}
         for target in targets:
             identifier = target["id"]
             if saved_draft(store, identifier):
                 continue
-            originals[identifier] = store.db.execute(
+            original = store.db.execute(
                 "SELECT data FROM objects WHERE kind='chat' AND id=?", (identifier,)
             ).fetchone()
-            store.update("chat", identifier, archived=True, archived_at=stamp, touch=False,
-                         archive_reason="Auto-archived · " + target["reason"])
-        # SQLite does not lock the desktop composer. Undo just the rows whose
-        # drafts appeared while writing the batch, before making it visible.
-        for identifier, original in originals.items():
-            if saved_draft(store, identifier):
-                store.db.execute("UPDATE objects SET data=? WHERE kind='chat' AND id=?", (original[0], identifier))
-            else:
-                archived += 1
-    return archived
+            updated = store.update("chat", identifier, archived=True, archived_at=stamp, touch=False,
+                                   archive_reason="Auto-archived · " + target["reason"])
+            changes[identifier] = (original[0], updated)
+    # The desktop writes independently of SQLite. Check for saves through
+    # COMMIT before yielding to the event loop. Never undo a later chat edit.
+    restore = [(original, identifier, json.dumps(updated)) for identifier, (original, updated) in changes.items()
+               if saved_draft(store, identifier)]
+    if not restore:
+        return len(changes)
+    with store.transaction():
+        restored = store.db.executemany(
+            "UPDATE objects SET data=? WHERE kind='chat' AND id=? AND data=?", restore
+        ).rowcount
+    return len(changes) - restored
 
 
 async def apply(store, stamp, ids=None):
@@ -319,34 +345,32 @@ async def daily(store, stamp):
         return
     instant = datetime.fromisoformat(stamp)
     due = set()
-    for rule in ("inactive", "merged"):
+    for rule, key in SWEEP_KEYS.items():
         if getattr(settings, rule):
             previous = timestamp(store.setting("archive-checked-" + rule, None))
-            if not previous or instant - previous >= timedelta(days=1):
+            retry_at = timestamp(store.setting(key + "-retry", None))
+            if (not previous or instant - previous >= timedelta(days=1)) and (not retry_at or instant >= retry_at):
                 due.add(rule)
-    retry_at = timestamp(store.setting("archive-sweep-retry", None))
-    if retry_at and instant < retry_at:
-        due.discard("merged")
     if not due:
         return
     # A disable/re-enable can restore identical settings but starts a fresh
     # preview day. Never overwrite that newer check with a stale sweep.
     checked = {rule: store.setting("archive-checked-" + rule, None) for rule in due}
-    targets, retry = await scan(store, stamp, due=due)
+    delays = {}
+    targets, retry = await scan(store, stamp, due=due, retry_by_rule=delays)
     if (retry is None or rules(store) != settings
             or any(store.setting("archive-checked-" + k, None) != value for k, value in checked.items())):
         return
     archive(store, stamp, targets)
-    if "merged" in due:
-        # One unavailable PR must not make every linked chat poll all day.
-        # Respect GitHub's delay and back off repeated sweeps up to once a day.
-        if retry:
-            previous_delay = store.setting("archive-sweep-delay", 0)
-            delay = max(retry, min(86400, previous_delay * 2))
-            store.set_setting("archive-sweep-delay", delay)
-            store.set_setting("archive-sweep-retry", (instant + timedelta(seconds=delay)).isoformat())
-            due.remove("merged")
-        else:
-            store.set_setting("archive-sweep-delay", 0)
     for rule in due:
-        store.set_setting("archive-checked-" + rule, stamp)
+        # Back off only the affected rule. Keep GitHub's delay if longer.
+        key = SWEEP_KEYS[rule]
+        previous_delay = store.setting(key + "-delay", 0)
+        if delays.get(rule):
+            delay = max(delays[rule], min(86400, previous_delay * 2))
+            store.set_setting(key + "-delay", delay)
+            store.set_setting(key + "-retry", (instant + timedelta(seconds=delay)).isoformat())
+        else:
+            if previous_delay:
+                store.set_setting(key + "-delay", 0)
+            store.set_setting("archive-checked-" + rule, stamp)

@@ -1,6 +1,8 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from chaathans import auto_archive, github_inbox
 from test_core_api import client, post
 
@@ -119,6 +121,37 @@ def test_daily_archive_preserves_draft_saved_while_writing_later_chat(tmp_path, 
         asyncio.run(auto_archive.daily(store, earlier(0)))
         assert draft.read_text() == "Unsent"
         assert store.get("chat", first["id"]) == first
+        assert store.get("chat", last["id"])["archived"]
+
+
+def test_draft_saved_at_archive_commit_keeps_chat_without_overwriting_newer_edits(tmp_path, monkeypatch):
+    from contextlib import closing, contextmanager
+    from chaathans.store import Store
+
+    with closing(Store(tmp_path)) as store:
+        first, edited, last = [store.add("chat", title=name, archived=False) for name in ("First", "Edited", "Last")]
+        drafts = store.directory / "desktop" / "composer-drafts"
+        drafts.mkdir(parents=True)
+        transaction = store.transaction
+
+        @contextmanager
+        def publish_at_commit():
+            monkeypatch.setattr(store, "transaction", transaction)
+            with transaction():
+                yield
+                # Both drafts become visible after all in-transaction reads.
+                for chat in (first, edited):
+                    temp = drafts / (chat["id"] + ".draft.tmp")
+                    temp.write_text("Unsent")
+                    temp.replace(temp.with_suffix(""))
+            store.update("chat", edited["id"], title="New title", touch=False)
+
+        targets = [{"id": c["id"], "reason": "Old"} for c in (first, edited, last)]
+        monkeypatch.setattr(store, "transaction", publish_at_commit)
+        assert auto_archive.archive(store, earlier(0), targets) == 2
+        assert store.get("chat", first["id"]) == first
+        assert store.get("chat", edited["id"])["title"] == "New title"
+        assert store.get("chat", edited["id"])["archived"]
         assert store.get("chat", last["id"])["archived"]
 
 
@@ -292,9 +325,61 @@ def test_relinked_copilot_workspace_during_final_batch_stays_open(tmp_path, monk
         ids = [store.add("chat", title="Import", archived=False, created_at=earlier(50),
                          native_import={"provider": "copilot", "id": n, "last_activity_at": earlier(50)})["id"]
                for n in (1, 2)]
-        assert post(http, "/auto-archive", ids)["archived"] == 0
+        assert post(http, "/auto-archive?details=true", ids) == {"archived": 0, "incomplete": True}
         assert len(calls) == 4
         assert not any(store.get("chat", i)["archived"] for i in ids)
+
+
+@pytest.mark.parametrize("rule", ["merged", "inactive"])
+def test_unstable_copilot_links_retry_only_the_affected_daily_rule(tmp_path, monkeypatch, rule):
+    import sqlite3
+    from contextlib import closing
+    from chaathans import native_pull_requests
+
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    dbfile = tmp_path / "data.db"
+    with closing(sqlite3.connect(dbfile)) as db:
+        db.execute("CREATE TABLE unrelated (id INTEGER)")
+    calls = []
+
+    def link(source, **kwargs):
+        calls.append(source)
+        if len(calls) in (2, 4):
+            with closing(sqlite3.connect(dbfile)) as db:
+                db.execute("INSERT INTO unrelated VALUES (1)")
+                db.commit()
+        return ("acme/api", 8) if rule == "merged" else None
+
+    def read(path):
+        assert path.endswith("/pulls/8")
+        return {"number": 8, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": "https://github.com/acme/api/pull/8"}, {}
+
+    monkeypatch.setattr(native_pull_requests, "imported_pull_request", link)
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True, "merged": True}}).raise_for_status()
+        chat = store.add("chat", title="Import", archived=False, created_at=earlier(50),
+                         native_import={"provider": "copilot", "last_activity_at": earlier(50)})
+        local = store.add("chat", title="Local", archived=False, created_at=earlier(50))
+        preview = http.get("/api/auto-archive?details=true").json()
+        assert [c["id"] for c in preview["matches"]] == [local["id"]]
+        assert preview["incomplete"]
+        previous = earlier(2)
+        for name in ("merged", "inactive"):
+            store.set_setting("archive-checked-" + name, previous)
+        now = datetime.now(UTC)
+        asyncio.run(auto_archive.daily(store, now.isoformat()))
+        assert store.get("chat", local["id"])["archived"]
+        assert not store.get("chat", chat["id"])["archived"]
+        assert store.setting("archive-checked-" + rule, None) == previous
+        other = "inactive" if rule == "merged" else "merged"
+        assert store.setting("archive-checked-" + other, None) == now.isoformat()
+        asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=1)).isoformat()))
+        assert len(calls) == 4
+        asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=6)).isoformat()))
+        assert store.get("chat", chat["id"])["archived"]
 
 
 def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path):
@@ -314,7 +399,62 @@ def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path
         assert [c["title"] for c in http.get("/api/auto-archive").json()] == ["project"]
 
 
+def test_preview_and_daily_honor_inbox_rate_limit_without_blocking_local_chats(tmp_path, monkeypatch):
+    calls = []
+
+    def read(path):
+        calls.append(path)
+        return {"number": 8, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                "html_url": "https://github.com/acme/api/pull/8"}, {}
+
+    monkeypatch.setattr(github_inbox, "gh_json", read)
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"merged": True, "inactive": True}}).raise_for_status()
+        linked = store.add("chat", title="Linked", archived=False, created_at=earlier(50),
+                           github_work_item={"kind": "pr", "repository": "acme/api", "number": 8})
+        local = store.add("chat", title="Local", archived=False, created_at=earlier(50))
+        now = datetime.now(UTC)
+        resume = now + timedelta(minutes=10, microseconds=1)
+        store.set_setting("github-role-retry-at", resume.isoformat())
+        preview = http.get("/api/auto-archive?details=true").json()
+        assert preview["incomplete"] and [m["id"] for m in preview["matches"]] == [local["id"]]
+        assert post(http, "/auto-archive?details=true", [linked["id"]]) == {"archived": 0, "incomplete": True}
+        store.set_setting("archive-checked-merged", earlier(2))
+        store.set_setting("archive-checked-inactive", earlier(2))
+        asyncio.run(auto_archive.daily(store, now.isoformat()))
+        assert not calls and not store.get("chat", linked["id"])["archived"]
+        assert store.get("chat", local["id"])["archived"]
+        assert datetime.fromisoformat(store.setting("archive-sweep-retry", None)) >= resume
+        asyncio.run(auto_archive.daily(store, (resume + timedelta(seconds=1)).isoformat()))
+        assert calls == ["/repos/acme/api/pulls/8"] and store.get("chat", linked["id"])["archived"]
+
+
+def test_archive_rechecks_shared_rate_limit_between_batches(tmp_path, monkeypatch):
+    calls = []
+    with client(tmp_path) as http:
+        store = http.app.state.host.store
+        http.patch("/api/preferences", json={"auto_archive": {"merged": True}}).raise_for_status()
+        for number in range(1, 6):
+            store.add("chat", title="Linked", archived=False, created_at=earlier(50),
+                      github_work_item={"kind": "pr", "repository": "acme/api", "number": number})
+
+        def read(path):
+            calls.append(path)
+            number = int(path.rsplit("/", 1)[1])
+            if number == 1:
+                store.set_setting("github-role-retry-at", earlier(-1))
+            return {"number": number, "title": "Done", "state": "closed", "merged_at": earlier(34),
+                    "html_url": f"https://github.com/acme/api/pull/{number}"}, {}
+
+        monkeypatch.setattr(github_inbox, "gh_json", read)
+        preview = http.get("/api/auto-archive?details=true").json()
+        assert preview["incomplete"] and len(preview["matches"]) == len(calls) == 4
+
+
 def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_path, monkeypatch):
+    from chaathans.role_watches import active_github_retry
+
     calls = []
     elapsed = 0
     monkeypatch.setattr(auto_archive, "monotonic", lambda: elapsed, raising=False)
@@ -338,6 +478,7 @@ def test_failed_preview_retries_after_backoff_without_completing_the_day(tmp_pat
         asyncio.run(auto_archive.daily(store, now.isoformat()))
         assert store.setting("archive-checked-merged", None) == previous
         assert datetime.fromisoformat(store.setting("archive-retry-at", None)) >= now + timedelta(seconds=930)
+        assert active_github_retry(store, now.isoformat()) == store.setting("archive-retry-at", None)
         assert http.get("/api/auto-archive?details=true").json() == {"matches": [], "incomplete": True}
         asyncio.run(auto_archive.daily(store, (now + timedelta(minutes=5)).isoformat()))
         assert len(calls) == 1 and not store.get("chat", chat["id"])["archived"]
