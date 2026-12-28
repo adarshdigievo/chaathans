@@ -1152,6 +1152,7 @@ class Host:
             )
         if worktree := run.get("worktree"):
             parts.append(f"This chat uses a separate Git worktree on {worktree['branch']}. "
+                         "Stay on this branch. Switching branches or detaching HEAD blocks further chat turns. "
                          "Keep edits and checks in this chat’s workspace.")
         if chat_search:
             parts.append("If the request needs earlier decisions or reviews, search_project_chats can retrieve "

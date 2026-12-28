@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -28,6 +29,10 @@ def resolve(directory, project, binding):
     work = _location(directory, match[1])
     if Path(binding["path"]) != work:
         raise error
+    error = Problem(
+        409, f"The chat worktree is unavailable or changed. Check {work} and restore branch {branch} "
+             "before continuing. If a rebase is paused, finish or abort it in that folder first."
+    )
     try:
         root = project_inspect.checkout_root(project["path"])
         if work.resolve(strict=True) != work or not (work / ".git").is_file():
@@ -45,12 +50,28 @@ def resolve(directory, project, binding):
         raise error from exc
 
 
+@asynccontextmanager
 async def create(directory, project):
     # Concurrent New chat requests can contend for the same Git metadata.
     # Only serialize setup, never the subsequent turns.
     lock = _creation_locks.setdefault(project["path"], asyncio.Lock())
     async with lock:
-        return await asyncio.to_thread(_create, directory, project)
+        # Cancelling the request cannot stop Git in its worker thread. Hold
+        # both setup guards and let the caller record a completed checkout
+        # before forwarding cancellation. Waiting for the lock stays cancellable.
+        worker = asyncio.create_task(asyncio.to_thread(_create, directory, project))
+        cancelled = None
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        binding = worker.result()
+        if cancelled and not binding:
+            raise cancelled
+        yield binding
+        if cancelled:
+            raise cancelled
 
 
 def committed_runtime_config(project):

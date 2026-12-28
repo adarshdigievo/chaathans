@@ -747,16 +747,17 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         creating_chats[request.project_id] += 1
         try:
             await host().configure_permissions({}, values)
-            if entry:
-                binding = await chat_worktrees.create(db().directory, entry)
-                current = db().get("project", entry["id"])
-                if binding:
-                    values["worktree"] = binding
-                    current = {**current, "path": binding["path"]}
-                # HEAD or edit policy may have changed during setup.
-                if values.get("permission_mode") == "full":
-                    permission_modes.validate("full", values["permission_provider"], current, host().preferences())
-            return db().add("chat", **values, archived=False, origin="user", author="You")
+            setup = chat_worktrees.create(db().directory, entry) if entry else contextlib.nullcontext()
+            async with setup as binding:
+                if entry:
+                    current = db().get("project", entry["id"])
+                    if binding:
+                        values["worktree"] = binding
+                        current = {**current, "path": binding["path"]}
+                    # HEAD or edit policy may have changed during setup.
+                    if values.get("permission_mode") == "full":
+                        permission_modes.validate("full", values["permission_provider"], current, host().preferences())
+                return db().add("chat", **values, archived=False, origin="user", author="You")
         finally:
             creating_chats[request.project_id] -= 1
             if not creating_chats[request.project_id]:

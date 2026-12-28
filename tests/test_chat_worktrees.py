@@ -98,7 +98,13 @@ def test_wrong_branch_blocks_run_and_inspection_without_fallback(repo, tmp_path)
         eventually(lambda: http.get("/api/runs/" + run["id"]).json()["status"] == "blocked")
         assert not runtime.calls
         assert not (repo / "example.py").exists()
-        assert http.get(f"/api/projects/{project['id']}/files", params={"chat_id": chat["id"]}).status_code == 409
+        files = f"/api/projects/{project['id']}/files"
+        params = {"chat_id": chat["id"]}
+        blocked = http.get(files, params=params)
+        assert blocked.status_code == 409
+        assert chat["worktree"]["branch"] in blocked.text and str(work) in blocked.json()["detail"]
+        git(work, "switch", chat["worktree"]["branch"])
+        assert http.get(files, params=params).is_success
 
 
 def test_branch_may_advance_but_cannot_disappear(repo, tmp_path):
@@ -227,8 +233,8 @@ def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_p
     async def check():
         store = Store(tmp_path / "store")
         project = store.add("project", path=str(repo), is_git=True)
-        binding = await chat_worktrees.create(store.directory, project)
-        chat = store.add("chat", project_id=project["id"], worktree=binding)
+        async with chat_worktrees.create(store.directory, project) as binding:
+            chat = store.add("chat", project_id=project["id"], worktree=binding)
         run = {"chat_id": chat["id"], "project_id": project["id"], "worktree": binding}
         preview = PreviewServices(store)
         attempted = []
@@ -379,3 +385,48 @@ def test_cannot_remove_project_during_chat_setup(repo, tmp_path, monkeypatch):
             chat = job.result()
         http.delete(path).raise_for_status()
         assert http.app.state.host.store.get("chat", chat["id"])["archived"]
+
+
+def test_cancelled_setup_keeps_project_busy_until_checkout_is_bound(repo, tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+
+    import pytest
+    from chaathans import chat_worktrees
+    from chaathans.models import ChatCreate
+    from chaathans.store import Problem
+
+    started, resume = Event(), Event()
+    original = chat_worktrees._create
+
+    def paused(*args):
+        started.set()
+        assert resume.wait(15)
+        return original(*args)
+
+    monkeypatch.setattr(chat_worktrees, "_create", paused)
+    with client(tmp_path / "store", Runtime()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        handlers = {r.name: r.endpoint for r in http.app.routes if hasattr(r, "endpoint")}
+
+        async def check():
+            task = asyncio.create_task(handlers["create_chat"](ChatCreate(project_id=project["id"])))
+            try:
+                assert await asyncio.to_thread(started.wait, 10)
+                for _ in range(2):
+                    task.cancel()
+                    await asyncio.sleep(0)
+                assert not task.done()
+                assert chat_worktrees._creation_locks[project["path"]].locked()
+                with pytest.raises(Problem, match="Wait for chat setup"):
+                    await handlers["remove_project"](project["id"])
+            finally:
+                resume.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+        http.portal.call(check)
+        chats = http.app.state.host.store.items("chat", project_id=project["id"])
+        assert len(chats) == 1
+        assert Path(chats[0]["worktree"]["path"]).is_dir()
+        http.delete("/api/projects/" + project["id"]).raise_for_status()
