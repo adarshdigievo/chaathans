@@ -508,6 +508,36 @@ def test_imports_in_a_separate_worktree_are_not_ordinary_inactive_chats(tmp_path
         assert [c["title"] for c in http.get("/api/auto-archive").json()] == ["project"]
 
 
+def test_unreadable_checkout_marker_protects_only_the_affected_import(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    root = tmp_path / "project"
+    nested = root / "checkout" / "src"
+    nested.mkdir(parents=True)
+    marker = nested.resolve().parent / ".git"
+    lstat = Path.lstat
+    inspected = []
+
+    def denied(path, *args, **kwargs):
+        if path == marker:
+            inspected.append(path)
+            raise PermissionError("Cannot inspect nested checkout")
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with client(tmp_path / "data") as http:
+        store = http.app.state.host.store
+        project = store.add("project", path=str(root))
+        http.patch("/api/preferences", json={"auto_archive": {"inactive": True}}).raise_for_status()
+        imported = store.add("chat", title="Import", project_id=project["id"], archived=False, created_at=earlier(50),
+                             native_import={"provider": "codex", "cwd": str(nested), "last_activity_at": earlier(50)})
+        local = store.add("chat", title="Local", archived=False, created_at=earlier(50))
+        assert post(http, "/auto-archive", [imported["id"], local["id"]]) == {"archived": 1}
+        assert inspected
+        assert not store.get("chat", imported["id"])["archived"]
+        assert store.get("chat", local["id"])["archived"]
+
+
 def test_preview_and_daily_honor_inbox_rate_limit_without_blocking_local_chats(tmp_path, monkeypatch):
     calls = []
 

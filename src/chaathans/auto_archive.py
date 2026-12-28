@@ -199,10 +199,16 @@ def live_links(chats, projects):
                 ref = False
             else:
                 while cwd != root:
-                    if (cwd / ".git").exists():
-                        ref = False
-                        break
-                    cwd = cwd.parent
+                    try:
+                        (cwd / ".git").lstat()
+                    except FileNotFoundError:
+                        cwd = cwd.parent
+                        continue
+                    except OSError:
+                        # An unreadable marker is as ambiguous as a visible one.
+                        pass
+                    ref = False
+                    break
         links[chat["id"]] = ref
     return links, unavailable
 

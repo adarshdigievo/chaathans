@@ -8507,7 +8507,12 @@ test("history dots reach every turn across a slow 250-turn import and stay bound
   await page.keyboard.press("Enter");
   await expect(message(498)).toBeInViewport();
   await expect(message(498)).toBeFocused();
+  // Removing Jump to latest grows the transcript. Let the rail regroup
+  // before reading or clicking a dot that may move during the resize.
+  await expect(page.getByRole("button",{name:"Jump to latest"})).toHaveCount(0);
+  await expect(nav).toHaveJSProperty("clientHeight",await transcript.evaluate(el=>el.clientHeight));
   const beforeLast = dots.nth(-2);
+  await expect(beforeLast).toHaveAttribute("aria-label",/^Turns? (?:\d+–)?249 of 250/);
   const grouped = await beforeLast.getAttribute("aria-haspopup") === "menu";
   await beforeLast.click();
   if (grouped) {
