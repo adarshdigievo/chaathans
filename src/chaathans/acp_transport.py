@@ -103,6 +103,7 @@ class LateToolStatus(dict):
     def __init__(self, update):
         # Select only output from the already scrubbed frame. Never copy
         # inputs, patches, locations or provider-specific approval metadata.
+        self.activity_key = getattr(update, "approval_key", update["toolCallId"])
         super().__init__({key: update[key] for key in ("sessionUpdate", "toolCallId", "status", "rawOutput")
                           if key in update})
         meta = update.get("_meta")
@@ -246,6 +247,7 @@ class Connection:
         self.pending = {}
         self._wire_session = self._local_session = None
         self._private_calls = {}
+        self.prompt_number = 0
         self._prompt_response = None
         self.serving = set()
         self.elicitations = {}
@@ -373,7 +375,7 @@ class Connection:
                     ):
                         raise AgentError("The agent still has pending permission updates. Retry the turn.")
                 # Until the prompt is written, late callbacks cannot belong to it.
-                self._private_calls.clear()
+                self.prompt_number += 1
                 # A delayed reader can still be dispatching the previous
                 # turn. Even a partial line already received belongs to it.
                 buffer = getattr(self.process.stdout, "_buffer", None)
@@ -501,6 +503,10 @@ class Connection:
                 if not line:
                     break
                 self._frames_read += 1
+                # Buffered completions still need the preceding prompt's
+                # opaque IDs. Rotate them before the first new frame.
+                if self._frames_read == self._before_prompt + 1:
+                    self._private_calls.clear()
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")

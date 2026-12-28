@@ -792,7 +792,7 @@ def test_unattended_mcp_requires_a_trackable_call_id(tmp_path, provider, review)
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("provider", ["claude", "codex", "registry-example"])
 @pytest.mark.parametrize("identity", [
     {}, {"toolCallId": None}, {"toolCallId": ""}, {"toolCallId": "  "}, {"toolCallId": 7}, {"toolCallId": []},
 ])
@@ -803,14 +803,18 @@ def test_foreground_edit_requires_a_trackable_call_id(tmp_path, provider, identi
         session.id = "s"
         session.emit = AsyncMock()
         session.ask = AsyncMock(return_value={"option": "ok"})
-        call = {"kind": "edit", "rawInput": {"file_path": "notes"},
+        call = {"kind": "edit", "title": "Edit notes", "rawInput": {"file_path": "notes"},
                 "content": [{"type": "diff", "path": "notes", "newText": "shown"}], **identity}
-        reply = await session.handle("session/request_permission", {
-            "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
-        })
+        params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        reply = await session.handle("session/request_permission", params)
         assert reply["outcome"]["outcome"] == "cancelled"
         session.ask.assert_not_awaited()
         assert not session.permission_evidence
+        retry = await session.handle("session/request_permission", {
+            **params, "toolCall": {**call, "toolCallId": "edit-1"},
+        })
+        assert retry["outcome"]["outcome"] == "selected"
+        session.ask.assert_awaited_once()
 
     asyncio.run(run())
 
@@ -1613,6 +1617,89 @@ def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tm
             assert proof["content"] == f"Exit code {code}.\nresult [redacted] [redacted]"
             assert not any(value in str(events) for value in ("old", "fixture-private", "sk-proj-"))
             assert not session.tool_calls and not session.permission_evidence
+        finally:
+            retry.set()
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("buffered", [False, True])
+@pytest.mark.parametrize("call_id", ["t", "fixture-private"])
+def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, buffered, call_id):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id = "s"
+        session.work = tmp_path
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        stream = asyncio.StreamReader()
+        retry = asyncio.Event()
+        events = []
+        outcomes = []
+
+        async def emit(event):
+            if event["type"] == "plan":
+                await retry.wait()
+            events.append(event)
+
+        def tool(event_type, identifier=call_id, **fields):
+            return {"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": event_type, "toolCallId": identifier, **fields,
+            }}}
+
+        def write(data):
+            identifier = json.loads(data)["id"]
+            reply = {"id": identifier, "result": {"stopReason": "end_turn"}}
+            if identifier == 1:
+                start = tool("tool_call", kind="execute", status="in_progress", rawInput={"command": "first"})
+                finish = tool("tool_call_update", status="completed", rawOutput={"exitCode": 0, "stdout": "first output"})
+                pause = {"method": "session/update", "params": {"sessionId": "s", "update": {
+                    "sessionUpdate": "plan", "entries": [],
+                }}}
+                frames = [start, reply, pause, finish] if buffered else [start, finish, reply]
+            elif identifier == 2:
+                retry.set()
+                frames = [tool("tool_call", kind="execute", name="Bash", status="in_progress", rawInput={"command": "second"}),
+                          {"method": "session/request_permission", "id": 91, "params": {
+                              "sessionId": "s", "toolCall": {"toolCallId": call_id},
+                              "options": [{"kind": "allow_once", "optionId": "ok"}],
+                          }}]
+            else:
+                assert identifier == 91
+                outcomes.append(json.loads(data)["result"]["outcome"]["outcome"])
+                # A provider can also use our generated ID or a literal
+                # redaction marker for an unrelated operation.
+                display = [e for e in events if e["type"] == "tool"][-1]["id"]
+                frames = [tool("tool_call", display, kind="read", status="completed"),
+                          tool("tool_call", "[redacted]", kind="read", status="completed"),
+                          tool("tool_call_update", status="failed", rawOutput={"exitCode": 7, "stdout": "second output"}),
+                          {**reply, "id": 2}]
+            stream.feed_data(b"".join(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n" for frame in frames))
+
+        session.emit = emit
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, session.notify, session.handle, credential="fixture-private")
+        try:
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            first, finished, second, collision, literal, failed = [e for e in events if e["type"] == "tool"]
+            checks = [e for e in events if e["type"] == "evidence"]
+            assert [(e["title"], e["content"]) for e in checks] == [
+                ("first", "Exit code 0.\nfirst output"), ("second", "Exit code 7.\nsecond output"),
+            ]
+            assert checks[0]["tool_call_id"] == first["id"] == finished["id"] != second["id"]
+            assert checks[1]["tool_call_id"] == second["id"] == failed["id"]
+            assert len({first["id"], second["id"], collision["id"], literal["id"]}) == 4
+            assert second["status"] == "in_progress" and second["terminal"]["command"] == "second"
+            if call_id == "t":
+                assert outcomes == ["selected"]
+                preview = session.ask.await_args.args[0]["tool"]
+                assert preview["id"] == "t" and json.loads(preview["input"]) == {"command": "second"}
+            else:
+                assert outcomes == ["cancelled"]
+                session.ask.assert_not_awaited()
+            assert "fixture-private" not in str(events)
         finally:
             retry.set()
             stream.feed_eof()

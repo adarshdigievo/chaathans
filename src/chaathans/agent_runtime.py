@@ -1138,6 +1138,7 @@ class Session:
         self.prompt_deadline = None
         self.waiting_for_owner = False
         self.tool_activity = {}
+        self.activity_ids = {}
         self.refused_operations = set()
         self.last_plan = None
         self.options = []
@@ -1746,21 +1747,13 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
-            if isinstance(update, LateToolStatus):
-                # Finish only activity already seen in this turn. The retry
-                # may reuse the same ID for an entirely different operation.
-                if update["toolCallId"] in self.tool_activity:
-                    await self.emit_tool_update(update)
-                return
             # A trailing status can share a batch with the prompt response.
             # Keep its activity visible without seeding later approvals.
-            if self.conn is not None and not self.conn.prompt_open:
+            if isinstance(update, LateToolStatus) or self.conn is not None and not self.conn.prompt_open:
                 return await self.emit_tool_update(update)
             tool_key = getattr(update, "approval_key", update["toolCallId"])
             if isinstance(update, RedactedTool):
                 self.tool_calls.setdefault(tool_key, {})["redacted"] = True
-            if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
-                self.after_progress = True
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(tool_key, {})
@@ -1830,6 +1823,25 @@ class Session:
 
     async def emit_tool_update(self, update):
         from .browser_evidence import tool_images
+        # A retry can reuse an ID in one run. Keep its terminal transcript,
+        # Activity entry and saved check separate from the previous command.
+        prompt = getattr(self.conn, "prompt_number", 0)
+        if isinstance(update, LateToolStatus):
+            key = (prompt - 1, update.activity_key)
+            if key not in self.activity_ids:
+                return
+        else:
+            key = (prompt, getattr(update, "approval_key", update["toolCallId"]))
+        if key not in self.activity_ids:
+            display = update["toolCallId"]
+            number = len(self.tool_activity) + 1
+            while display in self.tool_activity:
+                display = f"tool-{number}"
+                number += 1
+            self.activity_ids[key] = display
+            if update["sessionUpdate"] == "tool_call":
+                self.after_progress = True
+        update = {**update, "toolCallId": self.activity_ids[key]}
         event, evidence = observe_tool(update, self.id, self.terminals, credentials=getattr(self.conn, "credentials", ()))
         # Identical status notifications and quota counters can continue on an idle connection.
         call_id = event["id"]
@@ -2771,6 +2783,7 @@ class Session:
         self.usage = {}
         self.refused_operations.clear()
         self.tool_activity.clear()
+        self.activity_ids.clear()
         self.last_plan = None
         self.terminals.clear()
         copy_root = review_sources.source_root(self.directory) if self.work == self.directory / "workspace" else self.work
