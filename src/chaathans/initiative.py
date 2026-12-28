@@ -80,6 +80,9 @@ def exhausted(windows):
 
 
 def expiring_windows(store, provider, current):
+    report = store.setting("allowances", {}).get(provider, {})
+    if any(item.get("reset_eligible") is False for item in (report, report.get("last_event") or {})):
+        return []
     windows = current_windows(store, provider, current)
     if exhausted(windows):
         return []

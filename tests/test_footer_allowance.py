@@ -18,6 +18,23 @@ def disposable_usage_cache(tmp_path, monkeypatch):
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude", "copilot"])
+def test_native_windows_balance_does_not_authorize_unbound_experiments(provider):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from chaathans import initiative
+
+    now = datetime.now(UTC)
+    window = {"name": "weekly", "remaining_percent": 77, "resets_at": now.timestamp() + 3600}
+    report = acp_allowance.event(provider, [window], "fixture")
+    store = SimpleNamespace(setting=lambda key, default: {provider: report})
+    assert initiative.current_windows(store, provider, now) == [window]
+    expected = [] if os.name == "nt" and provider in {"codex", "claude"} else [window]
+    assert initiative.expiring_windows(store, provider, now) == expected
+    window["remaining_percent"] = 0
+    assert initiative.exhausted(initiative.current_windows(store, provider, now))
+
+
 class Quota(Runtime):
     def __init__(self):
         super().__init__()
@@ -365,7 +382,8 @@ def test_probe_directory_stays_pinned_during_cleanup(tmp_path, monkeypatch, reco
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows probe publication")
-def test_host_exit_before_record_cannot_block_later_probes(tmp_path):
+@pytest.mark.parametrize("after_record", [False, True])
+def test_host_exit_during_registration_cannot_block_later_probes(tmp_path, after_record):
     # Abrupt exit must bypass all context manager and exception cleanup.
     child = """
 import os
@@ -373,15 +391,22 @@ import sys
 from pathlib import Path
 from chaathans import acp_allowance
 
+record = acp_allowance.record_stage
 def stop(*args, **kwargs):
+    if sys.argv[2] == "after":
+        record(*args, **kwargs)
     os._exit(71)
 
 acp_allowance.record_stage = stop
 with acp_allowance.windows_probe_path(Path(sys.argv[1])):
     raise AssertionError("Unexpected probe")
 """
-    result = subprocess.run([sys.executable, "-c", child, str(tmp_path)], timeout=20)
+    phase = "after" if after_record else "before"
+    result = subprocess.run([sys.executable, "-c", child, str(tmp_path), phase], timeout=20)
     assert result.returncode == 71
+    assert bool(list(acp_allowance.registered_stages())) == after_record
+    acp_allowance.recover_windows_probe()
+    assert not list(acp_allowance.registered_stages())
     slot = tmp_path / ".chaathans-usage/probe"
     assert not slot.exists()
     with acp_allowance.windows_probe_path(tmp_path) as home:
@@ -665,6 +690,7 @@ def test_windows_probe_exits_if_host_disappears_before_assignment(tmp_path, monk
     exits = []
 
     async def disconnect(*argv, **kwargs):
+        assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
         child = await spawn(*argv, **kwargs)
         try:
             # A host exit closes the sole writer before a job can be assigned.
@@ -690,14 +716,19 @@ def test_windows_probe_reaps_sdk_child_after_wrapper_exit(tmp_path, monkeypatch)
 
     async def probe(*argv, **kwargs):
         script = """
-import subprocess, sys
+import ctypes, subprocess, sys
 from pathlib import Path
+window = ctypes.windll.kernel32.GetConsoleWindow()
+assert not window or not ctypes.windll.user32.IsWindowVisible(window)
 child = subprocess.Popen([sys.executable, "-I", "-c", "import time;time.sleep(10)"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 Path(sys.argv[1]).write_text(str(child.pid))
 print('{"five_hour":{"utilization":23}}')
 """
-        return await spawn(sys.executable, "-I", "-c", script, str(pid), **kwargs)
+        process = await spawn(sys.executable, "-I", "-c", script, str(pid), **kwargs)
+        # Let any venv redirector start its interpreter before job assignment.
+        await asyncio.sleep(0.75)
+        return process
 
     monkeypatch.setattr(acp_allowance, "spawn_reader", probe)
     env = dict(os.environ)

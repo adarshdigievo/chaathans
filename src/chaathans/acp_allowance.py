@@ -27,6 +27,10 @@ def event(provider, windows, source):
         "observed_at": time.time(),
         "windows": windows,
         "source": source,
+        # The Windows CLI selects its current login again at session start.
+        # A balance can inform the user, but cannot bind unattended work
+        # to the account that supplied it.
+        **({"reset_eligible": False} if os.name == "nt" and provider in ("codex", "claude") else {}),
     }
 
 
@@ -412,7 +416,14 @@ def windows_probe_path(parent, *, expected=None):
         if lease.read(len(signature) + 1) != signature:
             raise RuntimeError("Unknown usage probe marker.")
         if expected is not None:
-            delete_probe(stage, expected, recovery=True)
+            # A crash between registration and rename leaves no published
+            # probe. Retire its ticket only under the verified owner lease.
+            try:
+                stage.lstat()
+            except FileNotFoundError:
+                check_path(root)
+            else:
+                delete_probe(stage, expected, recovery=True)
             yield None
             return
         if stage.exists():
@@ -562,6 +573,7 @@ async def spawn_reader(*argv, **kwargs):
     if os.name == "nt":
         from .windows_probe import gated_command
         argv = gated_command(argv)
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     return await asyncio.create_subprocess_exec(*argv, **kwargs)
 
 

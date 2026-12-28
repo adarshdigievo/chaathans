@@ -83,9 +83,13 @@ def gated_command(argv):
     launcher = """
 import os, subprocess, sys
 if os.read(0, 1) == b'!':
-    sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
+    sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                             creationflags=subprocess.CREATE_NO_WINDOW))
 """
-    return [sys.executable, "-I", "-S", "-c", launcher, *argv]
+    # A Windows venv redirector can spawn Python before we assign its
+    # PID to the job. Start the interpreter itself for this stdlib helper.
+    interpreter = getattr(sys, "_base_executable", None) or sys.executable
+    return [interpreter, "-I", "-S", "-c", launcher, *argv]
 
 
 def start(pid):
