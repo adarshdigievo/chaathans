@@ -455,7 +455,8 @@ export interface Watch {
   web_research?: boolean | null;
   notebook_target?: NotebookTarget | null;
   chat_id?: string | null;
-  watch_chat_id?:string;
+  watch_chat_id?: string | null;
+  schedule_chat_id?: string | null;
   sample_path?: string | null;
   example_check?: {outcome: string; detail: string; checked_at: string} | null;
   last_catchup?: {due_at: string; checked_at: string; detail: string} | null;

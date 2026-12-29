@@ -128,6 +128,14 @@ def current_report_watch(store, run):
         return None
     try:
         watch = store.get("watch", run["watch_id"])
+        if (watch.get("kind") != "schedule" or watch.get("last_run_id") != run["source_run_id"]
+                or watch.get("project_id") != run.get("project_id")
+                or watch.get("chat_id") != run.get("schedule_owner_chat_id")):
+            return None
+        # A project schedule can acquire a replacement chat without a new occurrence.
+        chat = watch_chats.result_chat(store, watch)
+        if not chat or chat["id"] != run.get("chat_id"):
+            return None
         if run.get("revision_of"):
             writer = store.get("run", run["revision_of"])
             if (writer["status"] != "completed" or not writer.get("final_message_id")
@@ -135,14 +143,9 @@ def current_report_watch(store, run):
                     or any(writer.get(k) != run.get(k) for k in ("chat_id", "watch_id", "source_run_id"))):
                 return None
     except Problem as exc:
-        if exc.status in {404, 410}:
+        if exc.status in {404, 409, 410}:
             return None
         raise
-    if (watch.get("kind") != "schedule" or watch.get("last_run_id") != run["source_run_id"]
-            or watch.get("project_id") != run.get("project_id")
-            or watch.get("chat_id") != run.get("schedule_owner_chat_id")
-            or (watch.get("chat_id") and watch["chat_id"] != run.get("chat_id"))):
-        return None
     return watch
 
 

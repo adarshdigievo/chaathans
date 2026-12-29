@@ -1200,6 +1200,48 @@ def test_copilot_truncated_retry_header_is_not_an_answer(tmp_path, start, tail):
     assert "Failed to get response" not in str(events)
 
 
+@pytest.mark.parametrize("fenced", [False, True])
+@pytest.mark.parametrize("next_frame", ["notice", "split_notice", "interrupt", "error", "split_error", "later_text", "new_id"])
+def test_copilot_diagnostic_after_truncated_header_does_not_publish_it(tmp_path, fenced, next_frame):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    opening = "~~~text\n" if fenced else ""
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        frame = notice
+        if next_frame == "interrupt":
+            frame = "Info: Response was interrupted due to a server error."
+        elif next_frame.endswith("error"):
+            frame = "Error: Execution failed: private"
+        parts = [opening or notice, "Error: Failed to get response from the AI model; retried 5 times"]
+        parts.extend([frame[:1], frame[1:]] if next_frame.startswith("split") else [frame])
+        if next_frame in {"later_text", "new_id"}:
+            parts.append("Follow-up")
+        for text in parts:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+                "messageId": "new" if next_frame == "new_id" and text == "Follow-up" else None,
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if next_frame == "new_id":
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Follow-up"
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == opening
+    assert "Failed to get response" not in str(events)
+    assert "private" not in str(events)
+
+
 @pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
 @pytest.mark.parametrize("status", ["502", "502 ", "502\r\n", " 502", "\r\n502", "  "])
 @pytest.mark.parametrize("recovery", ["none", "new_id", "later_activity"])
@@ -1739,7 +1781,7 @@ def test_skill_notice_with_first_answer_line(tmp_path, quoted):
 @pytest.mark.parametrize("case", ["inline", "indent", "later", "later_lf", "later_crlf", "characters", "characters_plan", "tagged_quote",
                                   "complete_log", "complete_E", "complete_I", "complete_Error",
                                   "complete_short", "characters_short", "short_prose", "short_outside",
-                                  "short_tilde", "short_inline", "short_split_path"])
+                                  "short_tilde", "short_inline", "short_split_path", "inline_characters"])
 def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1768,6 +1810,8 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
         chunks = ["~~~text\n", header, " and it worked.\n~~~"]
     if case == "short_outside":
         chunks = [header, "\n~~~"]
+    if case == "inline_characters":
+        chunks = list("The log said `Error: Execution failed: timeout`.")
     if case == "short_tilde":
         chunks = ["~~~text\n", header, "\n~/logs\n~~~"]
     if case == "short_inline":
@@ -1842,20 +1886,47 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
 
 
 @pytest.mark.parametrize("opener", [True, False])
-@pytest.mark.parametrize("outcome", ["quote", "split", "end", "open", "mismatch", "another", "tagged", "progress", "after"])
-def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, opener, outcome):
+@pytest.mark.parametrize("split_header", [False, True])
+@pytest.mark.parametrize("outcome", ["quote", "split", "end", "open", "mismatch", "another", "tagged", "progress", "after",
+                                     "joined", "joined_tail", "joined_partial", "fresh_error",
+                                     "detail", "detail_close", "detail_error", "detail_limit"])
+def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, opener, split_header, outcome):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
     events = []
-    opening = "Example:\n~~~text"
+    opening = "~~~text" if split_header else "Example:\n~~~text"
     line = "Error: Execution failed: example" if opener else (
         "Error: Failed to get response from the AI model; retried 5 times Last error: 502 example")
     start = [opening + "\n" + line] if opener else [opening + "\n", "print(1)\n" + line]
     close = ["\n~~~\nExplanation."]
+    if split_header:
+        separator = "\r\n" if outcome == "split" else "\n"
+        split = line.index("tion failed:" if opener else "Last error:")
+        start = [opening + separator + "print(1)" + separator + line[:split], line[split:]]
     if outcome == "split":
         close = ["\r", "\n~~", "~", "\r\nExplanation."]
     if outcome == "end":
         close = ["\n~~~"]
+    if outcome.startswith("joined"):
+        start[-1] += "\n~~" if outcome == "joined_partial" else "\n~~~"
+        if outcome == "joined_tail":
+            start[-1] += "\nMore."
+        close = ["~"] if outcome == "joined_partial" else []
+    if outcome.startswith("detail"):
+        start[-1] = start[-1].removesuffix("mple")
+        if outcome == "detail_error":
+            start.extend(["E", "rror: Execution failed: private"] if split_header else ["Error: Execution failed: private"])
+        elif outcome == "detail_limit":
+            start.append("x" * 8192)
+        elif outcome == "detail_close":
+            start.append("mple\r\n~~~\nMore.")
+            close = []
+        else:
+            start.extend(["mp", "le"])
+    if outcome == "fresh_error":
+        start = [opening + "\nprint(1)\n" + line.removesuffix("example"), "Error: Execution failed: private"]
+        if split_header:
+            start[1:] = ["Error: Execu", "tion failed: private"]
 
     async def emit(event):
         events.append(event)
@@ -1869,7 +1940,8 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
         await send("Info: Request failed due to a transient API error. Retrying...")
         for chunk in start:
             await send(chunk)
-        assert "example" not in str(events)
+        if close:
+            assert "example" not in str(events)
         if outcome == "progress":
             await send("Thinking", sessionUpdate="agent_thought_chunk")
         if outcome == "tagged":
@@ -1887,12 +1959,12 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if outcome in {"open", "mismatch", "another", "after"}:
+    if outcome in {"open", "mismatch", "another", "after", "fresh_error", "detail_error", "detail_limit"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
-    if outcome in {"quote", "split", "end"}:
+    if outcome in {"quote", "split", "end", "joined", "joined_tail", "joined_partial", "detail", "detail_close"}:
         assert "".join(session.text) == "".join(start + close)
     elif outcome != "after":
         assert "example" not in str(events)

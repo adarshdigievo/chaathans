@@ -1087,6 +1087,7 @@ class Session:
         self.pending_retry_error = None
         self.retry_prefix = ""
         self.retry_prefix_embedded = False
+        self.retry_followup = ""
         self.retry_quote = ""
         self.retry_indents = {}
         self.retry_activity = False
@@ -1549,6 +1550,7 @@ class Session:
             self.copilot_retrying = False
             self.retry_prefix = ""
             self.retry_prefix_embedded = False
+            self.retry_followup = ""
             self.retry_quote = ""
             self.retry_indents.clear()
             self.retry_activity = False
@@ -1659,11 +1661,19 @@ class Session:
         held, self.retry_quote = self.retry_quote, ""
         joined = held + text
         end = self.retry_fence.closing_offset(joined + ("\n" if final else ""))
-        if text[:end - len(held) if end else None].strip(" \t\r\n`~"):
+        if (end or len(joined)) > 8192:
             return text
+        continuation = text[:end - len(held) if end else None]
+        if continuation.strip(" \t\r\n`~"):
+            from . import copilot_adapter
+            # The original embedded line can be split inside a word.
+            # A fresh diagnostic or another line cannot extend that quote.
+            if (re.search(r"[\r\n]", held.lstrip("\r\n"))
+                    or continuation.replace("\r", "\n").partition("\n")[2].strip(" \t\n`~")
+                    or copilot_adapter.fenced_diagnostic(continuation)):
+                return text
         if not end:
-            if len(joined) <= 8192:
-                self.retry_quote = joined
+            self.retry_quote = joined
             return text
         self.pending_retry_error = None
         await self.append_message_chunk(joined[:end], None, False)
@@ -1680,6 +1690,7 @@ class Session:
     async def flush_retry_prefix(self, *, continuing_answer=False):
         if self.retry_prefix:
             text, self.retry_prefix = self.retry_prefix, ""
+            self.retry_followup = ""
             self.retry_activity = False
             from . import copilot_adapter
             if copilot_adapter.is_retry_notice(text):
@@ -1825,8 +1836,9 @@ class Session:
             return
         if not self.emit:
             return
-        if self.retry_quote and (kind != "agent_message_chunk" or update.get("messageId")):
+        if kind != "agent_message_chunk" or update.get("messageId"):
             self.retry_quote = ""
+            self.retry_prefix_embedded = False
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
                                   or (kind == "agent_message_chunk" and update.get("messageId"))):
             # A tagged reply or activity cannot extend a notice's optional
@@ -1852,7 +1864,11 @@ class Session:
                         return
                 quoted = bool(self.retry_fence and self.retry_fence.quoted and not self.after_progress
                               and not self.pending_retry_error)
-                if quoted and not named:
+                if self.retry_followup and not named:
+                    text, self.retry_followup = self.retry_followup + text, ""
+                inline = (self.retry_fence and not self.after_progress and not self.pending_retry_error
+                          and self.text and self.text[-1].endswith("`"))
+                if (quoted or inline) and not named:
                     from . import copilot_adapter
                     # A plan or tool result can be replayed in order without
                     # interrupting character-by-character code examples.
@@ -1916,7 +1932,13 @@ class Session:
                 embedded_prefix = bool(self.retry_prefix and self.retry_prefix_embedded)
                 if self.retry_prefix and not named:
                     from . import copilot_adapter
+                    # A new error frame is private even when the previous
+                    # frame ended in an incomplete example.
                     combined = self.retry_prefix + text
+                    if (embedded_prefix and copilot_adapter.fenced_diagnostic(text)
+                            and not "Error: Execution failed: ".startswith(combined)
+                            and not copilot_adapter.retry_failure_prefix(combined)):
+                        embedded_prefix = False
                     retrying = self.copilot_retrying or quoted
                     # Check the joined header and every possible fresh frame
                     # with the same indentation rules. Replay the original code.
@@ -1930,6 +1952,21 @@ class Session:
                             if split < len(self.retry_prefix) and combined[split] not in "EI":
                                 continue
                             if starts_diagnostic(combined[split:]):
+                                if copilot_adapter.truncated_retry_failure(combined[:split]):
+                                    # A subsequent provider frame cannot turn a
+                                    # truncated failure into an answer. Wait if
+                                    # the new E or I might still be prose.
+                                    self.record_progress()
+                                    self.retry_prefix = combined[:split]
+                                    part = combined[split:].lstrip()
+                                    if (len(combined) - split <= 256 and not copilot_adapter.is_notice(part)
+                                            and (copilot_adapter.retry_notice_prefix(part)
+                                                 or "Error: Execution failed: ".startswith(part)
+                                                 or copilot_adapter.retry_failure_prefix(part))):
+                                        self.retry_followup = combined[split:]
+                                    else:
+                                        await self.flush_retry_prefix()
+                                    return
                                 # The previous header no longer matches. A
                                 # tentative suffix is not an answer boundary.
                                 embedded_prefix = False
@@ -1962,14 +1999,15 @@ class Session:
                     embedded = (not end and self.copilot_retrying
                                 and "\nE" in text and copilot_adapter.embedded_retry_failure(text)
                                 and not self.retry_fence.closing_offset(text + "\n"))
-                    if not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text)):
+                    closes_example = embedded_prefix and (end or self.retry_fence.closing_offset(text + "\n"))
+                    if closes_example or (not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text))):
                         self.record_progress()
                         end = end or len(text)
                         await self.replay_retry_chunks(text[:end])
                         if end == len(text):
                             return
                         text = text[end:]
-                        quoted = False
+                        quoted = embedded_prefix = False
                 continuing_message = named and self.continues_message(message_id)
                 # A retry notice can end exactly at the frame boundary.
                 # The next frame may supply the separator we held for it.
@@ -2013,12 +2051,14 @@ class Session:
                     # embedded line can still be part of a quoted example.
                     quote = ""
                     if embedded := copilot_adapter.embedded_retry_notice(text):
+                        embedded_prefix = False
                         partial, separator, text = embedded
                         await self.replay_retry_chunks(partial)
                         # Keep one original line break if the reply resumes.
                         # A terminal diagnostic clears pending indentation.
                         self.retry_indents[None] = separator
                     if bundle := copilot_adapter.bundled_notices(text, first_line=not self.text or self.after_progress):
+                        embedded_prefix = False
                         notices, remaining = bundle
                         # Activity offsets refer to the original frame. Anything
                         # inside the stripped notices precedes the first answer.
@@ -2040,13 +2080,17 @@ class Session:
                             # Restore the original separator if a short prefix
                             # like "E" turns out to start ordinary prose.
                             self.retry_indents[None] = newline
-                            if (self.retry_fence and self.retry_fence.quoted and not self.retry_fence.closing_offset(newline)
-                                    and len(text) <= 8192 and "\n" not in text.rstrip("\r\n")):
-                                quote = newline + text
+                            embedded_prefix = (self.retry_fence and self.retry_fence.quoted
+                                               and not self.retry_fence.closing_offset(newline))
                         else:
                             # Whitespace alone is not evidence of a quotation.
                             # Hold it for prose and discard it on failure.
                             self.retry_indents[None] = self.retry_indents.get(None, "") + partial + newline
+                    # Reassembled headers keep their original separator and
+                    # the same quotation rules as one complete embedded line.
+                    if (embedded_prefix and len(text) <= 8192
+                            and not text.partition("\n")[2].strip(" \t\r\n`~")):
+                        quote = self.retry_indents[None] + text
                     # A tentative " Error" in ordinary code must replay with
                     # whitespace intact. Strip only a confirmed wrapper.
                     wrapper = text.lstrip() if quoted else text.lstrip("\r\n")
@@ -2059,7 +2103,7 @@ class Session:
                     if error and (self.copilot_retrying or quoted or execution_failure):
                         if error.reading_code and 0 < len(error.code) < 3:
                             self.retry_prefix = text
-                            self.retry_prefix_embedded = bool(quote or embedded_prefix)
+                            self.retry_prefix_embedded = bool(quote)
                             return
                         await self.replay_retry_chunks()
                         self.mark_response_failure(error, quote=quote)
@@ -2070,7 +2114,7 @@ class Session:
                             or ((not self.text or self.after_progress) and copilot_adapter.skill_warning_prefix(part))
                             or ((self.copilot_retrying or quoted or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
-                        self.retry_prefix_embedded = bool(quote or embedded_prefix)
+                        self.retry_prefix_embedded = bool(quote)
                         return
                     # Explicit untagged execution errors stay private even
                     # after partial output. Tagged quotations bypass this path.

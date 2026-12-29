@@ -175,3 +175,33 @@ def test_schedule_retry_only_delivers_the_current_report(tmp_path, monkeypatch, 
         saved = store.get("chat", chat["id"])
         assert saved["latest_result_id"] == saved["seen_result_id"] == "newest"
         assert store.get("watch", watch["id"])["last_status"] == "completed"
+
+
+@pytest.mark.parametrize("case", ["moved", "archived", "replaced", "restored", "legacy"])
+def test_project_schedule_retry_requires_its_current_report_chat(tmp_path, monkeypatch, case):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        owner = project(http, tmp_path)
+        watch = post(http, "/watches", {"project_id": owner["id"], "kind": "schedule", "prompt": "Project report",
+                                        "cron": "0 9 * * 1", "timezone": "UTC"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        store.update("run", job["id"], status="failed")
+        if case == "moved":
+            store.update("chat", job["chat_id"], project_id=None)
+        elif case == "legacy":
+            store.update("watch", watch["id"], watch_chat_id=None, schedule_chat_id=None)
+        else:
+            store.update("chat", job["chat_id"], archived=True)
+            if case == "replaced":
+                replacement = post(http, f"/watches/{watch['id']}/chat")["chat"]
+                assert replacement["id"] != job["chat_id"]
+            if case in {"restored", "replaced"}:
+                store.update("chat", job["chat_id"], archived=False)
+        response = http.post(f"/api/runs/{job['id']}/retry")
+        if case in {"restored", "legacy"}:
+            assert response.status_code == 200 and response.json()["run"]["id"] == job["id"]
+        else:
+            assert response.status_code == 409
+            assert store.get("run", job["id"])["status"] == "failed"

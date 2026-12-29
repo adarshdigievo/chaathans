@@ -6634,18 +6634,23 @@ for (const saved of [false, true]) test(`${saved ? "saved" : "new"} failures sta
   expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
 });
 
-for (const reason of ["current", "newer", "disabled", "missing", "requested"]) {
+for (const reason of ["current", "newer", "disabled", "missing", "requested", "generated", "moved", "archived", "replaced", "legacy"]) {
   test("failed schedule can retry in place with the original run ID: " + reason, async ({page, workspace}) => {
     await page.goto(workspace.url);
     const chat = await post(page, "/api/chats", {title:"Daily report"});
+    const generated = ["generated", "moved", "archived", "replaced", "legacy"].includes(reason);
+    if (generated) Object.assign(chat, {origin:"watch", archived:reason === "archived",
+      project_id:reason === "moved" ? "other" : null});
     const failed = run({id:"daily-failure", chat_id:chat.id, origin:"watch", watch_kind:"schedule",
-      watch_id:"daily", schedule_owner_chat_id:chat.id, source_run_id:"trigger", requested_schedule:reason === "requested", provider:"copilot", status:"failed",
+      watch_id:"daily", schedule_owner_chat_id:generated ? null : chat.id, source_run_id:"trigger", requested_schedule:reason === "requested", provider:"copilot", status:"failed",
       started_at:stamp, finished_at:stamp, summary:"Retry this turn.", final_message_id:"failure"});
     const messages = [{id:"failure", role:"assistant", mode:"run_failure", content:failed.summary,
       run_id:failed.id, created_at:stamp}];
     await overlay(page, state => {
-      state.runs = [failed];
-      state.watches = reason === "missing" ? [] : [{id:"daily", name:"Daily", kind:"schedule", chat_id:chat.id,
+      state.chats = [chat];
+      state.runs = [run({id:"trigger", origin:"watch", watch_id:"daily", chat_id:chat.id}), failed];
+      state.watches = reason === "missing" ? [] : [{id:"daily", name:"Daily", kind:"schedule", chat_id:generated ? null : chat.id,
+        watch_chat_id:reason === "legacy" ? null : reason === "replaced" ? "new-chat" : chat.id,
         enabled:reason !== "disabled" && reason !== "requested", last_run_id:reason === "newer" ? "next" : "trigger"}];
     });
     await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[failed], messages}}));
@@ -6659,7 +6664,7 @@ for (const reason of ["current", "newer", "disabled", "missing", "requested"]) {
     const row = page.locator('[data-message-id="failure"]');
     await expect(row).toBeVisible();
     const retry = row.getByRole("button", {name:"Retry turn"});
-    if (reason !== "current" && reason !== "requested") {
+    if (!["current", "requested", "generated", "legacy"].includes(reason)) {
       await expect(retry).toHaveCount(0);
       return;
     }

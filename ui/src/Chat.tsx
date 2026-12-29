@@ -884,9 +884,15 @@ export function RunDetails({
     originalReport.revision_run_id === r.id && originalReport.chat_id === r.chat_id &&
     originalReport.watch_id === r.watch_id && originalReport.source_run_id === r.source_run_id;
   const initiative = data?.projects.find(project => project.id === r.project_id)?.initiative ?? data?.preferences.initiative;
+  const reportChat = schedule && data?.chats.find(chat => chat.id === r.chat_id);
+  const reportChatId = schedule && (schedule.chat_id ?? schedule.watch_chat_id ?? schedule.schedule_chat_id ??
+    data?.runs.find(source => source.id === schedule.last_run_id && source.watch_id === schedule.id &&
+      (source.project_id ?? null) === (schedule.project_id ?? null))?.chat_id);
   const canRetrySchedule = r.watch_kind === "schedule" && r.source_run_id && schedule &&
     schedule.last_run_id === r.source_run_id && (schedule.project_id ?? null) === (r.project_id ?? null) &&
-    (schedule.chat_id ?? null) === (r.schedule_owner_chat_id ?? null) && (!schedule.chat_id || schedule.chat_id === r.chat_id) &&
+    (schedule.chat_id ?? null) === (r.schedule_owner_chat_id ?? null) &&
+    reportChat && !reportChat.archived && reportChat.id === reportChatId &&
+    (reportChat.project_id ?? null) === (r.project_id ?? null) && (schedule.chat_id || reportChat.origin === "watch") &&
     (r.requested_schedule || schedule.enabled && initiative !== "no") &&
     !r.tonight_id && (!r.revision_of || currentRevision) && !r.review_of && !r.retry_run_id;
   const canRetryReview = isReview && (!r.helper_of || !r.retry_run_id || retryActive);
