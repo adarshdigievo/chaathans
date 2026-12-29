@@ -1073,6 +1073,50 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
     assert "private" not in str(events)
 
 
+@pytest.mark.parametrize("case", ["plain", "generic", "quote", "after", "open", "partial_quote"])
+@pytest.mark.parametrize("split", [0, 1, 11, 25])
+def test_copilot_embedded_execution_error_without_notice(tmp_path, case, split):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    error = "Error: Execution failed: private"
+    if case == "generic":
+        error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 example"
+    prefix = "Partial output"
+    if case in {"quote", "open", "partial_quote"}:
+        prefix += "\r\n~~~log\r\ncode"
+    if case == "after":
+        prefix += "\r\n~~~log\r\nError: Execution failed: example\r\n~~~"
+    parts = [prefix + "\r\n" + (error[:split] if split else error)]
+    if case == "partial_quote":
+        parts = ["Partial output\r\n~~~log\r\n", parts[0].split("~~~log\r\n")[1]]
+    if split:
+        parts.append(error[split:])
+    if case in {"quote", "partial_quote"}:
+        parts.append("\r\n~~~\r\nExplanation")
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for part in parts:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case in {"plain", "after", "open"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == prefix
+        assert "private" not in str(events)
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "".join(parts)
+
+
 @pytest.mark.parametrize("marker", ["~~~", "```", "````"])
 @pytest.mark.parametrize("case", ["closed", "unclosed", "mismatched", "after", "nested_error",
                                  "quoted_notice", "standalone", "characters"])
@@ -1292,7 +1336,7 @@ def test_copilot_truncated_followup_does_not_prefix_a_new_answer(tmp_path, prefi
 
 @pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
 @pytest.mark.parametrize("status", ["502", "502 ", "502\r\n", " 502", "\r\n502", "  ",
-                                    "5x", "5xx", "4XX ", "\r\n4X", "5xx\r\n", "50x"])
+                                    "5x", "5xx", "4XX ", "\r\n4X", "5xx\r\n", "50x", "502:", "502: ", "502\u00a0"])
 @pytest.mark.parametrize("recovery", ["none", "new_id", "later_activity"])
 def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activity, status, recovery):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1342,10 +1386,62 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
     assert "private" not in str(events) and " detail" not in str(events)
 
 
+@pytest.mark.parametrize("prefix,tail", [
+    (["Error: Execution failed: "], "private"),
+    (["Error: Execution failed: one\nError: Execution failed: "], "private"),
+    (["Error: Execution "], "failed: private"),
+    (["Error: Execution ", "failed: "], "private"),
+    (["Error: Failed to get response from the AI model; retried 5 times Last error: 502"], " private"),
+    (["Error: Failed to get response from the AI model; retried ", "5 times Last error: 50"], "2 private"),
+    (["Error: Failed to get response from the AI model; retried 5 times Last error: 502", ":", " "], "private"),
+])
+@pytest.mark.parametrize("recover", [False, True])
+def test_copilot_activity_during_a_second_diagnostic(tmp_path, prefix, tail, recover):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, kind="agent_message_chunk"):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text},
+        }})
+
+    async def request(*args, **kwargs):
+        if "\n" not in prefix[0]:
+            await send("Error: Execution failed: first diagnostic")
+        if "Execution" not in prefix[0]:
+            await send("Info: Request failed due to a transient API error. Retrying...")
+        for part in prefix:
+            await send(part)
+        await send("Checking", "agent_thought_chunk")
+        await send(tail)
+        if recover:
+            await send("Retrying", "agent_thought_chunk")
+            await send("Clean answer")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if recover:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Clean answer"
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events) and "first diagnostic" not in str(events)
+
+
 @pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
 @pytest.mark.parametrize("status,tail", [
     ("5xx", " private"), ("502", " private"), ("5x", "x private"), ("5", "02 private"),
     ("502 private", ""), ("5xx private", ""), ("5", ""),
+    ("E", "rror: Failed to get response from the AI model; retried 5 times"),
+    ("Err", "or: Execution failed: "),
+    ("Error: ", "Failed to get response from the AI model; retried 5 times Last error: 5"),
+    ("E", "rror: Execution failed: private"),
 ])
 @pytest.mark.parametrize("published", [False, True])
 def test_prior_prompt_id_cannot_recover_a_failure_after_activity(tmp_path, monkeypatch, activity, status, tail, published):
@@ -1366,7 +1462,8 @@ def test_prior_prompt_id_cannot_recover_a_failure_after_activity(tmp_path, monke
 
     async def request(*args, **kwargs):
         await send("Info: Request failed due to a transient API error. Retrying...")
-        await send("Error: Failed to get response from the AI model; retried 5 times Last error: " + status)
+        header = "Error: Failed to get response from the AI model; retried 5 times Last error: "
+        await send(status if status.startswith("E") else header + status)
         if activity == "tool_call":
             await send("", activity, toolCallId="tool", kind="read", title="Read")
         else:

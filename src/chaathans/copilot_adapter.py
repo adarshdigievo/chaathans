@@ -346,13 +346,14 @@ def embedded_retry_notice(text):
     return None
 
 
-def embedded_retry_failure(text):
+def embedded_retry_failure(text, *, retrying):
     """A retry frame can include partial prose before its final error line."""
     # The first diagnostic owns all following lines, including apparent
     # new headers or fragments in the provider's private error detail.
-    if text.lstrip("\r\n").startswith("Error: Execution failed: ") or response_failure(text):
-        return None
     if "\nE" not in text:
+        return None
+    wrapper = "Error: Execution failed: "
+    if text.lstrip("\r\n").startswith(wrapper) or (retrying and response_failure(text)):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
@@ -366,7 +367,9 @@ def embedded_retry_failure(text):
         if len(text) - start > 256 and not text.startswith("Error: ", start):
             continue
         tail = text[start:]
-        if tail.startswith("Error: Execution failed: ") or response_failure(tail) or retry_failure_prefix(tail):
+        # Explicit execution errors do not require a preceding retry notice.
+        if (tail.startswith(wrapper) or wrapper.startswith(tail)
+                or (retrying and (response_failure(tail) or retry_failure_prefix(tail)))):
             return text[:match.start()], match.group(), tail
     return None
 
@@ -415,10 +418,37 @@ class ResponseFailure:
         self.code = ""
         self.reading_code = retries is not None
         self.awaiting_detail = self.reading_code
+        self.followup = ""
+
+    def consume_followup(self, text):
+        # A second error may start before any answer has recovered the
+        # first. Retain only a possible header, never replay its fragments.
+        prefix, self.followup = self.followup, ""
+        # An incomplete header can resume across a chunk boundary. A
+        # fresh frame or a new line can also start its own diagnostic.
+        candidates = [text]
+        if prefix:
+            candidates.insert(0, prefix + text)
+        if "\nE" in text:
+            candidates.insert(0, text.rsplit("\n", 1)[-1])
+        for part in candidates:
+            header = part.lstrip()
+            if not header.startswith("E"):
+                continue
+            if error := response_failure(header):
+                return error
+            if retry_failure_prefix(header):
+                self.followup = header
+                self.awaiting_detail = True
+                return self
+            if header.startswith("Error: Execution failed: "):
+                return ResponseFailure()
+        self.consume(text)
+        return self
 
     def consume(self, text):
         if not self.reading_code:
-            if text.strip():
+            if text.strip() not in ("", ":"):
                 self.awaiting_detail = False
             return
         if not self.code:
@@ -437,7 +467,7 @@ class ResponseFailure:
             match = re.match(r"([45][0-9xX]{2})\b", prefix)
             self.code = match[1] if match else ""
             self.reading_code = False
-            self.awaiting_detail = bool(match) and not text[remaining:].strip()
+            self.awaiting_detail = bool(match) and text[remaining:].strip() in ("", ":")
 
     def __str__(self):
         if self.retries is None:

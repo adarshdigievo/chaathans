@@ -1589,9 +1589,19 @@ class Session:
                     return
                 # Publishing changes message_texts. Capture whether the
                 # reply was new while its original ID is still observable.
+                self.discard_prior_fragments()
                 boundary, answer = self.retry_recovery()
                 await self.replay_retry_chunks()
                 self.published_boundary, self.published_answer = boundary, answer
+
+    def discard_prior_fragments(self):
+        # Before a split header is recognizable, a reused ID can still
+        # begin an ordinary answer. Once confirmed, apply the same rule
+        # to buffered deltas as to fragments arriving after the failure.
+        self.retry_deltas = [
+            item for item in self.retry_deltas
+            if item[1] not in self.prior_message_ids or item[1] in self.message_texts
+        ]
 
     def retry_recovery(self):
         boundary = self.published_boundary
@@ -1685,7 +1695,10 @@ class Session:
         await self.append_message_chunk(joined[:end], None, False)
         return joined[end:]
 
-    def mark_response_failure(self, error, *, quote=""):
+    def mark_response_failure(self, error, *, quote="", text=""):
+        # The last line may already begin another unfinished diagnostic.
+        if "\nE" in text:
+            error = error.consume_followup(text.rsplit("\n", 1)[-1])
         self.pending_retry_error = error
         self.retry_quote = quote
         if not quote:
@@ -1710,6 +1723,7 @@ class Session:
                 error = copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure()
                 # A fresh tagged answer after an intervening tool or thought
                 # can also recover, even when there is no more untagged text.
+                self.discard_prior_fragments()
                 boundary, recovered = self.retry_recovery()
                 if self.published_answer or (continuing_answer and not boundary):
                     # No tool or thought separated the partial reply from
@@ -1902,7 +1916,7 @@ class Session:
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new
                     # ID or activity after its detail can start another answer.
-                    self.pending_retry_error.consume(text)
+                    self.pending_retry_error = self.pending_retry_error.consume_followup(text)
                     self.after_progress = False
                     self.record_progress()
                     return
@@ -2020,8 +2034,7 @@ class Session:
                     # A terminal frame may include the last line of code.
                     # A closing fence, even without a final newline, still
                     # identifies a complete example in this same frame.
-                    embedded = (not end and self.copilot_retrying
-                                and "\nE" in text and copilot_adapter.embedded_retry_failure(text)
+                    embedded = (not end and copilot_adapter.embedded_retry_failure(text, retrying=self.copilot_retrying)
                                 and not self.retry_fence.closing_offset(text + "\n"))
                     closes_example = embedded_prefix and (end or self.retry_fence.closing_offset(text + "\n"))
                     if closes_example or (not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text))):
@@ -2097,7 +2110,7 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
-                    if self.copilot_retrying and (split := copilot_adapter.embedded_retry_failure(text)):
+                    if split := copilot_adapter.embedded_retry_failure(text, retrying=self.copilot_retrying):
                         partial, newline, text = split
                         if partial.strip():
                             await self.replay_retry_chunks(partial)
@@ -2124,13 +2137,15 @@ class Session:
                     # Execution failures were already explicit provider diagnostics
                     # before retry notices were added. They need no preceding notice.
                     execution_failure = text.startswith("Error: Execution failed: ")
+                    if execution_failure or (error and (self.copilot_retrying or quoted)):
+                        self.discard_prior_fragments()
                     if error and (self.copilot_retrying or quoted or execution_failure):
                         if error.reading_code and 0 < len(error.code) < 3:
                             self.retry_prefix = text
                             self.retry_prefix_embedded = bool(quote)
                             return
                         await self.replay_retry_chunks()
-                        self.mark_response_failure(error, quote=quote)
+                        self.mark_response_failure(error, quote=quote, text=text)
                         return
                     part = text.lstrip()
                     if ((text.strip() and "Error: Execution failed: ".startswith(text.lstrip("\r\n")))
@@ -2145,7 +2160,7 @@ class Session:
                     continuing = self.text and not self.after_progress
                     if execution_failure:
                         await self.replay_retry_chunks()
-                        self.mark_response_failure(copilot_adapter.ResponseFailure(), quote=quote)
+                        self.mark_response_failure(copilot_adapter.ResponseFailure(), quote=quote, text=text)
                         return
                     if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
                         await self.replay_retry_chunks()
