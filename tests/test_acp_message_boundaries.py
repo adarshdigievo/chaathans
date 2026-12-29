@@ -1073,6 +1073,54 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
     assert "private" not in str(events)
 
 
+@pytest.mark.parametrize("prior", [False, True])
+@pytest.mark.parametrize("opener", ["same", "earlier"])
+@pytest.mark.parametrize("tail", ["trace", "wrapped", "generic", "separate", "after", "open", "open_generic"])
+def test_embedded_retry_log_keeps_notice_until_next_frame_closes_fence(tmp_path, prior, opener, tail):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    example = "Error: Execution failed: example"
+    if tail in {"generic", "open_generic"}:
+        example = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 example"
+    start = "Example:\n~~~text\n"
+    log = notice if opener == "same" else "trace\n" + notice
+    log += "\ntrace" if tail in {"trace", "separate"} else "\n" + example
+    parts = [start + log] if opener == "same" else [start, log]
+    close = "\n~~~\nExplanation."
+    if tail == "separate":
+        parts.append("Error: Execution failed: private")
+    if not tail.startswith("open"):
+        parts.append(close)
+    if tail == "after":
+        parts.append("Error: Execution failed: private")
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for part in ([notice] if prior else []) + parts:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if tail in {"separate", "after", "open", "open_generic"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "private" not in str(events)
+    else:
+        asyncio.run(session.request_prompt([]))
+    if tail.startswith("open"):
+        assert example not in str(events)
+    else:
+        assert "".join(session.text) == start + log + ("" if tail == "separate" else close)
+    assert sum(e["type"] == "notice" for e in events) == int(prior)
+
+
 @pytest.mark.parametrize("case", ["plain", "generic", "quote", "after", "open", "partial_quote"])
 @pytest.mark.parametrize("split", [0, 1, 11, 25])
 def test_copilot_embedded_execution_error_without_notice(tmp_path, case, split):
@@ -1386,6 +1434,17 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
     assert "private" not in str(events) and " detail" not in str(events)
 
 
+@pytest.mark.parametrize("separator", [" ", "\r\n", "\t", "\u00a0"])
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("prior", [False, True])
+def test_copilot_blank_execution_header_still_needs_detail(tmp_path, separator, split, prior):
+    wrapper = "Error: Execution failed: "
+    parts = [wrapper, separator] if split else [wrapper + separator]
+    if prior:
+        parts.insert(0, wrapper + "first")
+    check_followup_detail(tmp_path, parts, "private", False)
+
+
 @pytest.mark.parametrize("prefix,tail", [
     (["Error: Execution failed: "], "private"),
     (["Error: Execution failed: one\nError: Execution failed: "], "private"),
@@ -1397,6 +1456,13 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
 ])
 @pytest.mark.parametrize("recover", [False, True])
 def test_copilot_activity_during_a_second_diagnostic(tmp_path, prefix, tail, recover):
+    frames = [] if "\n" in prefix[0] else ["Error: Execution failed: first diagnostic"]
+    if "Execution" not in prefix[0]:
+        frames.append("Info: Request failed due to a transient API error. Retrying...")
+    check_followup_detail(tmp_path, frames + prefix, tail, recover)
+
+
+def check_followup_detail(tmp_path, frames, tail, recover):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
@@ -1410,11 +1476,7 @@ def test_copilot_activity_during_a_second_diagnostic(tmp_path, prefix, tail, rec
         }})
 
     async def request(*args, **kwargs):
-        if "\n" not in prefix[0]:
-            await send("Error: Execution failed: first diagnostic")
-        if "Execution" not in prefix[0]:
-            await send("Info: Request failed due to a transient API error. Retrying...")
-        for part in prefix:
+        for part in frames:
             await send(part)
         await send("Checking", "agent_thought_chunk")
         await send(tail)

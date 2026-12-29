@@ -420,6 +420,14 @@ class ResponseFailure:
         self.awaiting_detail = self.reading_code
         self.followup = ""
 
+    @classmethod
+    def execution(cls, text):
+        # Whitespace can arrive in the same frame as the wrapper or on
+        # its own. In either case the private detail is still to come.
+        error = cls()
+        error.awaiting_detail = not text.lstrip().removeprefix("Error: Execution failed: ").strip()
+        return error
+
     def consume_followup(self, text):
         # A second error may start before any answer has recovered the
         # first. Retain only a possible header, never replay its fragments.
@@ -442,7 +450,7 @@ class ResponseFailure:
                 self.awaiting_detail = True
                 return self
             if header.startswith("Error: Execution failed: "):
-                return ResponseFailure()
+                return ResponseFailure.execution(header)
         self.consume(text)
         return self
 
