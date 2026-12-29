@@ -149,25 +149,40 @@ def test_new_chats_keep_their_own_branches_and_indexes_across_restart(repo, tmp_
 
 
 def test_checkout_prefix_does_not_hide_deep_changes_from_git(repo, tmp_path):
+    from chaathans import git_actions
+
     # A file that fits in a short project can exceed MAX_PATH in the chat.
     path = "x" * max(8, 245 - len(str(repo)) - len("//sample.py")) + "/sample.py"
     target = repo / path
     target.parent.mkdir()
     target.write_text("before\n")
-    git(repo, "-c", "core.longpaths=true", "add", "--", path)
+    # Attribute lookup must still find the nested file after the longer
+    # checkout prefix pushes it beyond MAX_PATH.
+    attributes = target.parent / ".gitattributes"
+    attributes.write_text("*.py text eol=lf\n")
+    git(repo, "-c", "core.longpaths=true", "add", "--", path, attributes.relative_to(repo).as_posix())
     git(repo, "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "commit", "-m", "Deep file")
     with client(tmp_path / "store") as http:
         project = post(http, "/projects", {"path": str(repo)})
         chat = post(http, "/chats", {"project_id": project["id"]})
         work = Path(chat["worktree"]["path"]) / path
         assert len(str(work)) > 260 and work.read_text() == "before\n"
-        work.write_text("after\n")
+        work.write_bytes(b"after\r\n")
         url = "/api/projects/" + project["id"]
         params = {"chat_id": chat["id"]}
         changes = http.get(url + "/changes", params=params).json()
         assert [item["path"] for item in changes["groups"]["unstaged"]] == [path]
         patch = http.get(url + "/diff", params={**params, "path": path, "scope": "unstaged"}).json()
         assert "+after" in patch["content"]
+        store = http.app.state.host.store
+        run = store.get("run", turn(http, chat)["id"])
+        change = record_proposal(store, run, {
+            "tool": "draft_git_action", "arguments": {"action": "stage", "paths": [path]},
+        })
+        preview = store.get("approval", change["approval_id"])["value"]
+        assert "+after\n" in preview["diff"]
+        post(http, "/approvals/" + change["approval_id"] + "/approve")
+        assert git_actions.git(chat["worktree"]["path"], "show", ":" + path) == b"after\n"
         assert target.read_text() == "before\n"
 
 

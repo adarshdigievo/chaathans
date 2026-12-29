@@ -1432,9 +1432,9 @@ class Session:
         temp.replace(record)
         return continuation
 
-    async def session_request(self, method, params, *, timeout=60):
+    async def session_request(self, method, params, *, timeout=60, **kwargs):
         try:
-            return await self.conn.request(method, params, timeout=timeout)
+            return await self.conn.request(method, params, timeout=timeout, **kwargs)
         except (AgentAuthenticationRequired, AgentConnectionFailed) as exc:
             if self.provider != "copilot" or self.worker:
                 raise
@@ -1508,16 +1508,25 @@ class Session:
             self.waiting_for_owner = False
             self.record_progress()
 
-    async def request_prompt(self, blocks):
-        if self.permissions_widened:
-            if self.provider.startswith("registry-"):
-                raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
-            raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
+    async def request_prompt(self, blocks, *, before_prompt=None):
+        async def authorize():
+            await check_before_prompt(before_prompt)
+            if self.permissions_widened:
+                if self.provider.startswith("registry-"):
+                    raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
+                raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
+
+        options = {}
+        if isinstance(before_prompt, PromptGuard):
+            options["before_write"] = authorize
+        else:
+            await authorize()
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
                 self.provider_error = None
-                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks},
+                                                    timeout=None, **options)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
                 return result
@@ -2555,8 +2564,7 @@ class Session:
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
                 async def submit(blocks):
-                    await check_before_prompt(before_prompt)
-                    return await self.request_prompt(blocks)
+                    return await self.request_prompt(blocks, before_prompt=before_prompt)
 
                 result = await submit(blocks)
                 report = None

@@ -504,6 +504,54 @@ def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, t
         assert "inspect the files" in replies[0]["content"]
 
 
+@pytest.mark.parametrize("change", ["branch", "policy", None])
+def test_prompt_guard_runs_after_waiting_for_adapter_stdin(native, monkeypatch, change):
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    send = runtime.Connection.send
+    waiting = []
+
+    async def contend(conn, message, **kwargs):
+        if message.get("method") == "session/prompt":
+            await conn.lock.acquire()
+
+            def release():
+                waiting.append(conn.prompt_open)
+                conn.lock.release()
+
+            asyncio.get_running_loop().call_soon(release)
+        await send(conn, message, **kwargs)
+
+    def verify():
+        if waiting and change == "branch":
+            raise RuntimeError("branch changed")
+
+    def authorize():
+        if waiting and change == "policy":
+            raise RuntimeError("policy changed")
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            await runtime.run_agent(**native, prompt="Inspect files", emit=emit,
+                                    before_prompt=runtime.PromptGuard(verify, authorize))
+        finally:
+            await runtime.close_sessions()
+
+    monkeypatch.setattr(runtime.Connection, "send", contend)
+    if change:
+        with pytest.raises(RuntimeError, match=change + " changed"):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
+    assert waiting == [False]
+    wire = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert wire.count("session/prompt") == int(not change)
+
+
 @pytest.mark.parametrize("checkout", [False, True])
 def test_writer_gate_runs_after_startup_before_prompt_delivery(native, checkout):
     import threading

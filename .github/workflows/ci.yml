@@ -140,4 +140,4 @@ jobs:
           uv run --locked pytest -q tests/test_github_feedback_tools.py tests/test_pr_review_tools.py
           tests/test_github_feedback_local_source.py tests/test_review_source_evidence.py
           tests/test_antigravity.py
-      - run: node --test desktop/test/host.test.cjs desktop/test/preview.test.cjs
+      - run: node --test desktop/test/host.test.cjs desktop/test/preview.test.cjs desktop/test/project-dev-script.test.cjs

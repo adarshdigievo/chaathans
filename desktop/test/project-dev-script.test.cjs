@@ -60,6 +60,39 @@ test('a stale or cross-project review sends no input and a live project terminal
   assert.deepEqual(closed,['new-session']);
 });
 
+test('a chat checkout is verified again after terminal startup before any script input', async t => {
+  const dir = await project(t);
+  for (const change of ['branch','folder','window','unchanged','script']) {
+    await manifest(dir,{scripts:{dev:'node development.js'}});
+    const {revision} = await projectDevScript('a',dir);
+    const events = [];
+    const shells = {
+      open: async () => { events.push('open'); return {id:'fresh'}; },
+      write: async (id, input) => events.push(['write',id,input.data]),
+      close: async id => events.push(['close',id]),
+    };
+    let closed = false;
+    const checkWindow = () => { if (closed) throw Error('window closed'); };
+    const checkout = async () => {
+      assert.deepEqual(events,['open']);
+      await new Promise(resolve => setImmediate(resolve));
+      events.push('checked');
+      if (change === 'branch') throw Error('branch changed');
+      if (change === 'script') await manifest(dir,{scripts:{dev:'changed during checkout verification'}});
+      if (change === 'window') closed = true;
+      return change === 'folder' ? dir + '-other' : dir;
+    };
+    const launch = startProjectDevShell(shells,'a',dir,revision,80,24,checkWindow,checkout);
+    if (change === 'unchanged') {
+      assert.equal((await launch).id,'fresh');
+      assert.deepEqual(events,['open','checked',['write','fresh','npm run dev\r']]);
+    } else {
+      await assert.rejects(launch,/changed|closed/);
+      assert.deepEqual(events,['open','checked',['close','fresh']]);
+    }
+  }
+});
+
 test('the reviewed script starts a real loopback server in the project PTY', {skip:process.platform==='win32',timeout:25000}, async t => {
   const dir = await project(t);
   await manifest(dir,{scripts:{start:'node server.cjs'}});

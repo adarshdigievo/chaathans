@@ -391,9 +391,11 @@ async function setup() {
   trustedHandler('shell:start-dev', async (id, revision, cols, rows, chatId) => {
     const generation = shellGeneration;
     const directory = await projectFolder(id, chatId);
-    return startProjectDevShell(shells, id, directory, revision, cols, rows, () => {
+    const checkWindow = () => {
       if (generation !== shellGeneration) throw new Error('The workspace window has closed.');
-    });
+    };
+    const checkout = chatId ? () => projectFolder(id, chatId) : undefined;
+    return startProjectDevShell(shells, id, directory, revision, cols, rows, checkWindow, checkout);
   });
   trustedHandler('shell:action', async (id, cols, rows, expected) => {
     const generation = shellGeneration;

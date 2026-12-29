@@ -96,12 +96,14 @@ class Connection:
         self.failure = None
         self.reader = asyncio.create_task(self.read())
 
-    async def send(self, message):
+    async def send(self, message, *, before_write=None):
         wire = (
             json.dumps({"jsonrpc": "2.0", **message} if self.versioned else message, ensure_ascii=False).encode()
             + b"\n"
         )
         async with self.lock:
+            if before_write:
+                await before_write()
             self.process.stdin.write(wire)
             await self.process.stdin.drain()
 
@@ -110,18 +112,27 @@ class Connection:
         # The reader can process the very next line before the awaiting turn resumes.
         return self._prompt_response is not None and not self._prompt_response.done()
 
-    async def request(self, method, params, timeout=60):
+    async def request(self, method, params, timeout=60, *, before_write=None):
         if self.failure:
             raise self.failure
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
-        self.pending[identifier] = result
-        if method == "session/prompt":
-            self._prompt_response = result
+
+        async def register():
+            # A contended pipe can delay the write. Verify the checkout once
+            # we own the lock, before attributing any frames to this prompt.
+            if before_write:
+                await before_write()
+            if self.failure:
+                raise self.failure
+            self.pending[identifier] = result
+            if method == "session/prompt":
+                self._prompt_response = result
+
         try:
             try:
-                await self.send({"id": identifier, "method": method, "params": params})
+                await self.send({"id": identifier, "method": method, "params": params}, before_write=register)
             except ConnectionError as exc:
                 # The stdout reader may already have failed this request before drain returned.
                 if result.done() and not result.cancelled():

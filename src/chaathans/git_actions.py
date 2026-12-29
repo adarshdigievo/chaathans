@@ -75,6 +75,9 @@ def git(root, *args, data=None, env=None, optional=False, timeout=12):
         "core.attributesFile=" + os.devnull,
         "-c",
         "diff.algorithm=myers",
+        # A linked checkout can push nested .gitattributes beyond MAX_PATH.
+        # Git must read the same attributes for staging as for the Files diff.
+        *(["-c", "core.longpaths=true"] if os.name == "nt" else []),
         "-C",
         str(root),
         *args,
