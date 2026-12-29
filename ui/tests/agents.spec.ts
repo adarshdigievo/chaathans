@@ -3314,7 +3314,9 @@ test("workspace surfaces follow paginated native tools and listen for late termi
   await expect(page.getByRole("menu",{name:"Workspace header"})).toHaveCount(0);
   await expect(terminal.getByLabel("Command output")).toHaveText("running…");
   await expect(terminal).not.toContainText("Read tests");
-  stream.push({seq:503,type:"tool",id:"exec",session_id:"a",status:"completed",terminal:{output_delta:"six passed",exit_code:0,exited:true}});
+  stream.push({seq:503,type:"tool",id:"exec",session_id:"a",status:"unresolved"});
+  await expect(terminal).toContainText("No final status");
+  stream.push({seq:504,type:"tool",id:"exec",session_id:"a",status:"completed",terminal:{output_delta:"six passed",exit_code:0,exited:true}});
   await expect(terminal.getByLabel("Command output")).toHaveText("running… six passed");
   await expect(terminal).toContainText("Exit 0");
   await page.screenshot({path:info.outputPath("terminal-commands.png")});
@@ -4768,12 +4770,14 @@ test("Antigravity chat permissions explain its single native default", async ({p
   await expect(dialog).toHaveCount(0);
 });
 
-test("Claude chat permissions show the confirmed fallback for an active Auto turn", async ({page,workspace}) => {
+for (const redacted of [false, true]) test("Claude chat permissions show the confirmed fallback for an active Auto turn" +
+  (redacted ? " with a redacted mode" : ""), async ({page,workspace}) => {
   await page.goto(workspace.url);
   const chat=await post(page,"/api/chats",{title:"Claude Auto",provider:"claude"});
   await overlay(page,state=>{
     state.providers[1].permission_modes=["auto","ask","full"];
-    state.runs.unshift(run({id:"claude-active",chat_id:chat.id,status:"running",provider:"claude",permission_mode:"auto",native_permission:"default"}));
+    const permission = redacted ? {native_permission:"[redacted]", native_manual:true} : {native_permission:"default"};
+    state.runs.unshift(run({id:"claude-active",chat_id:chat.id,status:"running",provider:"claude",permission_mode:"auto",...permission}));
   });
   await page.goto(origin(page)+"/#/chat?id="+chat.id);
   await page.reload();

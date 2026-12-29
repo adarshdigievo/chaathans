@@ -2194,7 +2194,8 @@ export function Composer({
             autoDescription={provider === "copilot" ? "Copilot reviews tool requests when its CLI supports assisted approvals. Requests that still need your decision appear in the chat."
               : provider === "claude" ? "Claude Code reviews tool calls when native Auto is available for the selected model and account. Otherwise Claude uses its default permissions and can ask you."
               : provider === "codex" ? "Codex reviews requests for additional access. Routine work can proceed within the chat’s workspace permissions." : undefined}
-            activeDescription={provider === "claude" && running?.provider === provider && running.permission_mode !== "ask" && running?.native_permission === "default"
+            activeDescription={provider === "claude" && running?.provider === provider && running.permission_mode !== "ask" &&
+              (running.native_manual ?? running.native_permission === "default")
               ? "Claude Code’s default permissions" : undefined}
             disabled={!selectedAgent || busy || posting} reviewEdits={reviewEdits && advertised.includes("full")}
             activeMode={running ? running.permission_mode ?? "auto" : undefined} apply={changePermission}/>}
