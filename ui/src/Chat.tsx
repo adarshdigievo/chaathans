@@ -17,7 +17,7 @@ import { FollowupQueue, queuedMessages } from "./FollowupQueue";
 import { GitPushSummary } from "./GitPushSummary";
 import { GitHubCommentPreview } from "./GitHubCommentPreview";
 import { ExperimentChecks, ExperimentResult } from "./ExperimentResult";
-import { appearancePreview } from "./AppearanceProposal";
+import { appearancePreview, PalettePreview } from "./AppearanceProposal";
 import { sidebarProjectPreview } from "./SidebarProjects";
 import { actionableApproval, issueFileGroups, issueFilesTitle } from "./attention";
 import { DiffCounts, exactProposal, hasPermissionDetails, IssueFileList, permissionLabel, permissionOnly } from "./IssueFileList";
@@ -44,6 +44,7 @@ import { agentActions } from "./agentObservations";
 import { InspectorTabs, PatchFiles, PreviewLink, useInspectorSource, type InspectorTab } from "./Inspector";
 import { reviewerProfiles } from "./types";
 import { ChatTime } from "./ChatTime";
+import { HistoryDots } from "./HistoryDots";
 import { useImportedHistory } from "./useImportedHistory";
 import { interleaveNotices, placeDispatchedMessages } from "./transcriptNotices";
 import {
@@ -379,19 +380,7 @@ function ProposalCard({
         {palette ? <Palette /> : <ClipboardList />}
         <strong>{p.title}</strong>
       </div>
-      {palette && (
-        <div
-          className="palette-preview"
-          style={{
-            backgroundColor: palette.background,
-            color: palette.mode === "dark" ? "#fff" : "#151515",
-          }}
-        >
-          <BrandMark />
-          <b>Chaathans</b>
-          <span style={{ backgroundColor: palette.accent }} />
-        </div>
-      )}
+      {palette && !approval && <PalettePreview palette={palette}/>}
       {approval ? appearancePreview(approval) : <p>{p.description}</p>}
       {legacy && <p className="meta">Refresh this older preview to compare it with your current settings.</p>}
       {waiting && <button className="secondary" disabled={busy} onClick={() => apply(true)}>Decline</button>}
@@ -1309,6 +1298,8 @@ export function Transcript({
     });
     return interleaveNotices(parts, detail.timeline);
   }, [detail.messages, detail.timeline, boundaries, runsById]);
+  const prompts = useMemo(() => messages.filter(m => m.role === "user" && m.mode !== "model_change" &&
+    m.mode !== "permission" && !(m.run_id && queued.get(m.run_id)?.message.id === m.id)), [messages,queued]);
   const {messagesByRun, lastReplyByRun, summariesInReplies, finalByRun} = useMemo(() => {
     const messagesByRun = new Map<string, Message[]>();
     const lastReplyByRun = new Map<string, string>();
@@ -1448,6 +1439,10 @@ export function Transcript({
       }}
       onScroll={e => trackPosition(e.currentTarget, false)}
     >
+      <div className="history-anchor">
+        <HistoryDots viewport={viewport} prompts={prompts} transcriptId={transcriptId}
+          start={history.start} end={history.end} reveal={history.reveal}/>
+      </div>
       <div className={"transcript" + (empty ? " empty-chat-transcript" : "")} ref={content}>
         {empty && <div className="empty-chat-intro">
           <span className="empty-chat-scope">{project ? <Folder aria-hidden="true" /> : <MessageSquare aria-hidden="true" />}

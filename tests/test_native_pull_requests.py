@@ -48,10 +48,12 @@ def test_explicit_copilot_links_follow_session_including_aliases_and_survive_imp
         imported = http.get("/api/chats/" + result.json()["chat_id"]).json()["native_import"]
     db.execute("UPDATE workspaces SET created_pr_number = 61, created_pr_html_url = 'https://github.com/Juniper/sdk/pull/61'")
     assert imported_pull_request(imported) == ("juniper/sdk", 61)
+    assert imported_pull_request(imported, require_current=True) == ("juniper/sdk", 61)
     db.execute("UPDATE workspaces SET created_pr_number = NULL, source_pr_number = NULL")
     assert imported_pull_request(imported) is None
     monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "uninstalled"))
     assert imported_pull_request(imported) == ("juniper/sdk", 50)
+    assert imported_pull_request(imported, require_current=True) is False
     assert not (tmp_path / "uninstalled").exists()
 
 

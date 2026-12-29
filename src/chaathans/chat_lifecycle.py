@@ -11,7 +11,7 @@ from .preview_services import ACTIVE_STATES as PREVIEW_ACTIVE
 from .store import Problem
 
 ACTIVE = {"queued", "starting", "running", "waiting", "cancelling"}
-OUTSTANDING = {"pending", "checking", "applying", "sending", "unconfirmed"}
+OUTSTANDING = {"preparing", "pending", "checking", "applying", "sending", "unconfirmed"}
 CHILDREN = ("run", "message", "chat_visual", "chat_event", "approval", "memory", "visual_reminder", "goal", "watch", "tonight", "preview", "github_feedback_source", "review_check", "github_ci_poll")
 
 
@@ -144,13 +144,16 @@ def pause_schedules(store, chat_id, project_id, *, keep_chat_schedules=False):
         store.update("watch", watch["id"], **changes)
 
 
-def remove(store, chat_id, confirmation):
+def remove(store, chat_id, confirmation, *, archive_first=False):
     with store.transaction():
         chat = store.get("chat", chat_id)
         if confirmation != chat_id:
             raise Problem(422, "Confirm the archived chat you want to delete.")
         if not chat.get("archived"):
-            raise Problem(409, "Archive the chat before deleting it.")
+            if not archive_first:
+                raise Problem(409, "Archive the chat before deleting it.")
+            # A blocked deletion rolls this back along with all other changes.
+            store.update("chat", chat_id, archived=True, touch=False)
         if reason := archive_block(store, chat_id):
             raise Problem(409, reason + " before deleting it.")
         if any(a["status"] in {"approved", "applied"} for a in store.items("approval", chat_id=chat_id)):

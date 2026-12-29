@@ -1,5 +1,6 @@
 import { useLayoutEffect } from "react";
-import type { Preferences,ThemeColors } from "./types";
+import { builtins } from "./palettes";
+import type { Preferences, ThemeColors } from "./types";
 import { applyTypography } from "./typography";
 const hex = /^#[0-9a-f]{6}$/i;
 const channels = (s: string) =>
@@ -28,81 +29,98 @@ function mix(a: string, b: string, t: number) {
       .join("")
   );
 }
-function readable(fg: string, bg: string, minimum: number) {
-  const end =
-    ratio("#ffffff", bg) > ratio("#000000", bg) ? "#ffffff" : "#000000";
-  for (let i = 0; i <= 20; i++) {
-    const color = mix(fg, end, i / 20);
-    if (ratio(color, bg) >= minimum) return color;
+// Keep the requested hue, but pull bright or saturated canvas colors toward
+// a quiet surface in the selected mode. Normal paper and ink colors pass through.
+function canvas(color: string, dark: boolean) {
+  for (let i = 0; i <= 24; i++) {
+    const candidate = mix(color, dark ? "#17181c" : "#fafafa", i / 24);
+    const rgb = channels(candidate);
+    const low = Math.min(...rgb), high = Math.max(...rgb);
+    if (high - low <= (dark ? 30 : 20) && (dark ? high <= 65 : low >= 224)) return candidate;
   }
-  return end;
-}
-export function customTokens(t: ThemeColors): Record<string, string> {
-  if (!t || !hex.test(t.background) || !hex.test(t.accent)) return {};
-  const dark = t.mode === "dark",
-    bg = t.background,
-    ink = dark ? "#f1f1ed" : "#232321",
-    edge = dark ? "#ffffff" : "#000000";
-  const accent = readable(t.accent, bg, 4.5);
-  return {
-    "--bg": bg,
-    "--sidebar": mix(bg, "#000000", dark ? 0.15 : 0.035),
-    "--surface": mix(bg, "#ffffff", dark ? 0.055 : 0.55),
-    "--text": readable(ink, bg, 7),
-    "--muted": readable(mix(bg, ink, 0.62), bg, 4.7),
-    "--border": mix(bg, edge, dark ? 0.19 : 0.16),
-    "--accent": accent,
-    "--on-accent":
-      ratio("#ffffff", accent) > ratio("#000000", accent)
-        ? "#ffffff"
-        : "#000000",
-    "--focus": readable(accent, bg, 4.5),
-    "--ok": readable("#429168", bg, 4.5),
-    "--warning": readable(dark ? "#e3b269" : "#86540b", bg, 4.5),
-    "--danger": readable("#c4554d", bg, 4.5),
-  };
-}
-function applyTheme(p: Pick<Preferences, "theme" | "custom_theme">, systemDark: boolean) {
-  const root = document.documentElement;
-  for (const k of [
-    "--bg",
-    "--sidebar",
-    "--surface",
-    "--border",
-    "--text",
-    "--muted",
-    "--accent",
-    "--on-accent",
-    "--focus",
-    "--ok",
-    "--warning",
-    "--danger",
-  ])
-    root.style.removeProperty(k);
-  const custom = p.theme === "custom" && p.custom_theme ? p.custom_theme : null;
-  root.dataset.theme = custom
-    ? custom.mode
-    : p.theme === "system"
-      ? systemDark
-        ? "dark"
-        : "light"
-      : p.theme;
-  if (custom)
-    for (const [k, v] of Object.entries(customTokens(custom)))
-      root.style.setProperty(k, v);
+  return dark ? "#17181c" : "#fafafa";
 }
 
-export function useAppearance(preferences?: Pick<Preferences, "theme" | "custom_theme" | "typography">) {
+export function customTokens(t: ThemeColors): Record<string, string> {
+  if (!t || typeof t.background !== "string" || typeof t.accent !== "string" ||
+    !hex.test(t.background) || !hex.test(t.accent) || !["dark","light"].includes(t.mode)) return {};
+  const dark = t.mode === "dark";
+  const bg = canvas(t.background, dark);
+  const edge = dark ? "#ffffff" : "#000000";
+  const sidebar = mix(bg, "#000000", dark ? 0.15 : 0.035);
+  const surface = mix(bg, "#ffffff", dark ? 0.055 : 0.55);
+  const rgb = channels(t.accent);
+  const chroma = Math.max(...rgb) - Math.min(...rgb);
+  const accentSeed = chroma > 135
+    ? mix(t.accent, dark ? "#dfdfe4" : "#363640", 1 - 135 / chroma)
+    : t.accent;
+  // White-on-white and very dark accents otherwise erase the user bubble
+  // and the active chat highlight even when the text itself is legible.
+  function tint(surface: string, amount: number, min: number) {
+    const wash = mix(surface, accentSeed, amount);
+    for (let i = 0; i < 25; i++) {
+      const candidate = mix(wash, edge, i / 100);
+      if (ratio(candidate, surface) >= min && ratio(candidate, edge) < ratio(surface, edge)) return candidate;
+    }
+    return mix(surface, edge, 0.15);
+  }
+  const selected = tint(sidebar, 0.12, 1.16);
+  const bubble = tint(bg, 0.08, 1.08);
+  const base = builtins.slate[t.mode];
+  const surfaces = [bg, sidebar, surface, selected, bubble, base["--plusbg"], base["--minusbg"], base["--hunk"]];
+  // The lightest dark surface (or darkest light one) is the limiting case.
+  const limit = surfaces.reduce((a,b) => ratio(edge,a) < ratio(edge,b) ? a : b);
+  function readable(seed: string, min = 4.5) {
+    for (let i = 0; i < 40; i++) {
+      const candidate = mix(seed, edge, i / 40);
+      if (ratio(candidate, limit) >= min) return candidate;
+    }
+    return edge;
+  }
+  const accent = readable(accentSeed);
+  return {
+    ...base, "--bg": bg, "--sidebar": sidebar, "--surface": surface,
+    "--text": readable(base["--text"], 7), "--muted": readable(base["--muted"]),
+    "--border": mix(bg, edge, dark ? 0.19 : 0.16),
+    "--select": selected, "--bubble": bubble, "--accent": accent,
+    "--on-accent": ratio("#ffffff", accent) > ratio("#000000", accent) ? "#ffffff" : "#000000",
+    "--active": accent, "--unread": accent,
+    "--ok": readable(base["--ok"]), "--warning": readable(base["--warning"]),
+    "--danger": readable(base["--danger"]), "--decline": readable(base["--decline"]),
+    "--merged": readable(base["--merged"]), "--plus": readable(base["--plus"]),
+    "--minus": readable(base["--minus"]),
+  };
+}
+
+type Appearance = Pick<Preferences, "theme" | "custom_theme" | "color_palette" | "interface_density" | "typography">;
+
+export function useAppearance(preferences?: Appearance) {
   const fonts = preferences?.typography;
   useLayoutEffect(() => { applyTypography(document.documentElement, fonts); }, [fonts]);
   const mode = preferences?.theme;
-  const palette = preferences?.custom_theme;
+  const custom = mode === "custom" ? preferences?.custom_theme : null;
+  const palette = preferences?.color_palette ?? "classic";
+  const density = preferences?.interface_density ?? "full";
+  useLayoutEffect(() => { document.documentElement.dataset.density = density; }, [density]);
   useLayoutEffect(() => {
     if (!mode) return;
+    const root = document.documentElement;
     const media = matchMedia("(prefers-color-scheme: dark)");
-    const update = () => applyTheme({theme:mode, custom_theme:palette ?? null}, media.matches);
+    let applied: string[] = [];
+    function clear() {
+      for (const key of applied) root.style.removeProperty(key);
+    }
+    function update() {
+      clear();
+      const scheme = custom?.mode ?? (mode === "dark" || mode === "light" ? mode : media.matches ? "dark" : "light");
+      root.dataset.theme = scheme;
+      root.dataset.palette = custom ? "custom" : palette;
+      const tokens = custom ? customTokens(custom) : palette === "classic" ? {} : builtins[palette]?.[scheme] ?? {};
+      applied = Object.keys(tokens);
+      for (const [key, value] of Object.entries(tokens)) root.style.setProperty(key, String(value));
+    }
     update();
     media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, [mode, palette?.mode, palette?.accent, palette?.background]);
+    return () => { clear(); media.removeEventListener("change", update); };
+  }, [mode, palette, custom?.mode, custom?.accent, custom?.background]);
 }
