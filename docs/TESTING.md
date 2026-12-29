@@ -10,9 +10,10 @@ Across providers, each permission request needs a nonblank string `toolCallId` a
 
 The tests verify that a pending choice is withdrawn when the action, remote tool identity, available permissions or patch changes before delivery. A replacement request cannot silently reuse a superseded input. Trailing tool output can still appear in Activity after a turn ends. It cannot authorize work in the next turn.
 
-Run `uv run --locked pytest -q tests/test_approval_redaction.py -k "unmatched_tool_update or repeated_tool_call or followup_prompt or registry_prompt"` to check these cases with simulated ACP traffic.
+Run `uv run --locked pytest -q tests/test_approval_redaction.py -k "unmatched_tool_update or repeated_tool_call or followup_prompt or registry_prompt or reused_id or reused_tool_id"` to check these cases with simulated ACP traffic.
 
-- Claude file inputs and Codex edit previews can arrive in a complete permission request. A progress update can withdraw a decision. Only a fresh `tool_call` in this prompt lets later updates supply missing inputs. If a retry omits a required input, the earlier queued approval must also be cancelled.
+- Claude file inputs and Codex edit previews can arrive in a complete permission request. A progress update can withdraw a decision. Only a fresh `tool_call` with an ID unused in earlier prompts lets later updates supply missing inputs. If a retry omits a required input, the earlier queued approval must also be cancelled.
+- When a new prompt reuses an ID, the permission request must include the action kind and complete input or patch. Buffered output and exit events still update the earlier action in Activity.
 - Claude, Codex and registry agents must start each new action with a distinct ID within a prompt. Starting a second call with the same ID withdraws pending and queued approvals for that ID.
 - The Copilot fixtures check that a follow-up prompt cannot inherit the previous prompt’s tool inputs. Registry fixtures also check the selected permission mode before dispatch.
 

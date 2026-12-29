@@ -13,6 +13,7 @@ ADAPTER = r"""
 import sys,json,time
 def send(**values):
  print(json.dumps(dict(jsonrpc="2.0",**values)),flush=True)
+print("ready",flush=True)
 msg=json.loads(sys.stdin.readline())
 sid=msg["params"]["sessionId"]; mode=msg["params"]["prompt"][0]["text"]
 def update(kind,session=sid,**fields):
@@ -84,6 +85,14 @@ def test_real_transport_uses_activity_and_waits_for_owner(tmp_path, monkeypatch,
             stdout=asyncio.subprocess.PIPE,
             **process_group(),
         )
+        # Interpreter startup on a busy host can exceed the prompt's idle budget.
+        try:
+            assert (await asyncio.wait_for(child.stdout.readline(), 10)).strip() == b"ready"
+        except BaseException:
+            if child.returncode is None:
+                child.kill()
+            await child.wait()
+            raise
         credential = "fixture-private" if mode in ("terminal", "saturated") else None
         conn = session.conn = Connection(child, session.notify, session.handle, credential=credential)
         try:

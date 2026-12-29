@@ -24,7 +24,7 @@ from .browser_evidence import prompt_blocks
 from .chat_files import blocks as file_blocks
 from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
-from .acp_observation import codex_setup_notice, observe_tool
+from .acp_observation import codex_setup_notice, observe_tool, terminal_output_field
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
     PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool,
@@ -1066,6 +1066,26 @@ def permission_fields(call, known_server=None, *, initial=False):
     return values
 
 
+def complete_reused_action(requested, tracked):
+    """A reused ID needs a self-contained permission request, even for a worker."""
+    kind = requested.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    patch = requested.get("content")
+    if kind == "edit" and (patch or tracked.get("_needs_diff")):
+        return bool(patch) and all(
+            isinstance(item, dict) and item.get("type") == "diff"
+            and isinstance(item.get("path"), str) and item["path"].strip()
+            and isinstance(item.get("newText"), str) for item in patch
+        )
+    raw = requested.get("rawInput")
+    if isinstance(raw, dict):
+        return bool(raw) and all(raw.get(key) is not None for key in tracked.get("_input_keys", ()))
+    if tracked.get("_input_keys"):
+        return False
+    return isinstance(raw, str) and bool(raw.strip()) or isinstance(raw, list) and bool(raw)
+
+
 def edit_paths(locations):
     if isinstance(locations, list) and all(
         isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"] for item in locations
@@ -1123,6 +1143,7 @@ class Session:
         self.serpapi_unavailable = False
         self.tool_calls = {}
         self.permission_evidence = {}
+        self.previous_tool_ids = set()
         self.terminals = {}
         self.provider = provider
         self.project = project
@@ -1609,6 +1630,9 @@ class Session:
     async def request_prompt(self, blocks):
         self.check_prompt_permissions()
         # Report and review retries can reuse call IDs within the same turn.
+        # Remember only the IDs. Once a new prompt starts, an untagged
+        # notification for one of them could still be from the old prompt.
+        self.previous_tool_ids.update(key for key in self.permission_evidence if isinstance(key, str))
         self.tool_calls.clear()
         self.permission_evidence.clear()
         try:
@@ -1623,6 +1647,9 @@ class Session:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
         finally:
             self.prompt_deadline = None
+
+    def reused_tool_id(self, key):
+        return key in self.previous_tool_ids or key in getattr(self.conn, "buffered_tool_ids", ())
 
     async def notify(self, method, params):
         if method != "session/update":
@@ -1651,6 +1678,17 @@ class Session:
                     await self.emit({"type": "available_commands", "commands": self.commands})
             return
         if not self.id or incoming != self.id:
+            return
+        if kind in ("tool_call", "tool_call_update") and (
+            isinstance(update, LateToolStatus) or self.conn is not None and not self.conn.prompt_open
+        ):
+            # A call may first appear after its prompt closes, even between
+            # turns without an Activity sink. Remember its ID but no inputs.
+            key = getattr(update, "activity_key", getattr(update, "approval_key", update.get("toolCallId")))
+            if isinstance(key, str):
+                self.previous_tool_ids.add(key)
+            if self.emit:
+                await self.emit_tool_update(update)
             return
         registry_mode = self.extensions.get("registry_mode")
         if self.provider.startswith("registry-") and kind == "current_mode_update":
@@ -1751,10 +1789,6 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
-            # A trailing status can share a batch with the prompt response.
-            # Keep its activity visible without seeding later approvals.
-            if isinstance(update, LateToolStatus) or self.conn is not None and not self.conn.prompt_open:
-                return await self.emit_tool_update(update)
             tool_key = getattr(update, "approval_key", update["toolCallId"])
             if isinstance(update, RedactedTool):
                 self.tool_calls.setdefault(tool_key, {})["redacted"] = True
@@ -1796,11 +1830,20 @@ class Session:
                 content = changes["content"] if isinstance(changes["content"], list) else []
                 values["content"] = content
                 evidence.pop("_patch_withdrawn", None)
-            # Observing a field for revocation must never make it available
-            # as an implicit input to a previously ineligible permission.
-            if evidence.get("_started") and (self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
-                self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
-            )):
+            # For a reused ID, notifications can veto incomplete input or
+            # withdraw a grant, but never supply a missing command or diff.
+            if self.reused_tool_id(tool_key):
+                if isinstance(values.get("rawInput"), dict):
+                    evidence.setdefault("_input_keys", set()).update(values["rawInput"])
+                if isinstance(changes.get("content"), list) and any(
+                    isinstance(c, dict) and c.get("type") == "diff" for c in changes["content"]
+                ):
+                    evidence["_needs_diff"] = True
+            elif evidence.get("_started") and (
+                self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
+                    self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
+                )
+            ):
                 details = self.tool_calls.setdefault(tool_key, {})
                 details.update(values)
                 if "content" in values:
@@ -1846,7 +1889,8 @@ class Session:
         # A retry can reuse an ID in one run. Keep its terminal transcript,
         # Activity entry and saved check separate from the previous command.
         prompt = getattr(self.conn, "prompt_number", 0)
-        if isinstance(update, LateToolStatus):
+        late = isinstance(update, LateToolStatus)
+        if late:
             key = (prompt - 1, update.activity_key)
             if key not in self.activity_ids:
                 return
@@ -1878,11 +1922,11 @@ class Session:
             changes["output"] = hash(terminal["output"])
             meta = update.get("_meta")
             if isinstance(meta, dict):
-                delta = meta.get("terminal_output_delta") or meta.get("terminal_output") or {}
+                _, delta = terminal_output_field(meta)
                 appended = isinstance(delta.get("data"), str) and delta["data"]
         elif appended:
             last.pop("output", None)
-        if not last or appended or any(last.get(key) != value for key, value in changes.items()):
+        if not late and (not last or appended or any(last.get(key) != value for key, value in changes.items())):
             self.record_progress()
         last.update(changes, seen=True)
         for image in tool_images(update):
@@ -2059,6 +2103,8 @@ class Session:
                 return denied
             tracked["_edit_paths"] = paths
         if stale.difference(requested):
+            return denied
+        if self.reused_tool_id(tool_id) and not complete_reused_action(requested, tracked):
             return denied
         owner = self.ask
 

@@ -192,10 +192,13 @@ for line in sys.stdin:
                 update("tool_call",**call,title="Editing files",content=[{"type":"diff","path":path,"oldText":None,"newText":"blue","_meta":{"kind":"add"}}])
                 call={"toolCallId":call["toolCallId"],"locations":[{"path":path}]}
             send(id="private-perm",method="session/request_permission",params={"sessionId":sid,"toolCall":call,"options":[{"kind":"allow_always","name":"Always","optionId":"always"},{"kind":"allow_once","name":"Allow once","optionId":"once"}]})
-        elif text=="codex-edit":
+        elif text in ("codex-edit", "codex-edit-inline"):
             change={"type":"diff","path":str(Path.cwd()/"a.txt"),"oldText":None,"newText":"blue"}
             update("tool_call",toolCallId="edit-1",kind="edit",content=[change],title="Edit files")
-            send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":{"toolCallId":"edit-1","locations":[{"path":change["path"]}]},"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"reject_once","name":"Reject","optionId":"deny"},{"kind":"allow_always","name":"Always","optionId":"forever"}]})
+            call={"toolCallId":"edit-1","locations":[{"path":change["path"]}]}
+            if text=="codex-edit-inline":
+                call.update(kind="edit",content=[change])
+            send(id="perm",method="session/request_permission",params={"sessionId":sid,"toolCall":call,"options":[{"kind":"allow_once","name":"Allow once","optionId":"accept"},{"kind":"reject_once","name":"Reject","optionId":"deny"},{"kind":"allow_always","name":"Always","optionId":"forever"}]})
         elif text=="tool":
             chunk("I will read.");update("agent_thought_chunk",content={"type":"text","text":"Inspect the file."});update("agent_thought_chunk",content={"type":"resource","text":"unsupported"});update("tool_call",toolCallId="t",title="Read",kind="read");chunk("water");chunk("lily");finish()
         elif text=="recall":chunk(state.read_text());finish()
@@ -1511,18 +1514,23 @@ def test_ask_uses_correlated_codex_diffs_and_one_time_grants(native):
 
     async def run():
         try:
-            for decision in ("accept", "deny"):
+            # Only the first prompt can rely on a cached diff for edit-1.
+            # Repeating that ID requires the patch in the request itself.
+            shown = []
+            for prompt, decision in (("codex-edit", "accept"), ("codex-edit", "cancelled"), ("codex-edit-inline", "deny")):
                 async def ask(form):
+                    shown.append(prompt)
                     tool = form["tool"]
                     assert tool["kind"] == "edit"
                     preview = json.loads(tool["input"])
                     assert preview["changes"][0]["newText"] == "blue"
                     assert form["requestedSchema"]["properties"]["option"]["enum"] == ["accept", "deny"]
                     return {"option": decision}
-                res = await runtime.run_agent(**native, prompt="codex-edit", extensions={"permission_mode": "ask"}, emit=emit, ask=ask)
+                res = await runtime.run_agent(**native, prompt=prompt, extensions={"permission_mode": "ask"}, emit=emit, ask=ask)
                 assert res["text"] == decision
             res = await runtime.run_agent(**native, prompt="permission", extensions={"permission_mode": "ask"}, emit=emit, ask=ask)
             assert res["text"] == "cancelled"
+            assert shown == ["codex-edit", "codex-edit-inline"]
         finally:
             await runtime.close_sessions()
     asyncio.run(run())

@@ -98,14 +98,16 @@ class RedactedTool(dict):
 
 
 class LateToolStatus(dict):
-    """A terminal status read after another prompt started, for display only."""
+    """Tool output or status buffered before another prompt, for display only."""
 
     def __init__(self, update):
         # Select only output from the already scrubbed frame. Never copy
         # inputs, patches, locations or provider-specific approval metadata.
         self.activity_key = getattr(update, "approval_key", update["toolCallId"])
-        super().__init__({key: update[key] for key in ("sessionUpdate", "toolCallId", "status", "rawOutput")
+        super().__init__({key: update[key] for key in ("sessionUpdate", "toolCallId", "rawOutput")
                           if key in update})
+        if update.get("status") in ("completed", "failed"):
+            self["status"] = update["status"]
         meta = update.get("_meta")
         if isinstance(meta, dict):
             fields = ("terminal_info", "terminal_output", "terminal_output_delta", "terminal_exit")
@@ -256,6 +258,7 @@ class Connection:
         self.failure = None
         self._frames_read = 0
         self._before_prompt = 0
+        self.buffered_tool_ids = set()
         self._applying_evidence = False
         self._applying_mode = False
         self._newer_modes = {}
@@ -612,8 +615,16 @@ class Connection:
                         # approval cache. Session-wide mode updates still apply.
                         if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
                                 and self._frames_read <= self._before_prompt):
-                            if update.get("status") in ("completed", "failed") and isinstance(update.get("toolCallId"), str):
-                                await self.notify(msg["method"], {**params, "update": LateToolStatus(update)})
+                            if isinstance(update.get("toolCallId"), str):
+                                late = LateToolStatus(update)
+                                meta = late.get("_meta", {})
+                                if ("status" in late or late.get("rawOutput") is not None
+                                        or any(meta.get(key) for key in ("terminal_output", "terminal_output_delta", "terminal_exit"))):
+                                    await self.notify(msg["method"], {**params, "update": late})
+                                elif isinstance(late.activity_key, str):
+                                    # The old call may consist only of this
+                                    # discarded input. Never cache its data.
+                                    self.buffered_tool_ids.add(late.activity_key)
                             continue
                         self._applying_mode = isinstance(update, dict) and update.get("sessionUpdate") in (
                             "current_mode_update", "config_option_update",

@@ -1980,9 +1980,20 @@ def test_terminal_events_never_publish_credential_prefixes(tmp_path, parts, expe
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("source", ["terminal_output", "terminal_output_delta", "rawOutput", "snapshot"])
+@pytest.mark.parametrize("source, marker", [
+    ("terminal_output", {"kind": "execute"}),
+    ("terminal_output_delta", {"kind": "execute"}),
+    ("rawOutput", {"kind": "execute"}),
+    ("snapshot", {"kind": "execute"}),
+    ("stdout", {"kind": "other", "content": [{"type": "terminal", "terminalId": "term"}]}),
+    ("stdout", {"content": [None, {"type": "terminal"}, {"type": "terminal", "terminalId": "term"}]}),
+    ("stdout", {"_meta": {"terminal_output": {"terminal_id": "term"}}}),
+    ("stdout", {"_meta": {"terminal_output_delta": {"terminal_id": "term"}}}),
+    ("stdout", {"_meta": {"terminal_info": "bad", "terminal_output_delta": [],
+                          "terminal_output": {"terminal_id": "term", "data": None}}}),
+])
 @pytest.mark.parametrize("tail, expected", [("private!", "[redacted]!"), ("plain", "fixture-plain")])
-def test_late_terminal_output_after_completion(tmp_path, source, tail, expected):
+def test_late_terminal_output_after_completion(tmp_path, source, marker, tail, expected):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {})
         session.id = "s"
@@ -1997,10 +2008,13 @@ def test_late_terminal_output_after_completion(tmp_path, source, tail, expected)
             stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                                          "params": {"sessionId": "s", "update": update}}).encode() + b"\n")
 
-        send(sessionUpdate="tool_call", kind="execute")
-        if source in {"rawOutput", "snapshot"}:
-            send(rawOutput={"stdout": "sample fixture-", "exitCode": 0} if source == "rawOutput" else "sample fixture-")
-            send(status="completed", _meta={"terminal_exit": {"exit_code": 0}})
+        send(sessionUpdate="tool_call", **marker)
+        if source in {"rawOutput", "snapshot", "stdout"}:
+            if source == "stdout":
+                send(rawOutput={"stdout": "sample fixture-"})
+            else:
+                send(rawOutput={"stdout": "sample fixture-", "exitCode": 0} if source == "rawOutput" else "sample fixture-")
+            send(status="completed", _meta={"terminal_exit": {"terminal_id": "term", "exit_code": 0}})
         else:
             send(status="completed", _meta={source: {"terminal_id": "term", "data": "sample fixture-"},
                                               "terminal_exit": {"exit_code": 0}})
@@ -2009,6 +2023,9 @@ def test_late_terminal_output_after_completion(tmp_path, source, tail, expected)
         await conn.reader
         events = [call.args[0] for call in session.emit.await_args_list]
         tools = [event for event in events if event["type"] == "tool"]
+        if source == "stdout":
+            assert tools[0]["terminal"]["id"] == "term"
+            assert tools[1]["terminal"]["output"] == "sample "
         assert "fixture-" not in str(tools[:-1])
         assert tools[-1]["result"] == "sample " + expected
         assert [event["content"] for event in events if event["type"] == "evidence"] == [
@@ -2019,9 +2036,85 @@ def test_late_terminal_output_after_completion(tmp_path, source, tail, expected)
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("buffered", [False, True])
+@pytest.mark.parametrize("previous", ["active", "trailing", "between_turns"])
+@pytest.mark.parametrize("provider", ["claude", "codex", "copilot"])
+def test_reused_id_cannot_inherit_a_delayed_update(tmp_path, provider, previous):
+    async def run():
+        scheduled = provider == "copilot"
+        session = Session(provider, tmp_path / "project" if scheduled else tmp_path, tmp_path,
+                          scheduled, False, {"native_owner_tools": True})
+        session.work = tmp_path / "workspace" if scheduled else tmp_path
+        session.work.mkdir(exist_ok=True)
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"toolCallId": "t", "kind": {"claude": "execute", "codex": "edit", "copilot": "read"}[provider]}
+        if provider == "claude":
+            call["name"] = "Bash"
+
+        def inputs(value):
+            if provider == "codex":
+                return {"content": [{"type": "diff", "path": "notes", "newText": value}]}
+            if scheduled:
+                (session.work / value).touch()
+                return {"rawInput": {"path": value}}
+            return {"rawInput": {"command": value}}
+
+        async def notify(kind, value):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": kind, **call, **inputs(value),
+            }})
+
+        async def approve(**fields):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {**call, **fields},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        async def request(method, params, *, timeout):
+            session.conn.prompt_number += 1
+            if session.conn.prompt_number == 1:
+                session.conn.prompt_open = previous == "active"
+                emit = session.emit
+                if previous == "between_turns":
+                    session.emit = None
+                await notify("tool_call", "previous")
+                session.emit = emit
+                session.conn.prompt_open = True
+            else:
+                await notify("tool_call", "current")
+                await notify("tool_call_update", "previous")
+                assert (await approve())["outcome"]["outcome"] == "cancelled"
+                session.ask.assert_not_awaited()
+                # Even an isolated worker that normally accepts ID-only
+                # requests must receive the entire operation on reuse.
+                session.worker = True
+                if provider == "codex":
+                    for content in (None, [], [{"type": "text"}], [{"type": "diff", "path": "notes"}]):
+                        assert (await approve(content=content))["outcome"]["outcome"] == "cancelled"
+                else:
+                    for raw in (None, {}, [], " ", {"unrelated": "value"}):
+                        assert (await approve(rawInput=raw))["outcome"]["outcome"] == "cancelled"
+                session.worker = None
+                grant = await approve(**inputs("current"))
+                assert grant.still_allowed()
+                if not scheduled:
+                    shown = session.ask.await_args.args[0]["tool"]["input"]
+                    assert "current" in shown and "previous" not in shown
+                await notify("tool_call_update", "changed")
+                assert not grant.still_allowed()
+            return {"stopReason": "end_turn"}
+
+        session.conn = SimpleNamespace(request=request, prompt_open=True, prompt_number=0)
+        await session.request_prompt([])
+        await session.request_prompt([])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("delivery", ["normal", "buffered", "statusless"])
 @pytest.mark.parametrize("call_id", ["t", "fixture-private"])
-def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, buffered, call_id):
+def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, delivery, call_id):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.id = "s"
@@ -2051,12 +2144,21 @@ def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, bu
                 pause = {"method": "session/update", "params": {"sessionId": "s", "update": {
                     "sessionUpdate": "plan", "entries": [],
                 }}}
-                frames = [start, reply, pause, finish] if buffered else [start, finish, reply]
+                if delivery == "statusless":
+                    frames = [start, reply, pause,
+                              tool("tool_call", "buffered-only", rawInput={"command": "stale"}),
+                              tool("tool_call_update", rawOutput={"stdout": "first fixture-"},
+                                   rawInput={"command": "stale"}, content=[{"type": "diff", "path": "stale"}]),
+                              tool("tool_call_update", _meta={"terminal_output_delta": {"data": "private!"}}),
+                              tool("tool_call_update", _meta={"terminal_exit": {"exit_code": 0}})]
+                else:
+                    frames = [start, reply, pause, finish] if delivery == "buffered" else [start, finish, reply]
             elif identifier == 2:
                 retry.set()
-                frames = [tool("tool_call", kind="execute", name="Bash", status="in_progress", rawInput={"command": "second"}),
+                action = {"kind": "execute", "name": "Bash", "rawInput": {"command": "second"}}
+                frames = [tool("tool_call", status="in_progress", **action),
                           {"method": "session/request_permission", "id": 91, "params": {
-                              "sessionId": "s", "toolCall": {"toolCallId": call_id},
+                              "sessionId": "s", "toolCall": {"toolCallId": call_id, **action},
                               "options": [{"kind": "allow_once", "optionId": "ok"}],
                           }}]
             else:
@@ -2077,12 +2179,19 @@ def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, bu
         try:
             await asyncio.wait_for(session.request_prompt([]), 2)
             await asyncio.wait_for(session.request_prompt([]), 2)
-            first, finished, second, collision, literal, failed = [e for e in events if e["type"] == "tool"]
+            first, *finished, second, collision, literal, failed = [e for e in events if e["type"] == "tool"]
             checks = [e for e in events if e["type"] == "evidence"]
+            expected = "first [redacted]!" if delivery == "statusless" else "first output"
+            if delivery == "statusless":
+                assert [event.get("result") for event in finished] == ["first ", expected, None]
+                assert "stale" not in str(events) and "fixture-" not in str(events)
+                assert session.reused_tool_id("buffered-only")
+                assert "buffered-only" not in session.tool_calls
             assert [(e["title"], e["content"]) for e in checks] == [
-                ("first", "Exit code 0.\nfirst output"), ("second", "Exit code 7.\nsecond output"),
+                ("first", "Exit code 0.\n" + expected), ("second", "Exit code 7.\nsecond output"),
             ]
-            assert checks[0]["tool_call_id"] == first["id"] == finished["id"] != second["id"]
+            assert finished and {e["id"] for e in finished} == {first["id"]}
+            assert checks[0]["tool_call_id"] == first["id"] != second["id"]
             assert checks[1]["tool_call_id"] == second["id"] == failed["id"]
             assert len({first["id"], second["id"], collision["id"], literal["id"]}) == 4
             assert second["status"] == "in_progress" and second["terminal"]["command"] == "second"

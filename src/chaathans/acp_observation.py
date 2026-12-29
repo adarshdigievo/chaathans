@@ -41,22 +41,42 @@ class TerminalChunk(str):
     """Terminal text already processed by the transport's stream redactor."""
 
 
+def _record(value):
+    return value if isinstance(value, dict) else {}
+
+
+def terminal_output_field(meta):
+    """Select the adapter's output field even when it only announces a terminal ID."""
+    for field in ("terminal_output_delta", "terminal_output"):
+        delta = _record(meta.get(field))
+        if delta:
+            return field, delta
+    return None, {}
+
+
+def _terminal_reference(content):
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "terminal":
+                identifier = item.get("terminalId")
+                if isinstance(identifier, str) and identifier:
+                    return identifier
+
+
 def redact_terminal_output(original, session_id, credentials, prefixes):
     """Scrub appends and replacement snapshots before the first observable frame."""
     if not isinstance(original.get("toolCallId"), str):
         return
     call = (session_id if isinstance(session_id, str) else None, original["toolCallId"])
-    meta = original.get("_meta") or {}
-    if not isinstance(meta, dict):
-        return
-    field = "terminal_output_delta" if meta.get("terminal_output_delta") else "terminal_output"
-    delta = meta.get(field) or {}
-    chunk = delta.get("data") if isinstance(delta, dict) else None
+    meta = _record(original.get("_meta"))
+    field, delta = terminal_output_field(meta)
+    chunk = delta.get("data")
     raw = original.get("rawOutput")
     inputs = original.get("rawInput")
     # A tool can send its only terminal marker before a plain rawOutput.
     if (original.get("kind") == "execute" or isinstance(inputs, dict) and inputs.get("command")
-            or meta.get("terminal_info") or meta.get("terminal_exit") or isinstance(chunk, str)
+            or _record(meta.get("terminal_info")) or _record(meta.get("terminal_exit"))
+            or delta.get("terminal_id") or isinstance(chunk, str) or _terminal_reference(original.get("content"))
             or isinstance(raw, dict) and ("exitCode" in raw or "exit_code" in raw)):
         prefixes.setdefault(call, ("", 0))
     if not isinstance(chunk, str):
@@ -113,12 +133,12 @@ def observe_tool(update, session_id, terminals, *, credentials=()):
     content = update.get("content")
     if content is not None:
         event["result"] = safe_message(json.dumps(omit_image_data(content), ensure_ascii=False))
-    meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
-    info = meta.get("terminal_info") or {}
-    delta = meta.get("terminal_output_delta") or meta.get("terminal_output") or {}
-    exit_info = meta.get("terminal_exit") or {}
-    refs = [item.get("terminalId") for item in (content or []) if isinstance(item, dict) and item.get("type") == "terminal"]
-    identity = info.get("terminal_id") or delta.get("terminal_id") or exit_info.get("terminal_id") or next(iter(refs), None)
+    meta = _record(update.get("_meta"))
+    info = _record(meta.get("terminal_info"))
+    _, delta = terminal_output_field(meta)
+    exit_info = _record(meta.get("terminal_exit"))
+    reference = _terminal_reference(content)
+    identity = info.get("terminal_id") or delta.get("terminal_id") or exit_info.get("terminal_id") or reference
     command = raw.get("command") if isinstance(raw, dict) else None
     raw_result = update.get("rawOutput")
     # Codex uses "execute" for MCP calls, even for a remote search with no shell.
@@ -146,7 +166,7 @@ def observe_tool(update, session_id, terminals, *, credentials=()):
     fields = {}
     if identity:
         fields["id"] = safe_message(identity)
-    if info or refs or exit_info or command or update.get("kind") == "execute":
+    if info or reference or exit_info or command or update.get("kind") == "execute":
         fields["display"] = True
     if isinstance(command, (str, list)) and command:
         name = command if isinstance(command, str) else json.dumps(command, ensure_ascii=False)
