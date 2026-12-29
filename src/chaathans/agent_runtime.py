@@ -1682,11 +1682,9 @@ class Session:
         continuation = text[:end - len(held) if end else None]
         if continuation.strip(" \t\r\n`~"):
             from . import copilot_adapter
-            # The original embedded line can be split inside a word.
-            # A fresh diagnostic or another line cannot extend that quote.
-            if (re.search(r"[\r\n]", held.lstrip("\r\n"))
-                    or continuation.replace("\r", "\n").partition("\n")[2].strip(" \t\n`~")
-                    or copilot_adapter.fenced_diagnostic(continuation)):
+            # A quoted log may continue across lines. A separate provider
+            # frame still ends the quotation before any text is published.
+            if copilot_adapter.fenced_diagnostic(continuation):
                 return text
         if not end:
             self.retry_quote = joined
@@ -2138,8 +2136,7 @@ class Session:
                         return
                     # Reassembled headers keep their original separator and
                     # the same quotation rules as one complete embedded line.
-                    if (embedded_prefix and len(text) <= 8192
-                            and not text.partition("\n")[2].strip(" \t\r\n`~")):
+                    if embedded_prefix and len(text) <= 8192:
                         quote = self.retry_indents[None] + text
                     # A tentative " Error" in ordinary code must replay with
                     # whitespace intact. Strip only a confirmed wrapper.

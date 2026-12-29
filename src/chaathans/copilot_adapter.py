@@ -350,27 +350,29 @@ def embedded_retry_failure(text, *, retrying):
     """A retry frame can include partial prose before its final error line."""
     # The first diagnostic owns all following lines, including apparent
     # new headers or fragments in the provider's private error detail.
-    if "\nE" not in text:
+    if "E" not in text or ("\n" not in text and "\r" not in text):
         return None
     wrapper = "Error: Execution failed: "
     if text.lstrip("\r\n").startswith(wrapper) or (retrying and response_failure(text)):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
-    for match in re.finditer(r"\r?\n(?=E)", text):
-        start = match.end()
+    for match in re.finditer(r"(\r\n?|\n)[^\S\r\n]*(?=E)", text):
+        # Generic failures allow indentation in a standalone frame. Keep
+        # it with the candidate so ordinary prose replays byte for byte.
+        start = match.end(1)
         while fence and start >= fence[1]:
             fence = next(fences, None)
         if fence and start >= fence[0]:
             continue
         # Only a short suffix can still be an incomplete header.
-        if len(text) - start > 256 and not text.startswith("Error: ", start):
+        if len(text) - start > 256 and not text.startswith("Error: ", match.end()):
             continue
         tail = text[start:]
         # Explicit execution errors do not require a preceding retry notice.
         if (tail.startswith(wrapper) or wrapper.startswith(tail)
                 or (retrying and (response_failure(tail) or retry_failure_prefix(tail)))):
-            return text[:match.start()], match.group(), tail
+            return text[:match.start()], match[1], tail
     return None
 
 
