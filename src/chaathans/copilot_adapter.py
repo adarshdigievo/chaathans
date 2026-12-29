@@ -181,6 +181,8 @@ class StreamingFence:
         self.start_line()
 
     def start_line(self):
+        self.inline_ticks = 0
+        self.trailing_escape = False
         self.width = 0
         self.prefix = self.marker = ""
         self.tail = self.invalid = False
@@ -211,6 +213,13 @@ class StreamingFence:
         closed = 0
         for line in text.splitlines(keepends=True):
             body = line.rstrip("\r\n")
+            if body and not self.opening:
+                # Recognize a single unescaped inline opener on this line,
+                # even when a log label separates it from the quoted error.
+                self.inline_ticks += body.count("`") - body.count("\\`")
+                if self.trailing_escape and body.startswith("`"):
+                    self.inline_ticks -= 1
+                self.trailing_escape = body.endswith("\\")
             if not self.invalid:
                 if not self.marker:
                     # List indentation, quote marks and a list marker can

@@ -20,6 +20,9 @@ FRAMES = [NOTICE] * 5 + [FAILURE]
 
 
 class CopilotRuntime(Runtime):
+    failure_frames = FRAMES
+    failure_stop = "end_turn"
+
     def providers(self):
         return [{"id": "copilot", "available": True}]
 
@@ -30,12 +33,13 @@ class CopilotRuntime(Runtime):
         async def request(method, params, timeout):
             assert method == "session/prompt"
             self.prompts.append(prompt)
-            frames = FRAMES if len(self.prompts) == 1 else [NOTICE, "Recovered."]
+            first = len(self.prompts) == 1
+            frames = self.failure_frames if first else [NOTICE, "Recovered."]
             for text in frames:
                 await session.notify("session/update", {"sessionId": session.id, "update": {
                     "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
                 }})
-            return {"stopReason": "end_turn"}
+            return {"stopReason": self.failure_stop if first else "end_turn"}
 
         session.conn = SimpleNamespace(request=request, prompt_open=True)
         return await session.turn(prompt, None, None, emit, None, None, "new")
@@ -392,8 +396,13 @@ def test_only_current_schedule_revision_replaces_original_in_recent_responses(tm
         assert bool(saved.get("proactive_outdated")) == stale
 
 
-def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_path, monkeypatch):
-    with client(tmp_path, CopilotRuntime()) as http:
+@pytest.mark.parametrize("stop", ["end_turn", "refusal", "max_tokens"])
+def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_path, monkeypatch, stop):
+    runtime = CopilotRuntime()
+    runtime.failure_stop = stop
+    if stop != "end_turn":
+        runtime.failure_frames = ["Error: Execution failed: private"]
+    with client(tmp_path, runtime) as http:
         host = http.app.state.host
         launch = host.launch
         monkeypatch.setattr(host, "launch", lambda run: None)
@@ -409,15 +418,19 @@ def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_p
         store.update("run", writer["id"], final_message_id=draft["id"])
         store.update("chat", chat, latest_result_id=writer["id"])
         revision = store.update("run", job["id"], revision_of=writer["id"], revision_reviews=[], manual_trigger=False)
-        http.portal.call(launch, revision)
-        eventually(lambda: store.get("run", job["id"]).get("finished_at"))
+        async def finish(run):
+            # finished_at is written before the chat in the same transaction.
+            launch(run)
+            await host.active[run["id"]]
+
+        http.portal.call(finish, revision)
         failed = store.get("run", job["id"])
         assert failed["status"] == "failed" and failed.get("stop_reason") == "provider_error", failed["summary"]
+        assert "private" not in failed["summary"]
         assert any(row["id"] == draft["id"] for row in store.recent_responses())
         retry = post(http, f"/runs/{job['id']}/retry")["run"]
         assert retry["id"] == job["id"] and not retry.get("stop_reason")
-        http.portal.call(launch, retry)
-        eventually(lambda: store.get("run", job["id"]).get("finished_at"))
+        http.portal.call(finish, retry)
         assert store.get("run", job["id"])["status"] == "completed"
         assert store.get("chat", chat)["latest_result_id"] == job["id"]
         assert [row["preview"] for row in store.recent_responses()] == ["Recovered."]

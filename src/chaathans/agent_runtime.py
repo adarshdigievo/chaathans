@@ -1539,7 +1539,9 @@ class Session:
                     await self.flush_retry_prefix()
                     if self.retry_quote and result.get("stopReason") == "end_turn":
                         await self.continue_retry_quote("", final=True)
-                if self.pending_retry_error and result.get("stopReason") == "end_turn":
+                # Preserve cancellation, but keep a recorded provider failure
+                # identifiable even when the adapter reports another stop reason.
+                if self.pending_retry_error and result.get("stopReason") != "cancelled":
                     raise AgentResponseError(str(self.pending_retry_error))
                 return result
         except TimeoutError as exc:
@@ -1862,12 +1864,18 @@ class Session:
                     if not text:
                         self.record_progress()
                         return
+                if self.retry_followup and not named:
+                    from . import copilot_adapter
+                    # An incomplete notice after a cut-off failure must not
+                    # hide the start of a second, independent diagnostic.
+                    if copilot_adapter.fenced_diagnostic(text):
+                        await self.flush_retry_prefix()
+                    else:
+                        text, self.retry_followup = self.retry_followup + text, ""
                 quoted = bool(self.retry_fence and self.retry_fence.quoted and not self.after_progress
                               and not self.pending_retry_error)
-                if self.retry_followup and not named:
-                    text, self.retry_followup = self.retry_followup + text, ""
                 inline = (self.retry_fence and not self.after_progress and not self.pending_retry_error
-                          and self.text and self.text[-1].endswith("`"))
+                          and self.retry_fence.inline_ticks == 1)
                 if (quoted or inline) and not named:
                     from . import copilot_adapter
                     # A plan or tool result can be replayed in order without

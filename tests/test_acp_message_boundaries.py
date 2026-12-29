@@ -1201,7 +1201,8 @@ def test_copilot_truncated_retry_header_is_not_an_answer(tmp_path, start, tail):
 
 
 @pytest.mark.parametrize("fenced", [False, True])
-@pytest.mark.parametrize("next_frame", ["notice", "split_notice", "interrupt", "error", "split_error", "later_text", "new_id"])
+@pytest.mark.parametrize("next_frame", ["notice", "split_notice", "interrupt", "error", "split_error", "later_text", "new_id",
+                                      "notice_error", "I_error", "E_error", "I_split_error", "E_split_error"])
 def test_copilot_diagnostic_after_truncated_header_does_not_publish_it(tmp_path, fenced, next_frame):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -1219,7 +1220,9 @@ def test_copilot_diagnostic_after_truncated_header_does_not_publish_it(tmp_path,
         elif next_frame.endswith("error"):
             frame = "Error: Execution failed: private"
         parts = [opening or notice, "Error: Failed to get response from the AI model; retried 5 times"]
-        parts.extend([frame[:1], frame[1:]] if next_frame.startswith("split") else [frame])
+        if next_frame.endswith("_error") and next_frame != "split_error":
+            parts.append("Info: Reconnecting · attempt " if next_frame == "notice_error" else next_frame[0])
+        parts.extend([frame[:1], frame[1:]] if "split" in next_frame else [frame])
         if next_frame in {"later_text", "new_id"}:
             parts.append("Follow-up")
         for text in parts:
@@ -1573,7 +1576,7 @@ def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatc
 @pytest.mark.parametrize("case", ["newline", "newline_split", "tagged", "prior", "fenced_header", "fenced_early", "fenced_notice",
                                   "short_status", "partial_status", "bare_status", "held", "thought", "tool", "indent_thought", "indent_tool", "indent_named",
                                   "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first", "code_tail", "code_unwrapped",
-                                  "closed_E", "closed_I", "closed_Error"])
+                                  "closed_E", "closed_I", "closed_Error", "inline_separate", "inline_after", "inline_escaped", "inline_newline"])
 def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1586,7 +1589,12 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
         retry = "Info: Request failed due to a transient API error. Retrying..."
         execution = "Error: Execution failed: private"
         header = "Error: Failed to get response from the AI model; retried 5 times Last error: "
-        if case == "prior":
+        if case.startswith("inline_"):
+            prefix = {"inline_separate": "The log said `stderr: ", "inline_after": "The `log` said ",
+                      "inline_escaped": r"The log said \`: ", "inline_newline": "The log said `stderr:\n"}[case]
+            parts = [execution, "`."] if case == "inline_separate" else list(execution)
+            chunks = [(part, None) for part in [*prefix, *parts]]
+        elif case == "prior":
             session.prior_message_ids.add("old")
             chunks = [(retry, None), (header + "502 private", None), ("!", "old")]
         elif case.startswith("closed_"):
@@ -1781,7 +1789,7 @@ def test_skill_notice_with_first_answer_line(tmp_path, quoted):
 @pytest.mark.parametrize("case", ["inline", "indent", "later", "later_lf", "later_crlf", "characters", "characters_plan", "tagged_quote",
                                   "complete_log", "complete_E", "complete_I", "complete_Error",
                                   "complete_short", "characters_short", "short_prose", "short_outside",
-                                  "short_tilde", "short_inline", "short_split_path", "inline_characters"])
+                                  "short_tilde", "short_inline", "short_split_path", "inline_characters", "inline_prefix"])
 def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1812,6 +1820,8 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
         chunks = [header, "\n~~~"]
     if case == "inline_characters":
         chunks = list("The log said `Error: Execution failed: timeout`.")
+    if case == "inline_prefix":
+        chunks = list("The log said `stderr: Error: Execution failed: timeout`.")
     if case == "short_tilde":
         chunks = ["~~~text\n", header, "\n~/logs\n~~~"]
     if case == "short_inline":
