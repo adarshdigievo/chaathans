@@ -1434,6 +1434,19 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
     assert "private" not in str(events) and " detail" not in str(events)
 
 
+@pytest.mark.parametrize("prior", [False, True])
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r", "\n  "])
+@pytest.mark.parametrize("tail", ["\n", "\r\n", "\n \r\n\t"])
+@pytest.mark.parametrize("diagnostic", [
+    "Error: Execution failed: ",
+    "Error: Failed to get response from the AI model; retried 5 times Last error: 502",
+])
+def test_trailing_line_break_does_not_complete_another_diagnostic(tmp_path, prior, separator, tail, diagnostic):
+    frames = ["Error: Execution failed: earlier"] if prior else []
+    frames.append("Error: Execution failed: first" + separator + diagnostic + tail)
+    check_followup_detail(tmp_path, frames, "private", False)
+
+
 @pytest.mark.parametrize("separator", [" ", "\r\n", "\t", "\u00a0"])
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("prior", [False, True])

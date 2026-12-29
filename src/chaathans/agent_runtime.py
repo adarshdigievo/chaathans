@@ -1696,9 +1696,11 @@ class Session:
         return joined[end:]
 
     def mark_response_failure(self, error, *, quote="", text=""):
+        from . import copilot_adapter
+
         # The last line may already begin another unfinished diagnostic.
-        if "\nE" in text:
-            error = error.consume_followup(text.rsplit("\n", 1)[-1])
+        if tail := copilot_adapter.trailing_diagnostic(text):
+            error = error.consume_followup(tail)
         self.pending_retry_error = error
         self.retry_quote = quote
         if not quote:

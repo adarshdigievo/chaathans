@@ -410,6 +410,14 @@ def truncated_retry_failure(text):
     return "; retried ".startswith(tail) or bool(re.match(r"; retried (?:[0-9]+|\s*$)", tail))
 
 
+def trailing_diagnostic(text):
+    """Find the last possible header, including any following line breaks."""
+    start = None
+    for match in re.finditer(r"[\r\n][ \t]*(?=E)", text):
+        start = match.end()
+    return text[start:] if start is not None else ""
+
+
 class ResponseFailure:
     """Keep only local metadata, even if the provider detail spans many chunks."""
 
@@ -437,8 +445,8 @@ class ResponseFailure:
         candidates = [text]
         if prefix:
             candidates.insert(0, prefix + text)
-        if "\nE" in text:
-            candidates.insert(0, text.rsplit("\n", 1)[-1])
+        if tail := trailing_diagnostic(text):
+            candidates.insert(0, tail)
         for part in candidates:
             header = part.lstrip()
             if not header.startswith("E"):
