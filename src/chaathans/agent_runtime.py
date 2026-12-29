@@ -25,7 +25,7 @@ from .chat_files import blocks as file_blocks
 from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
 from .acp_observation import (
-    action_markers, codex_setup_notice, observe_tool, retry_output_target, terminal_output_field,
+    action_markers, codex_setup_notice, complete_patch, observe_tool, retry_output_target, terminal_output_field,
 )
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
@@ -1093,11 +1093,7 @@ def complete_reused_action(provider, requested, tracked):
             if not isinstance(value, str) or not value.strip():
                 return False
     if kind == "edit" and (patch or tracked.get("_needs_diff")):
-        return bool(patch) and all(
-            isinstance(item, dict) and item.get("type") == "diff"
-            and isinstance(item.get("path"), str) and item["path"].strip()
-            and isinstance(item.get("newText"), str) for item in patch
-        )
+        return complete_patch(patch)
     if isinstance(raw, dict):
         return bool(raw) and all(raw.get(key) is not None for key in tracked.get("_input_keys", ()))
     if tracked.get("_input_keys"):
@@ -1183,6 +1179,7 @@ class Session:
         self.waiting_for_owner = False
         self.tool_activity = {}
         self.activity_ids = {}
+        self.prompt_actions = {}
         self.refused_operations = set()
         self.last_plan = None
         self.options = []
@@ -1648,9 +1645,11 @@ class Session:
 
     async def request_prompt(self, blocks):
         self.check_prompt_permissions()
-        # Report and review retries can reuse call IDs within the same turn.
-        # Remember only the IDs. Once a new prompt starts, an untagged
-        # notification for one of them could still be from the old prompt.
+        # A session can reuse call IDs across retries and chat turns.
+        # Keep only the last prompt's routing markers across Activity
+        # resets. They cannot supply inputs for a new permission request.
+        previous = getattr(self.conn, "prompt_number", 0)
+        self.prompt_actions = {key: action for key, action in self.prompt_actions.items() if key[0] == previous}
         self.previous_tool_ids.update(key for key in self.permission_evidence if isinstance(key, str))
         self.tool_calls.clear()
         self.permission_evidence.clear()
@@ -1676,17 +1675,10 @@ class Session:
         prompt = getattr(self.conn, "prompt_number", 0)
         key = getattr(update, "approval_key", update.get("toolCallId"))
 
-        def activity(number):
-            display = self.activity_ids.get((number, key))
-            if display is None:
-                return None
-            # Reads and other non-terminal actions still own their results.
-            return {**self.tool_activity[display]["action"], "id": self.terminals.get(display, {}).get("id")}
-
-        previous = activity(prompt - 1)
+        previous = self.prompt_actions.get((prompt - 1, key))
         if previous is None:
             return "current"
-        current = activity(prompt)
+        current = self.prompt_actions.get((prompt, key))
         request = self.permission_evidence.get(key, {}).get("_request_markers")
         if request:
             current = {**(current or {}), **request}
@@ -1733,6 +1725,14 @@ class Session:
                                                  if v is not None or k not in ("title", "kind", "name")})
                     if update.get("content") is not None:
                         changes["content"] = permission_content(self.provider, update["content"])
+                    # Two calls can have identical inputs. A completion
+                    # repeating the action must still stop a pending grant,
+                    # even if it cannot identify either Activity entry.
+                    finished = update.get("status") in ("completed", "failed") and (
+                        changes.get("rawInput") is not None or complete_patch(changes.get("content"))
+                    )
+                    # Scrubbing can remove the very field being compared.
+                    changes["_withdrawn"] = finished or isinstance(update, RedactedTool)
                     for recheck in tuple(pending):
                         recheck(uncertain=changes)
                 return
@@ -1985,10 +1985,15 @@ class Session:
             last.pop("output", None)
         if not late and (not last or appended or any(last.get(key) != value for key, value in changes.items())):
             self.record_progress()
-        if "action" not in last or update["sessionUpdate"] == "tool_call":
-            last["action"] = action_markers(update)
-        elif "arguments" not in last["action"] and update.get("rawInput") is not None:
-            last["action"].update(action_markers(update))
+        action = self.prompt_actions.get(key)
+        if action is None or update["sessionUpdate"] == "tool_call":
+            action = self.prompt_actions[key] = action_markers(update)
+        elif (("arguments" not in action and update.get("rawInput") is not None)
+              or ("patch" not in action and complete_patch(update.get("content")))):
+            for field, value in action_markers(update).items():
+                action.setdefault(field, value)
+        if "id" in terminal:
+            action["id"] = terminal["id"]
         last.update(changes, seen=True)
         for image in tool_images(update):
             await self.emit(image)
@@ -2194,7 +2199,7 @@ class Session:
                 replacement != expected or (automatic_patch and replacement_patch != patch_content)
             )
             if uncertain is not None:
-                changed = uncertain.get("conflicting_identity") or any(
+                changed = uncertain.get("_withdrawn") or uncertain.get("conflicting_identity") or any(
                     k in uncertain and snapshot(uncertain[k]) != expected[k] for k in fields
                 )
             if not withdrawn and (changed or not matches_evidence()):

@@ -70,6 +70,14 @@ def _argument_marker(value):
     return "" if "[redacted]" in encoded else hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def complete_patch(content):
+    return isinstance(content, list) and bool(content) and all(
+        isinstance(item, dict) and item.get("type") == "diff"
+        and isinstance(item.get("path"), str) and item["path"].strip()
+        and isinstance(item.get("newText"), str) for item in content
+    )
+
+
 def action_markers(update):
     """Compare the action spelled out by a notification or an inline permission."""
     markers = {}
@@ -77,6 +85,8 @@ def action_markers(update):
         markers["kind"] = update["kind"]
     if _record(update.get("_meta")).get("is_mcp_tool_call") is True or update.get("mcp") is True:
         markers["mcp"] = "mcp"
+    if complete_patch(update.get("content")):
+        markers["patch"] = _argument_marker(update["content"])
     raw = update.get("rawInput")
     if raw is not None:
         # A terminal can echo just its command. Compare other inputs in

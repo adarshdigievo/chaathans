@@ -2420,6 +2420,11 @@ def test_retry_mcp_completion_uses_the_new_activity(tmp_path):
 @pytest.mark.parametrize("replacement, valid", [
     ({}, True), ({"content": None}, True), ({"content": []}, False),
     ({"content": [{"type": "content", "content": {"type": "text", "text": "No patch"}}]}, False),
+    ({"content": [{"type": "diff", "path": "notes"}]}, False),
+    ({"content": [{"type": "diff", "path": "notes", "newText": "new"}]}, True),
+    ({"status": "failed", "content": [{"type": "diff", "path": "notes", "newText": "new"}]}, False),
+    ({"status": "completed", "content": [{"type": "diff", "path": "notes", "newText": "new"}]}, False),
+    ({"locations": [{"path": "unlisted"}]}, False),
 ])
 def test_ambiguous_retry_output_respects_patch_withdrawal(tmp_path, phase, replacement, valid):
     async def run():
@@ -2434,16 +2439,18 @@ def test_ambiguous_retry_output_respects_patch_withdrawal(tmp_path, phase, repla
             return {"option": "ok"}
 
         async def notify(event, **fields):
-            await session.notify("session/update", {"sessionId": "s", "update": {
+            message = {"method": "session/update", "params": {"sessionId": "s", "update": {
                 "sessionUpdate": event, "toolCallId": "t", **fields,
-            }})
+            }}}
+            # A credential can scrub the key itself, leaving no field to compare.
+            params = redact_payload(message, "params", None, "locations")
+            assert isinstance(params["update"], RedactedTool) == ("locations" in fields)
+            await session.notify("session/update", params)
 
         async def request(method, params, *, timeout):
             session.conn.prompt_number += 1
-            if session.conn.prompt_number == 1:
-                await notify("tool_call", kind="execute", rawInput={"command": "previous"})
-            else:
-                await notify("tool_call", **call)
+            await notify("tool_call", **call)
+            if session.conn.prompt_number == 2:
                 pending = asyncio.create_task(session.handle_request("session/request_permission", {
                     "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
                 }))
@@ -2452,7 +2459,9 @@ def test_ambiguous_retry_output_respects_patch_withdrawal(tmp_path, phase, repla
                     release.set()
                     grant = await pending
                     assert grant.still_allowed()
-                await notify("tool_call_update", rawOutput="unknown command", **replacement)
+                before = session.emit.await_count
+                await notify("tool_call_update", rawOutput="unknown action", **replacement)
+                assert session.emit.await_count == before
                 release.set()
                 if phase == "queued":
                     assert grant.still_allowed() == valid
@@ -2468,7 +2477,7 @@ def test_ambiguous_retry_output_respects_patch_withdrawal(tmp_path, phase, repla
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("source", ["current", "previous", "ambiguous", "changed"])
+@pytest.mark.parametrize("source", ["current", "previous", "ambiguous", "changed", "identical"])
 def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
@@ -2479,7 +2488,7 @@ def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
         grants = []
 
         async def emit(event):
-            if event.get("terminal", {}).get("command") == "new" and not grants:
+            if session.conn.prompt_number == 2 and event.get("terminal", {}).get("command") == "new" and not grants:
                 grant = await session.handle_request("session/request_permission", {
                     "sessionId": "s", "toolCall": {**call, "rawInput": {"command": "new"}},
                     "options": [{"kind": "allow_once", "optionId": "ok"}],
@@ -2492,7 +2501,7 @@ def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
 
         def write(data):
             number = json.loads(data)["id"]
-            command = "old" if number == 1 else "new"
+            command = "old" if number == 1 and source != "identical" else "new"
             send(method="session/update", params={"sessionId": "s", "update": {
                 "sessionUpdate": "tool_call", **call, "rawInput": {"command": command},
                 "_meta": {"terminal_info": {"terminal_id": command}},
@@ -2500,7 +2509,9 @@ def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
             if number == 2:
                 update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
                           "rawOutput": {"stdout": "done", "exitCode": 0}}
-                if source != "ambiguous":
+                if source == "identical":
+                    update["rawInput"] = {"command": "new"}
+                elif source != "ambiguous":
                     update["_meta"] = {"terminal_info": {"terminal_id": "old" if source == "previous" else "new"}}
                 if source == "changed":
                     update["rawInput"] = {"command": "different"}
@@ -2524,27 +2535,32 @@ def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
 
 @pytest.mark.parametrize("phase", ["pending", "queued"])
 @pytest.mark.parametrize("announced", [True, False], ids=["announced", "request_only"])
-@pytest.mark.parametrize("previous_kind, kind, late, same_command", [
-    ("execute", "read", False, False), ("execute", "execute", False, False),
-    ("read", "read", False, False), ("read", "read", True, False),
-    ("execute", "execute", False, True), ("execute", "execute", True, True),
+@pytest.mark.parametrize("variant, late", [
+    ("read_after_execute", False), ("execute", False),
+    ("read", False), ("read", True), ("same_command", False), ("same_command", True),
+    ("edit", False), ("edit", True), ("edit_update", True),
 ])
-def test_reused_id_failure_withdraws_only_the_matching_action(
-    tmp_path, phase, announced, previous_kind, kind, late, same_command,
-):
+def test_reused_id_failure_withdraws_only_the_matching_action(tmp_path, phase, announced, variant, late):
     async def run():
-        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        provider = "codex" if variant in ("edit", "edit_update") else "claude"
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.id, session.work, session.emit = "s", tmp_path, AsyncMock()
         stream = asyncio.StreamReader()
         replies = []
         processed = asyncio.Event()
-        previous = ({"kind": "read", "name": "Read", "rawInput": {"file_path": "earlier"}} if previous_kind == "read"
-                    else {"kind": "execute", "rawInput": {"command": "first"}})
-        action = ({"kind": "read", "name": "Read", "rawInput": {"file_path": "notes"}} if kind == "read"
-                  else {"kind": "execute", "name": "Bash", "rawInput": {"command": "second"}})
-        if same_command:
-            previous["rawInput"] = {"command": "same", "cwd": "old"}
-            action["rawInput"] = {"command": "same", "cwd": "new"}
+
+        def call(first):
+            if provider == "codex":
+                patch = {"type": "diff", "path": "notes", "newText": "1" if first else "2"}
+                return {"kind": "edit", "content": [patch]}
+            if variant == "read" or (variant == "read_after_execute" and not first):
+                return {"kind": "read", "name": "Read", "rawInput": {"file_path": "earlier" if first else "notes"}}
+            raw = {"command": "first" if first else "second"}
+            if variant == "same_command":
+                raw = {"command": "same", "cwd": "old" if first else "new"}
+            return {"kind": "execute", "name": "Bash", "rawInput": raw}
+
+        previous, action = call(True), call(False)
         failed = previous if late else action
 
         def send(**frame):
@@ -2569,8 +2585,12 @@ def test_reused_id_failure_withdraws_only_the_matching_action(
         def write(data):
             message = json.loads(data)
             if message["id"] == 1:
-                update("tool_call", status="in_progress", **previous)
-                if previous_kind == "execute":
+                if variant == "edit_update":
+                    update("tool_call", status="in_progress", kind="edit")
+                    update("tool_call_update", content=previous["content"])
+                else:
+                    update("tool_call", status="in_progress", **previous)
+                if previous["kind"] == "execute":
                     update("tool_call_update", status="completed", rawOutput={"exitCode": 0, "stdout": "ok"})
                 send(id=1, result={})
             elif message["id"] == 2:
@@ -2599,10 +2619,77 @@ def test_reused_id_failure_withdraws_only_the_matching_action(
             if late:
                 assert failure["id"] == "t"
             else:
-                assert failure["id"] != "t" and failure["kind"] == kind
-                old_status = "completed" if previous_kind == "execute" else "in_progress"
+                assert failure["id"] != "t" and failure["kind"] == action["kind"]
+                old_status = "completed" if previous["kind"] == "execute" else "in_progress"
                 assert session.tool_activity["t"]["outcome"] == old_status
             assert session.tool_activity[failure["id"]]["outcome"] == "failed"
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["prior_command", "prior_terminal", "current", "ambiguous", "redacted"])
+def test_reused_id_across_chat_turns_keeps_only_current_activity(tmp_path, source):
+    async def run():
+        (tmp_path / "workspace-proposals").mkdir()
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work, session.hello, session.steering = "s", tmp_path, {}, False
+        stream = asyncio.StreamReader()
+        replies = []
+
+        def send(**frame):
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n")
+
+        def update(event, **fields):
+            send(method="session/update", params={"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", **fields,
+            }})
+
+        def write(data):
+            message = json.loads(data)
+            number = message["id"]
+            if number == 91:
+                replies.append(message["result"]["outcome"]["outcome"])
+                if source != "current":
+                    update("tool_call_update", status="completed", rawInput={"command": "second"},
+                           rawOutput={"stdout": "second output", "exitCode": 0})
+                send(id=2, result={"stopReason": "end_turn"})
+                return
+            command = "first" if number == 1 else "second"
+            call = {"kind": "execute", "rawInput": {"command": command}}
+            update("tool_call", status="in_progress", _meta={"terminal_info": {"terminal_id": command}}, **call)
+            if number == 1:
+                send(id=1, result={"stopReason": "end_turn"})
+                return
+            send(method="session/request_permission", id=91, params={
+                "sessionId": "s", "toolCall": {"toolCallId": "t", **call},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+            marker = {
+                "prior_command": {"rawInput": {"command": "first"}},
+                "prior_terminal": {"_meta": {"terminal_exit": {"terminal_id": "first", "exit_code": 7}}},
+                "current": {"rawInput": {"command": "second"}},
+                "ambiguous": {},
+                "redacted": {"locations": [{"path": "unlisted"}]},
+            }[source]
+            update("tool_call_update", status="failed", rawOutput={"stdout": "failed output", "exitCode": 7}, **marker)
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, session.notify, session.handle, credential="locations")
+        try:
+            ask = AsyncMock(return_value={"option": "ok"})
+            for command in ("first", "second"):
+                emit = AsyncMock()
+                await asyncio.wait_for(session.turn(command, None, None, emit, ask, None, False), 3)
+            assert replies == ["cancelled" if source in ("current", "redacted") else "selected"]
+            events = [call.args[0] for call in emit.await_args_list]
+            tools = [event for event in events if event["type"] == "tool"]
+            assert [event["id"] for event in tools] == ["t", "t"]
+            assert tools[-1]["status"] == ("failed" if source == "current" else "completed")
+            assert tools[-1]["result"] == ("failed output" if source == "current" else "second output")
+            assert "first" not in str(tools)
         finally:
             stream.feed_eof()
             await conn.reader
