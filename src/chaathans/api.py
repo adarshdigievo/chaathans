@@ -338,7 +338,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         github_retry = role_watches.active_github_retry(db(), now())
         if request.headers.get("x-chaathans-view") == "summary":
             providers, pending = await host().summary_providers()
-            revision = JSONResponse([host().last_providers, pending, github_retry]).body
+            revision = JSONResponse([host().last_providers, pending, github_retry,
+                                     sorted(host().account_usage.unverified)]).body
             return poll(request, revision, lambda: workspace_state(providers, summary=True, github_retry=github_retry, providers_pending=pending))
         return workspace_state(await host().providers(), summary=False, github_retry=github_retry)
 

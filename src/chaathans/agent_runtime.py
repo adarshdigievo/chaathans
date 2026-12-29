@@ -184,7 +184,7 @@ def provider_status(provider):
     # UI discovery and several new sessions can arrive together. A file-backed
     # login lets us reuse the same verified account, CLI and adapter briefly.
     with _CODEX_SIGNIN_LOCK:
-        identity = allowance_identity(provider) if node() and os.name == "posix" else None
+        identity = allowance_identity(provider) if node() else None
         binding = catalog_profile(provider, executable(provider), identity)
         if (binding and binding == _CODEX_SIGNIN_CACHE.get("binding")
                 and time.monotonic() < _CODEX_SIGNIN_CACHE["expires"]):
@@ -227,6 +227,8 @@ def _provider_status(provider):
         try:
             command = [cli, *(["auth", "status", "--json"] if provider == "claude" else ["login", "status"])]
             probe = dict(cwd=tempfile.gettempdir(), env=env, capture_output=True, check=False)
+            if os.name == "nt":
+                probe["creationflags"] = subprocess.CREATE_NO_WINDOW
             try:
                 result = subprocess.run(command, timeout=6, **probe)
             except subprocess.TimeoutExpired:
@@ -312,7 +314,7 @@ def refresh_providers(*, disabled=()):
 
 
 def allowance_supported(provider):
-    return provider in ("copilot", "antigravity") and os.name in ("nt", "posix") or provider in ("claude", "codex") and os.name == "posix"
+    return os.name in ("nt", "posix") and provider in ("codex", "claude", "copilot", "antigravity")
 
 
 def account_tag(identity):
@@ -321,6 +323,8 @@ def account_tag(identity):
 
 def allowance_identity(provider, auth=None):
     """Opaque cache binding. Never open a credential file or return an account identifier."""
+    if os.name == "nt" and provider == "codex":
+        acp_allowance.recover_windows_probe()
     cli = executable(provider)
     if provider == "copilot":
         from .copilot_adapter import native_binary
@@ -335,7 +339,7 @@ def allowance_identity(provider, auth=None):
         if not selector:
             return None
         identity = ["github.com", selector["login"].casefold()]
-    elif provider == "codex" and os.name == "posix":
+    elif provider == "codex":
         # A changed login or rotated token invalidates observations. The CLI itself
         # checks the auth method before any account/rateLimits/read below.
         try:
@@ -344,12 +348,13 @@ def allowance_identity(provider, auth=None):
             identity = [str(path.absolute()), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns]
         except OSError:
             return None
-    elif provider == "claude" and os.name == "posix":
+    elif provider == "claude":
         try:
             if auth is None:
                 result = subprocess.run(
                     [cli, "auth", "status", "--json"], cwd=tempfile.gettempdir(),
                     env={**base_env(), "CLAUDE_CODE_SAFE_MODE": "1"}, capture_output=True, timeout=4,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
                 if result.returncode:
                     return None

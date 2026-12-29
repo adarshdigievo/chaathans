@@ -194,6 +194,7 @@ class Host:
             disabled = self.disabled_providers()
             kwargs = {"disabled":disabled} if self.runtime is agent_runtime and disabled else {}
             rows = [dict(row) for row in await asyncio.to_thread(probe, **kwargs)]
+            await self.account_usage.reconcile_windows_accounts(rows)
             for row in rows:
                 provider_signin.annotate(self.store, row)
                 profile = row.pop("_catalog_profile", None)
@@ -582,6 +583,7 @@ class Host:
         with self.store.transaction():
             self.store.set_setting("allowances", {**current, provider: event})
             self.store.set_setting("allowance_bindings", {**bindings, provider: identity})
+        self.account_usage.unverified.discard(provider)
 
     def refresh_allowances(self, projects):
         lookup = getattr(self.runtime, "provider_allowance", None)
