@@ -151,6 +151,8 @@ class Host:
         self.desktop_terminal = DesktopTerminal(previews=self.previews)
         self.watches = Watches(store, on_checked=self.morning_digest, providers=self.providers)
         self.active = {}
+        self.reply_previews = {}
+        self.reply_preview_revision = 0
         self.cancel_events = {}
         self.steer_callbacks = {}
         self.questions = {}
@@ -1111,6 +1113,12 @@ class Host:
         value = self.store.get("chat", identifier)
         messages = [elicitation.public_answer(m) if m.get("mode") == "answer" else m
                     for m in self.store.items("message", chat_id=identifier)]
+        # A buffered reply is display-only. Never put its provisional text
+        # in search, prompt history, or the durable run event stream.
+        if self.reply_previews:
+            previews = {m["id"]: m for m in self.reply_previews.values() if m["chat_id"] == identifier}
+            messages = [previews.pop(m["id"], m) for m in messages]
+            messages.extend(previews.values())
         for message in messages:
             mark_unknown_message_time(value, message)
             proposal = message.get("proposal") or {}
@@ -2296,6 +2304,20 @@ class Host:
                 check_window()
                 nonlocal reply, progress_after_reply, suggested_title, visual
                 kind = event.get("type")
+                if kind == "delta" and event.get("_retry_preview"):
+                    if run["provider"] == "copilot":
+                        target = native_replies.get(event["message_id"])
+                        if not target and not native_replies and not progress_after_reply:
+                            target = reply
+                        stamp = now()
+                        target = target or {"id": "stream-" + identifier, "role": "assistant", "content": "",
+                                            "chat_id": run["chat_id"], "run_id": identifier, "created_at": stamp}
+                        self.reply_previews[identifier] = {**target, "content": target["content"] + event["text"],
+                                                           "updated_at": stamp}
+                        self.reply_preview_revision += 1
+                    return
+                if kind == "delta":
+                    self.reply_previews.pop(identifier, None)
                 if kind == "show_visual":
                     if not extensions.get("dynamic_chat_ui") or not self.saved_preferences()["dynamic_chat_ui"]:
                         return {"error": "Visuals are unavailable in this turn. Answer in text."}
@@ -2743,7 +2765,13 @@ class Host:
                                  title_seed_run_id=initial["id"] if attempts else run["id"], touch=False)
             async def writer_event(event):
                 if event.get("type") == "delta" and event.get("text"):
-                    for public in review_decision.deltas(event):
+                    # A preview must neither consume a pending marker nor
+                    # request a review before the actual deltas arrive.
+                    decision = review_decision
+                    if event.get("_retry_preview"):
+                        decision = reviewers.ReviewDecision(identifier)
+                        decision.pending = review_decision.pending.copy()
+                    for public in decision.deltas(event):
                         await emit(public)
                     return
                 if event.get("type") in {"tool", "reasoning"} and None in review_decision.pending:
@@ -2950,6 +2978,8 @@ class Host:
                 **({"stop_reason": "provider_error"} if isinstance(exc, AgentResponseError) else {}),
             )
         finally:
+            if self.reply_previews.pop(identifier, None):
+                self.reply_preview_revision += 1
             await worker_commands.close()
             self.deferred_questions.discard(identifier)
             self.cancel_events.pop(identifier, None)

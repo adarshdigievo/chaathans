@@ -246,10 +246,9 @@ class StreamingFence:
         return copy(self).feed(text, stop_at_close=True)
 
     def completes_opening(self, text):
-        # A frame can finish a split opener and include the whole example.
-        # Validate the first line before looking for a matching closer.
-        if (self.invalid or self.tail or self.width not in (1, 2)
-                or not text.startswith(self.marker * (3 - self.width))):
+        # A split can occur anywhere in the indentation, list prefix or
+        # marker. Let the same parser validate the rest of the opening line.
+        if self.invalid or self.tail or not (self.prefix or self.marker):
             return False
         line = re.match(r"[^\r\n]*[\r\n]", text)
         if not line:

@@ -1,5 +1,6 @@
 """Replay Copilot's unlabelled retry frames through the session and the host."""
 
+import asyncio
 import json
 from contextlib import closing
 from pathlib import Path
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from test_core_api import Runtime, client, eventually, post
 
-from chaathans import message_search
+from chaathans import continuity, copilot_history, message_search
 from chaathans.agent_runtime import Session
 from chaathans.store import Store, now
 
@@ -74,7 +75,76 @@ def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path)
         assert [m["preview"] for m in http.get("/api/responses/recent").json()] == ["Recovered."]
 
 
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+def test_delayed_tagged_reply_is_live_only_until_the_stream_is_classified(tmp_path, monkeypatch, outcome):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+
+    class Delayed(CopilotRuntime):
+        stage = 0
+
+        async def run_agent(self, *, emit, cancel, **kwargs):
+            session = Session("copilot", tmp_path, tmp_path, False, False, {})
+            session.id, session.emit = "fixture", emit
+
+            async def send(text, mid=None):
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text},
+                }})
+
+            async def request(*args, **kwargs):
+                await send("I")
+                for index, text in enumerate([" can", " help."], 1):
+                    await send(text, "answer")
+                    await session.retry_timer
+                    self.stage = index
+                    while (self.release or 0) < index and not cancel.is_set():
+                        await asyncio.sleep(0.01)
+                if outcome == "failure":
+                    await send(NOTICE[1:])
+                    await send(FAILURE.replace("Bad Gateway", "private"))
+                if outcome == "cancel":
+                    raise asyncio.CancelledError()
+                return {"stopReason": "end_turn"}
+
+            session.conn = SimpleNamespace(request=request, prompt_open=True)
+            await session.request_prompt([])
+            return {"text": "".join(session.text), "session_id": session.id, "stop_reason": "end_turn"}
+
+    runtime = Delayed()
+    with client(tmp_path, runtime) as http:
+        chat = post(http, "/chats", {"provider": "copilot"})["id"]
+        other = post(http, "/chats", {"provider": "copilot"})["id"]
+        run = post(http, f"/chats/{chat}/messages", {"content": "Check"})["run"]["id"]
+        store = http.app.state.host.store
+        headers = {"x-chaathans-view": "summary"}
+        try:
+            for index, expected in enumerate([" can", " can help."], 1):
+                eventually(lambda: runtime.stage == index)
+                view = http.get("/api/chats/" + chat, headers=headers)
+                assert view.status_code == 200
+                headers["if-none-match"] = view.headers["etag"]
+                assert [m["content"] for m in view.json()["messages"] if m["role"] == "assistant"] == [expected]
+                assert not http.get("/api/chats/" + other).json()["messages"]
+                assert not any(m["role"] == "assistant" for m in store.items("message", run_id=run))
+                assert not any(e["type"] == "delta" for e in store.events(run))
+                runtime.release = index
+        finally:
+            runtime.release = 2
+        eventually(lambda: store.get("run", run).get("finished_at"))
+        assert store.get("run", run)["status"] == {"success": "completed", "failure": "failed", "cancel": "cancelled"}[outcome]
+        saved = store.items("message", chat_id=chat)
+        assert http.get("/api/chats/" + chat).json()["messages"] == saved
+        assert [m["content"] for m in saved if m["role"] == "assistant" and m.get("first_event_seq")] == [
+            "I can help." if outcome == "success" else " can help."]
+        assert not any(e.get("_retry_preview") for e in store.events(run))
+        assert "private" not in str(saved)
+
+
 def save_legacy_turn(store, frames=FRAMES, *, provider="copilot", named=False, imported=False, previous=False):
+    # Simulate a workspace last opened by a host predating the repair.
+    store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
     chat = store.add("chat", title="Check the report")
     content = "".join(frames)
     run = store.add("run", chat_id=chat["id"], origin="watch", provider=provider, status="completed",
@@ -96,6 +166,27 @@ def save_legacy_turn(store, frames=FRAMES, *, provider="copilot", named=False, i
                         first_event_seq=first, content=content, imported=imported)
     store.event(run["id"], {"type": "status", "status": "completed", "text": run["summary"]})
     return store.update("run", run["id"], final_message_id=message["id"]), message
+
+
+def test_retry_backfill_is_atomic_and_skips_completed_workspaces(tmp_path, monkeypatch):
+    with closing(Store(tmp_path)) as store:
+        run, _ = save_legacy_turn(store)
+        with monkeypatch.context() as patch:
+            def interrupted(*args):
+                raise RuntimeError("Interrupted during repair")
+
+            patch.setattr(copilot_history, "_remove_failed_context", interrupted)
+            with pytest.raises(RuntimeError, match="Interrupted during repair"):
+                copilot_history.repair_retry_failures(store)
+        assert store.get("run", run["id"]) == run
+
+    with closing(Store(tmp_path)) as store:
+        assert store.get("run", run["id"])["status"] == "failed"
+    with closing(Store(tmp_path)) as store:
+        statements = []
+        store.db.set_trace_callback(statements.append)
+        copilot_history.repair_retry_failures(store)
+        assert not any("BEGIN" in sql or "FROM objects" in sql for sql in statements)
 
 
 @pytest.mark.parametrize("portable", [False, True])
@@ -459,7 +550,25 @@ def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_p
         assert any(row["id"] == draft["id"] for row in store.recent_responses())
         retry = post(http, f"/runs/{job['id']}/retry")["run"]
         assert retry["id"] == job["id"] and not retry.get("stop_reason")
+        assert not retry.get("final_message_id")
+        assert store.get("message", failed["final_message_id"])["mode"] == "run_failure"
         http.portal.call(finish, retry)
         assert store.get("run", job["id"])["status"] == "completed"
         assert store.get("chat", chat)["latest_result_id"] == job["id"]
         assert [row["preview"] for row in store.recent_responses()] == ["Recovered."]
+
+
+def test_recovered_schedule_context_omits_failure_notices_but_keeps_transcript(tmp_path):
+    with closing(Store(tmp_path)) as store:
+        chat = store.add("chat", title="Daily report")["id"]
+        report = store.add("run", origin="watch", chat_id=chat, schedule_owner_chat_id=chat,
+                           status="completed", assignment="Daily report")
+        failure = store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
+                            mode="run_failure", content="Retry this turn.")
+        store.add("message", chat_id=chat, run_id=report["id"], role="assistant", content="Recovered.")
+        followup = store.add("run", origin="user", chat_id=chat, message_id="question")
+        context = continuity.schedule_context(store, chat, None)
+        turns = continuity.excerpts(store, followup, None, None)
+        assert ([m["content"] for m in context], [m["text"] for m in turns[0]["messages"]]) == (
+            ["Recovered."], ["Recovered."])
+        assert store.get("message", failure["id"]) == failure

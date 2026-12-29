@@ -4,6 +4,8 @@ import json
 
 from .copilot_adapter import RETRY_NOTICE, response_failure
 
+RETRY_REPAIR = "migration:copilot-retry-failures-v1"
+
 
 def _recorded_failure(store, run_id, first, content, watch_kind):
     # Scheduled retries reuse a run ID. Only the latest attempt can own
@@ -112,6 +114,11 @@ def _remove_failed_context(store, message_ids):
 def repair_retry_failures(store):
     from .store import now
 
+    # Store already owns the workspace lock. Avoid taking a SQLite writer
+    # lock or scanning history once this database has been repaired.
+    if store.setting(RETRY_REPAIR, False):
+        return
+
     # A message alone could be a quoted log. Require the original untagged
     # frames, the unchanged final message and its matching completion event.
     with store.transaction():
@@ -191,3 +198,4 @@ def repair_retry_failures(store):
         # The original may itself have needed repair in this transaction.
         for revision in revisions:
             _restore_result(store, revision)
+        store.set_setting(RETRY_REPAIR, True)

@@ -13,6 +13,7 @@ def schedule_context(store, chat_id, created_after_seq):
         WHERE m.kind='message' AND json_extract(m.data,'$.chat_id')=?
           AND json_extract(m.data,'$.role') IN ('user','assistant')
           AND json_extract(m.data,'$.mode') IS NOT 'answer'
+          AND json_extract(m.data,'$.mode') IS NOT 'run_failure'
           AND (r.id IS NULL OR json_extract(r.data,'$.status')='completed')
           AND m.seq <= ? ORDER BY m.seq DESC LIMIT 6
     """
@@ -60,7 +61,7 @@ def excerpts(store, run, binding, resume_id):
             if (
                 message.get("chat_id") != run["chat_id"]
                 or message["role"] not in ("user", "assistant")
-                or message.get("mode") == "answer"
+                or message.get("mode") in ("answer", "run_failure")
             ):
                 continue
             source = message.get("content") or ""

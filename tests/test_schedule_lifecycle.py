@@ -252,7 +252,9 @@ def test_project_schedule_retry_requires_its_current_report_chat(tmp_path, monke
         watch = post(http, "/watches", {"project_id": owner["id"], "kind": "schedule", "prompt": "Project report",
                                         "cron": "0 9 * * 1", "timezone": "UTC"})
         job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
-        store.update("run", job["id"], status="failed")
+        notice = store.add("message", role="assistant", chat_id=job["chat_id"], run_id=job["id"],
+                           mode="run_failure", content="Prior report failed.")
+        store.update("run", job["id"], status="failed", final_message_id=notice["id"])
         if case == "moved":
             store.update("chat", job["chat_id"], project_id=None)
         elif case == "legacy":
@@ -267,6 +269,11 @@ def test_project_schedule_retry_requires_its_current_report_chat(tmp_path, monke
         response = http.post(f"/api/runs/{job['id']}/retry")
         if case in {"restored", "legacy"}:
             assert response.status_code == 200 and response.json()["run"]["id"] == job["id"]
+            assert not response.json()["run"].get("final_message_id")
+            host.finish(response.json()["run"], "failed", "Failed again.")
+            assert store.get("run", job["id"]).get("final_message_id") != notice["id"]
+            assert store.get("message", notice["id"]) == notice
         else:
             assert response.status_code == 409
             assert store.get("run", job["id"])["status"] == "failed"
+            assert store.get("run", job["id"])["final_message_id"] == notice["id"]

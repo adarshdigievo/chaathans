@@ -1358,6 +1358,59 @@ def test_split_fence_opener_keeps_text_after_quoted_diagnostic(tmp_path, marker,
     assert "private" not in str(events)
 
 
+@pytest.mark.parametrize("prefix,indent,marker", [
+    ("", "", "~~~"),
+    ("1. ", "   ", "~~~"),
+    ("123. ", "     ", "~~~"),
+    ("   12) ", "       ", "````"),
+    ("    ", "    ", "```"),
+    ("> - ", ">   ", "~~~~"),
+])
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("prior", [False, True])
+def test_retry_after_each_split_of_a_fence_opener(tmp_path, prefix, indent, marker, separator, prior):
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+    opener = prefix + marker + "text"
+    quoted = separator.join([opener, indent + "Error: Execution failed: example", indent + marker, ""])
+
+    async def attempt(cut, tail):
+        session = Session("copilot", tmp_path, tmp_path, True, False, {})
+        session.id = "qa"
+        events = []
+
+        async def emit(event):
+            events.append(event)
+
+        async def request(*args, **kwargs):
+            chunks = [quoted[:cut], quoted[cut:] + tail]
+            for chunk in ([notice] if prior else []) + chunks:
+                await session.notify("session/update", {"sessionId": session.id, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk},
+                }})
+            return {"stopReason": "end_turn"}
+
+        session.emit = emit
+        session.conn = SimpleNamespace(request=request, prompt_open=True)
+        if tail == "Done":
+            await session.request_prompt([])
+            assert "".join(session.text) == quoted + tail
+        else:
+            with pytest.raises(AgentError, match="HTTP 502"):
+                await session.request_prompt([])
+            assert "".join(session.text).rstrip() == quoted.rstrip()
+            assert "private" not in str(events)
+
+    async def run():
+        # Leave part of the opening line with the example. A frame starting
+        # with the diagnostic itself is a separate provider failure.
+        for cut in range(len(opener)):
+            await attempt(cut, notice + separator + failure)
+            await attempt(cut, "Done")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("prefix", ["", "\n", "\r\n"])
 @pytest.mark.parametrize("mode", ["alone", "notice", "leading_newline", "with_closer", "split_header", "split_closer"])
 @pytest.mark.parametrize("error", ["Error: Execution failed: private",
@@ -1814,6 +1867,53 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
     assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": [],
                       "error": [], "bundled": ["Clean answer"]}[case]
     assert "private" not in str(events)
+
+
+@pytest.mark.parametrize("outcome", ["prose", "notice", "failure", "prior"])
+def test_ambiguous_prefix_streams_only_current_tagged_reply(tmp_path, monkeypatch, outcome):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    if outcome == "prior":
+        session.prior_message_ids.add("tag")
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, mid=None):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text},
+        }})
+
+    async def request(*args, **kwargs):
+        await send("I" if outcome in ("prose", "notice") else "Err")
+        await send(" can", "tag")
+        await session.retry_timer
+        if outcome == "prior":
+            assert not events
+        else:
+            assert [(e["type"], e["text"]) for e in events] == [("delta", " can")]
+            await send(" help.", "tag")
+            await session.retry_timer
+            assert events[-1]["text"] == " can help."
+        if outcome == "notice":
+            await send("nfo: Request failed due to a transient API error. Retrying...")
+        elif outcome in ("failure", "prior"):
+            await send("or: Execution failed: private")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if outcome in ("failure", "prior"):
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events)
+    assert "".join(session.text) == {"prose": "I can help.", "prior": ""}.get(outcome, " can help.")
 
 
 @pytest.mark.parametrize("prefix", ["I", "In", "E", "Error", " Info"])

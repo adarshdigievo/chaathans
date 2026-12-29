@@ -756,7 +756,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.get("/api/chats/{identifier}")
     async def chat(identifier: str, request: Request):
         if request.headers.get("x-chaathans-view") == "summary":
-            return poll(request, None, lambda: host().chat(identifier, summary=True))
+            return poll(request, host().reply_preview_revision, lambda: host().chat(identifier, summary=True))
         return host().chat(identifier)
 
     @app.get("/api/chats/{identifier}/task-files")
@@ -1049,7 +1049,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 status="queued",
                 stop_requested=False,
                 # This is still the original scheduled report for unread/result tracking.
-                **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None}
+                **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None, "final_message_id": None}
                    if run.get("watch_kind") == "schedule" else {}),
                 **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
                 started_at=None,

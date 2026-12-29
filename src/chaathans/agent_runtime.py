@@ -1845,6 +1845,17 @@ class Session:
                             await self.emit(delta)
                         else:
                             self.retry_deltas.append(item)
+                    # A tagged stream can continue until end_turn. Preview
+                    # only that reply while the earlier untagged text is
+                    # ambiguous. Commit the ordered deltas once classified.
+                    if self.retry_deltas:
+                        tag = self.retry_deltas[-1][1]
+                        if (tag and tag not in self.prior_message_ids
+                                and all(mid == tag for _, mid, _ in self.retry_deltas)):
+                            preview = "".join(delta for _, _, delta in self.retry_deltas)
+                            if preview.strip():
+                                await self.emit({"type": "delta", "message_id": tag, "text": preview,
+                                                 "_retry_preview": True})
                     return
                 # Publishing changes message_texts. Capture whether the
                 # reply was new while its original ID is still observable.
@@ -2409,6 +2420,14 @@ class Session:
                     await self.emit({"type": "notice", "text": text.strip()})
                     return
                 if self.provider == "copilot" and not message_id:
+                    # After a retry, leading whitespace may still be held
+                    # outside the answer. Count it when matching the opening
+                    # and closing lines of an indented or list example.
+                    if not self.retry_deltas and (indent := self.retry_indents.get(None)):
+                        opening = copilot_adapter.StreamingFence()
+                        opening.feed(indent)
+                        if opening.completes_opening(text):
+                            text = self.retry_indents.pop(None) + text
                     # A separate untagged error always stays private. Only an
                     # embedded line can still be part of a quoted example.
                     quote = ""
