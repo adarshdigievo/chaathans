@@ -921,7 +921,7 @@ def test_new_chat_grant_checks_committed_runtime_config(repo, tmp_path):
         assert chat["permission_mode"] == "full"
         assert not (Path(chat["worktree"]["path"]) / ".codex").exists()
         git(repo, "add", ".codex/config.toml")
-        git(repo, "commit", "-m", "fixture runtime config")
+        git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "fixture runtime config")
         config.unlink()
         assert http.post(path + "/check-permissions", json=grant).status_code == 409
         assert http.post("/api/chats", json=request).status_code == 409

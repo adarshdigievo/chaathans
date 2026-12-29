@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { startProjectShell } = require('./project-shell.cjs');
 
 const lockfiles = [
   ['npm', 'package-lock.json'], ['npm', 'npm-shrinkwrap.json'], ['pnpm', 'pnpm-lock.yaml'],
@@ -65,12 +66,9 @@ async function startProjectDevShell(shells, projectId, directory, revision, cols
     return script.command;
   }
   await reviewed();
-  // open rejects when a live project shell already exists. Only close the ID we actually opened.
-  const session = await shells.open(directory, cols, rows);
+  const session = await startProjectShell(shells, directory, cols, rows, checkout);
   try {
-    // The branch can change while the PTY starts even if package.json
-    // stays identical. Recheck the script and window after the host replies.
-    if (checkout && await checkout() !== directory) throw new Error('The chat checkout changed. Reopen the chat.');
+    // Recheck the script and window after the host verifies the checkout.
     const command = await reviewed();
     await shells.write(session.id, {type:'input', data:command + '\r'});
     return session;

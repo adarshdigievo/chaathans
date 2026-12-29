@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { projectDevScript, startProjectDevShell } = require('../app/project-dev-script.cjs');
-const { projectShells } = require('../app/project-shell.cjs');
+const { projectShells, startProjectShell } = require('../app/project-shell.cjs');
 
 async function project(t) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'Chaathans dev review ')));
@@ -58,6 +58,24 @@ test('a stale or cross-project review sends no input and a live project terminal
   },close:id=>closed.push(id)};
   await assert.rejects(startProjectDevShell(race,'a',dir,revision,80,24,current),/changed/);
   assert.deepEqual(closed,['new-session']);
+});
+
+test('interactive chat shells close on a changed or unavailable checkout before returning the session', async t => {
+  const dir = await project(t);
+  const closed = [];
+  const shells = {
+    open: async (folder, cols, rows) => {
+      assert.deepEqual([folder, cols, rows], [dir, 80, 24]);
+      return {id:'fresh'};
+    },
+    close: async id => closed.push(id),
+  };
+  const start = checkout => startProjectShell(shells,dir,80,24,checkout);
+  await assert.rejects(start(async () => dir + '-other'), /checkout changed/);
+  await assert.rejects(start(async () => { throw Error('branch changed'); }), /branch changed/);
+  assert.equal((await start(async () => dir)).id,'fresh');
+  assert.equal((await start()).id,'fresh');
+  assert.deepEqual(closed,['fresh','fresh']);
 });
 
 test('a chat checkout is verified again after terminal startup before any script input', async t => {

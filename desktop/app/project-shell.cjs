@@ -40,6 +40,19 @@ async function openSystemTerminal(directory) {
   throw new Error('No system terminal was found. Use Start shell to work inside Chaathans.');
 }
 
+async function startProjectShell(shells, directory, cols, rows, checkout) {
+  // A chat can move or change branches while the PTY starts. Only close the
+  // session we opened, never a pre-existing terminal that caused open to fail.
+  const session = await shells.open(directory, cols, rows);
+  try {
+    if (checkout && await checkout() !== directory) throw new Error('The chat checkout changed. Reopen the chat.');
+    return session;
+  } catch (error) {
+    await shells.close(session.id);
+    throw error;
+  }
+}
+
 function projectShells(executable, prefix, env) {
   const workerEnv = shellEnvironment(env);
   const args = prefix[0] === '-m' ? ['-I', ...prefix] : prefix;
@@ -240,4 +253,4 @@ function projectShells(executable, prefix, env) {
   return { open, openAction, openAgent, read, write, close, detach, stopAgent, busy, pauseStarts };
 }
 
-module.exports = { projectShells, openSystemTerminal };
+module.exports = { projectShells, startProjectShell, openSystemTerminal };

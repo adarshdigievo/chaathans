@@ -6,7 +6,7 @@ const path = require('node:path');
 const { desktopNotices } = require('./notifications.cjs');
 const { chimePlayer, desktopSounds } = require('./notification-sounds.cjs');
 const { windowsDataDirectory, migrateWindowsData, hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
-const { projectShells, openSystemTerminal } = require('./project-shell.cjs');
+const { projectShells, startProjectShell, openSystemTerminal } = require('./project-shell.cjs');
 const { projectDevScript, startProjectDevShell } = require('./project-dev-script.cjs');
 const { websiteBrowser } = require('./website-browser.cjs');
 const { appshots } = require('./appshots.cjs');
@@ -393,7 +393,11 @@ async function setup() {
     if (generation !== shellGeneration) throw new Error('The workspace window has closed.');
     return project.path;
   }
-  trustedHandler('shell:start', async (id, cols, rows, chatId) => shells.open(await projectFolder(id, chatId), cols, rows));
+  trustedHandler('shell:start', async (id, cols, rows, chatId) => {
+    const directory = await projectFolder(id, chatId);
+    const checkout = chatId ? () => projectFolder(id, chatId) : undefined;
+    return startProjectShell(shells, directory, cols, rows, checkout);
+  });
   trustedHandler('shell:dev-script', async (id, chatId) => projectDevScript(id, await projectFolder(id, chatId)));
   trustedHandler('shell:start-dev', async (id, revision, cols, rows, chatId) => {
     const generation = shellGeneration;
