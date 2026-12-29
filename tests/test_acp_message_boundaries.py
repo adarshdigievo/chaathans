@@ -956,8 +956,9 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
     assert "".join(session.text) == ("Partial answer" if order == "prose" else "")
 
 
-@pytest.mark.parametrize("ending", ["\n", "\r\n"])
-def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_path, ending):
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("indent", ["", "  ", "\t", " \t "])
+def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_path, ending, indent):
     notice = "Info: Request failed due to a transient API error. Retrying..."
     error = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
 
@@ -970,7 +971,7 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
             events.append(event)
 
         async def request(*args, **kwargs):
-            for text in ("Partial answer" + ending + first, last, *more):
+            for text in ("Partial answer" + ending + indent + first, last, *more):
                 await session.notify("session/update", {"sessionId": session.id, "update": {
                     "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
                 }})
@@ -996,8 +997,10 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
         await attempt("Inf", notice[3:], "After", ending + "After")
         await attempt("Inf", notice[3:], "After", ending, "After")
         await attempt(notice, "After", "After")
-        await attempt("I", " agree.", "I agree.")
-        await attempt("Info: ", "Example", "Info: Example")
+        await attempt(notice, error, None)
+        await attempt(notice + ending + indent + error, "", None)
+        await attempt("I", " agree.", indent + "I agree.")
+        await attempt("Info: ", "Example", indent + "Info: Example")
 
     asyncio.run(exercise())
 
@@ -1267,6 +1270,8 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 @pytest.mark.parametrize("mode", ["alone", "notice", "leading_newline", "with_closer", "split_header", "split_closer"])
 @pytest.mark.parametrize("error", ["Error: Execution failed: private",
                                    "Error: Failed to get response from the AI model; retried 5 times",
+                                     "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private\nE",
+                                     "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private\nError: Execution failed: more",
                                    "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"])
 def test_separate_provider_error_wins_over_a_later_closing_fence(tmp_path, prefix, mode, error):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -2163,6 +2168,7 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     (r"Escaped \` and `stderr: ", "`."),
     (r"Even backslashes \\`stderr: ", "`."),
     ("After `one` and `two`: ", ""),
+    ("> ", "\n"), ("  > > ", "\n"), ("    ", "\n"), ("\t", "\n"),
     ("After ``one ` tick``: ", ""),
     (r"After `one` and an escaped \`: ", ""),
 ])

@@ -379,6 +379,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         data["allowances"] = {} if providers_pending else host().account_usage.for_state(providers)
         data["chats"].sort(key=chat_lifecycle.activity_order, reverse=True)
         runs = db().run_summaries() if summary else db().items("run")
+        # Summary responses omit assignments. Compare only stopped reports for
+        # the current occurrence and expose their IDs, never the saved prompt.
+        schedules.add_retryable_reports(db(), data["watches"], runs, summary=summary)
         data["runs"] = [elicitation.public_run(run) for run in reversed(runs)]
         return data
 
@@ -1027,7 +1030,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             project = db().get("project", run["project_id"]) if run.get("project_id") else {}
             chat = db().get("chat", run["chat_id"]) if run.get("schedule_owner_chat_id") else {}
             if run.get("watch_kind") == "schedule":
-                schedule = schedules.current_report_watch(db(), run)
+                schedule = schedules.current_report_watch(db(), run, retry=True)
                 if not schedule:
                     raise Problem(409, "Only the current scheduled report can be retried.")
                 if not run.get("requested_schedule") and not orchestration.watch_enabled(schedule, project, host().preferences()):
@@ -1043,7 +1046,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 status="queued",
                 stop_requested=False,
                 # This is still the original scheduled report for unread/result tracking.
-                **({"owner_retried": True, "stop_reason": None} if run.get("watch_kind") == "schedule" else {}),
+                **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None}
+                   if run.get("watch_kind") == "schedule" else {}),
                 **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
                 started_at=None,
                 finished_at=None,

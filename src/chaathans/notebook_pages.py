@@ -263,11 +263,13 @@ def scheduled_destination(store, run):
     return target, watch
 
 
-def deliver(store, run):
+def deliver(store, run, *, superseded=False):
     """Store the result and its receipt in the same transaction as a successful run."""
     if not run.get("notebook_target"):
         return
     try:
+        if superseded:
+            raise Problem(409, "The schedule changed before this retry finished. The result is available in the run.")
         sensor = store.get("run", run["source_run_id"])
         if sensor.get("watch_id") != run.get("watch_id") or sensor.get("project_id") != run.get("project_id"):
             raise Problem(409, "The source run does not match this schedule.")

@@ -1900,9 +1900,9 @@ class Session:
                             text = joined
                 quoted = bool(self.retry_fence and self.retry_fence.quoted and not self.after_progress
                               and not self.pending_retry_error)
-                inline = (self.retry_fence and not self.after_progress and not self.pending_retry_error
-                          and self.retry_fence.inline)
-                if (quoted or inline) and not named:
+                example = (self.retry_fence and not self.after_progress and not self.pending_retry_error
+                           and (self.retry_fence.inline or self.retry_fence.quoted_line))
+                if (quoted or example) and not named:
                     from . import copilot_adapter
                     # A plan or tool result can be replayed in order without
                     # interrupting character-by-character code examples.
@@ -2049,8 +2049,8 @@ class Session:
                 continuing_message = named and self.continues_message(message_id)
                 # A retry notice can end exactly at the frame boundary.
                 # The next frame may supply the separator we held for it.
-                if (not named and self.retry_indents.get(None) in ("\n", "\r\n")
-                        and text.startswith(("\n", "\r\n"))):
+                if (not named and self.retry_indents.get(None) in ("\n", "\r\n", "\r")
+                        and text.startswith(("\n", "\r"))):
                     self.retry_indents.pop(None)
                 if ((self.copilot_retrying or self.pending_retry_error is not None)
                         and not text.strip() and not continuing_message):
@@ -2118,7 +2118,11 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
-                    if split := copilot_adapter.embedded_retry_failure(text, retrying=self.copilot_retrying or quoted_notice):
+                    # A separate diagnostic already owns its entire frame.
+                    # Its private detail can itself contain an error line.
+                    separate = quoted and copilot_adapter.diagnostic_header(text.lstrip())
+                    if not separate and (split := copilot_adapter.embedded_retry_failure(
+                            text, retrying=self.copilot_retrying or quoted_notice)):
                         partial, newline, text = split
                         if partial.strip():
                             await self.replay_retry_chunks(partial)

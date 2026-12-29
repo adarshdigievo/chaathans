@@ -889,6 +889,7 @@ export function RunDetails({
     data?.runs.find(source => source.id === schedule.last_run_id && source.watch_id === schedule.id &&
       (source.project_id ?? null) === (schedule.project_id ?? null))?.chat_id);
   const canRetrySchedule = r.watch_kind === "schedule" && r.source_run_id && schedule &&
+    schedule.retryable_report_ids?.includes(r.id) &&
     schedule.last_run_id === r.source_run_id && (schedule.project_id ?? null) === (r.project_id ?? null) &&
     (schedule.chat_id ?? null) === (r.schedule_owner_chat_id ?? null) &&
     reportChat && !reportChat.archived && reportChat.id === reportChatId &&

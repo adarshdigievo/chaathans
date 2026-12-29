@@ -450,6 +450,7 @@ export interface TranscriptNotice {
 }
 export type NotebookTarget = { extension_id: string; page_id: string };
 export interface Watch {
+  retryable_report_ids?: string[];
   follows_project_role?: boolean;
   role_retired?: boolean;
   web_research?: boolean | null;

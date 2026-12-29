@@ -1785,10 +1785,11 @@ class Host:
             # transcript without overwriting the newer report or unread state.
             current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
                               or bool(schedules.current_report_watch(store, finished)))
-            # An unsuccessful revision also has a Recent Responses entry.
-            if not current_result and finished.get("revision_of") and status in {"completed", "failed", "blocked", "interrupted"}:
+            # Neither revisions nor retries should resurface a superseded report in Recent Responses.
+            if (not current_result and (finished.get("revision_of") or finished.get("owner_retried"))
+                    and status in {"completed", "failed", "blocked", "interrupted"}):
                 finished = store.update("run", run["id"], touch=False,
-                                        proactive_outdated="The schedule changed while this revision was running.")
+                                        proactive_outdated="The schedule changed while this report was running.")
             review_report_saved = details.get("review_outcome") in {"unavailable", "unconfirmed"} and details.get("final_message_id")
             if status != "completed" and not review_report_saved:
                 notice = store.add(
@@ -1820,7 +1821,8 @@ class Host:
             store.event(run["id"], {"type": "status", "status": status, "text": summary})
             if finished.get("experiment"):
                 finished = experiment_results.finish(store, finished)
-            if finished.get("schedule_owner_chat_id") and not finished.get("tonight_id") and not finished.get("revision_of"):
+            if (finished.get("schedule_owner_chat_id") and not finished.get("tonight_id") and not finished.get("revision_of")
+                    and (current_result or not finished.get("owner_retried"))):
                 store.db.execute("""
                     UPDATE objects SET data=json_set(data,'$.last_status',?, '$.updated_at',?)
                     WHERE kind='watch' AND id=? AND json_extract(data,'$.last_run_id')=?
@@ -1846,7 +1848,7 @@ class Host:
                     finding = finding_completed(store, finished)
                 if finished.get("notebook_target"):
                     from .notebook_pages import deliver
-                    deliver(store, finished)
+                    deliver(store, finished, superseded=bool(finished.get("owner_retried") and not current_result))
             if status == "completed" and finished.get("session_id") and not finished.get("review_of"):
                 digest = orchestration.review_input(store, finished)
                 finished = store.update("run", finished["id"], review_digest=digest)

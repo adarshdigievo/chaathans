@@ -137,6 +137,45 @@ def test_schedule_retirement_respects_checks_active_runs_legacy_chats_and_user_f
         assert http.delete("/api/watches/"+identifier).is_success
 
 
+@pytest.mark.parametrize("stage", ["enqueue", "queued", "running"])
+@pytest.mark.parametrize("edit", [{"prompt": "New report"}, {"web_research": False}])
+def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        chat = post(http, "/chats")
+        watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1", "web_research": True})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        store.update("run", job["id"], status="failed", manual_trigger=False)
+        retry = f"/api/runs/{job['id']}/retry"
+        if stage == "enqueue":
+            state = http.get("/api/state", headers={"x-chaathans-view": "summary"}).json()
+            assert job["id"] in next(w for w in state["watches"] if w["id"] == watch["id"])["retryable_report_ids"]
+            assert "assignment" not in next(r for r in state["runs"] if r["id"] == job["id"])
+        if stage != "enqueue":
+            assert http.post(retry).status_code == 200
+        if stage == "running":
+            active = store.update("run", job["id"], status="running")
+        assert http.patch("/api/watches/" + watch["id"], json=edit).status_code == 200
+        if stage == "enqueue":
+            assert http.post(retry).status_code == 409
+            for headers in ({}, {"x-chaathans-view": "summary"}):
+                state = http.get("/api/state", headers=headers).json()
+                assert job["id"] not in next(w for w in state["watches"] if w["id"] == watch["id"]).get("retryable_report_ids", [])
+        elif stage == "queued":
+            http.portal.call(host.wake.set)
+            eventually(lambda: store.get("run", job["id"])["status"] == "cancelled", timeout=4)
+        else:
+            store.update("watch", watch["id"], last_status="scheduled")
+            result = store.add("message", chat_id=chat["id"], run_id=job["id"], role="assistant", content="Old report")
+            host.finish(active, "completed", "Old report", final_message_id=result["id"])
+            assert store.get("watch", watch["id"])["last_status"] == "scheduled"
+            assert not store.get("chat", chat["id"]).get("latest_result_id")
+            assert not store.recent_responses()
+
+
 @pytest.mark.parametrize("case", ["newer", "paused", "deleted", "requested", "stale_revision", "failed", "completed"])
 def test_schedule_retry_only_delivers_the_current_report(tmp_path, monkeypatch, case):
     with client(tmp_path / "workspace", Runtime()) as http:

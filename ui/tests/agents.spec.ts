@@ -6634,7 +6634,7 @@ for (const saved of [false, true]) test(`${saved ? "saved" : "new"} failures sta
   expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
 });
 
-for (const reason of ["current", "newer", "disabled", "missing", "requested", "generated", "moved", "archived", "replaced", "legacy"]) {
+for (const reason of ["current", "newer", "disabled", "missing", "requested", "generated", "moved", "archived", "replaced", "legacy", "edited"]) {
   test("failed schedule can retry in place with the original run ID: " + reason, async ({page, workspace}) => {
     await page.goto(workspace.url);
     const chat = await post(page, "/api/chats", {title:"Daily report"});
@@ -6651,6 +6651,7 @@ for (const reason of ["current", "newer", "disabled", "missing", "requested", "g
       state.runs = [run({id:"trigger", origin:"watch", watch_id:"daily", chat_id:chat.id}), failed];
       state.watches = reason === "missing" ? [] : [{id:"daily", name:"Daily", kind:"schedule", chat_id:generated ? null : chat.id,
         watch_chat_id:reason === "legacy" ? null : reason === "replaced" ? "new-chat" : chat.id,
+        retryable_report_ids:reason === "edited" ? [] : [failed.id],
         enabled:reason !== "disabled" && reason !== "requested", last_run_id:reason === "newer" ? "next" : "trigger"}];
     });
     await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[failed], messages}}));
@@ -6674,7 +6675,7 @@ for (const reason of ["current", "newer", "disabled", "missing", "requested", "g
   });
 }
 
-for (const reason of ["current", "newer", "disabled", "missing", "failed parent"]) {
+for (const reason of ["current", "newer", "disabled", "missing", "failed parent", "edited"]) {
   test("failed scheduled revision can only retry the current report: " + reason, async ({page, workspace}) => {
     await page.goto(workspace.url);
     const chat = await post(page, "/api/chats", {title:"Report revision"});
@@ -6689,6 +6690,7 @@ for (const reason of ["current", "newer", "disabled", "missing", "failed parent"
     await overlay(page, state => {
       state.runs = [writer, failed];
       state.watches = reason === "missing" ? [] : [{id:"daily", name:"Daily", kind:"schedule", chat_id:chat.id,
+        retryable_report_ids:reason === "edited" ? [] : [failed.id],
         enabled:reason !== "disabled", last_run_id:reason === "newer" ? "next" : "trigger"}];
     });
     await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[writer,failed], messages}}));

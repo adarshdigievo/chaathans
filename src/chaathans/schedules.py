@@ -122,13 +122,29 @@ def same_instruction(run, watch):
 NETWORK_RETRY_MINUTES = (1, 2, 4, 8) + (15,) * 7
 
 
-def current_report_watch(store, run):
+def add_retryable_reports(store, watches, runs, *, summary):
+    by_id = {w["id"]: w for w in watches if w.get("kind") == "schedule" and w.get("last_run_id")}
+    if not by_id:
+        return
+    for run in runs:
+        if (run.get("watch_kind") != "schedule" or run.get("review_of") or run.get("tonight_id")
+                or run.get("status") not in {"failed", "blocked", "interrupted", "cancelled"}):
+            continue
+        watch = by_id.get(run.get("watch_id"))
+        if watch and watch["last_run_id"] == run.get("source_run_id"):
+            report = store.get("run", run["id"]) if summary else run
+            if same_instruction(report, watch):
+                watch.setdefault("retryable_report_ids", []).append(run["id"])
+
+
+def current_report_watch(store, run, *, retry=False):
     """Return the schedule only while this occurrence still owns its report."""
     if not run.get("watch_id") or not run.get("source_run_id"):
         return None
     try:
         watch = store.get("watch", run["watch_id"])
         if (watch.get("kind") != "schedule" or watch.get("last_run_id") != run["source_run_id"]
+                or ((retry or run.get("owner_retried")) and not same_instruction(run, watch))
                 or watch.get("project_id") != run.get("project_id")
                 or watch.get("chat_id") != run.get("schedule_owner_chat_id")):
             return None

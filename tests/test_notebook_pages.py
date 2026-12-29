@@ -257,6 +257,40 @@ def test_schedule_page_binding_revocation_retry_and_restart(tmp_path, monkeypatc
         assert api(http, notes, "get", page_id=first["id"]).json()["page"]["sources"] == page["sources"]
 
 
+@pytest.mark.parametrize("case", ["current", "newer", "edited", "original"])
+def test_notebook_skips_only_superseded_owner_retries(tmp_path, monkeypatch, case):
+    with client(tmp_path / "state") as http:
+        owner = project(http, tmp_path)
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        notes = install(http, owner["id"])
+        page = api(http, notes, "create", title="Report log").json()["page"]
+        watch = post(http, "/watches", {"kind": "schedule", "project_id": owner["id"],
+                                        "cron": "0 5 * * *", "prompt": "Report",
+                                        "notebook_target": {"extension_id": notes, "page_id": page["id"]}})
+        path = f"/watches/{watch['id']}/check"
+        job = post(http, path)["agent_run"]
+        if case != "original":
+            host.finish(job, "failed", "Try again")
+            post(http, f"/runs/{job['id']}/retry")
+        active = host.store.update("run", job["id"], status="running")
+        if case == "edited":
+            assert http.patch("/api/watches/" + watch["id"], json={"prompt": "New report"}).status_code == 200
+        elif case != "current":
+            current = host.store.get("watch", watch["id"])
+            monkeypatch.setattr(schedules, "now", lambda: current["next_check_at"])
+            http.portal.call(schedules.check, host.watches, current, owner)
+            assert host.store.get("watch", watch["id"])["last_run_id"] != job["source_run_id"]
+        host.finish(active, "completed", "Earlier report")
+        delivered = host.store.get("run", job["id"])["notebook_delivery"]
+        saved = api(http, notes, "get", page_id=page["id"]).json()["page"]
+        if case in {"newer", "edited"}:
+            assert delivered["status"] == "skipped" and delivered["reason"]
+            assert not saved["sources"] and "Earlier report" not in saved["markdown"]
+        else:
+            assert delivered["status"] == "saved" and "Earlier report" in saved["markdown"]
+
+
 def test_manual_checks_and_cron_at_the_same_instant_keep_distinct_results(tmp_path, monkeypatch):
     with client(tmp_path / "state") as http:
         owner = project(http, tmp_path)

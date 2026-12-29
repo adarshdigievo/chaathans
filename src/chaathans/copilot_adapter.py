@@ -126,7 +126,7 @@ def retry_failure_prefix(text):
 
 def bundled_notices(text, *, first_line=False):
     """Separate complete notice lines from other notices or a diagnostic."""
-    if "\n" not in text or not text.lstrip().startswith(("Info:", "Warning:")):
+    if ("\n" not in text and "\r" not in text) or not text.lstrip().startswith(("Info:", "Warning:")):
         return None
     notices = []
     pos = 0
@@ -134,7 +134,7 @@ def bundled_notices(text, *, first_line=False):
         if not line.strip():
             pos += len(line)
             continue
-        if not line.endswith("\n") and retry_notice_prefix(line.lstrip()):
+        if not line.endswith(("\n", "\r")) and retry_notice_prefix(line.lstrip()):
             break
         if not (is_notice(line.strip()) or is_skill_warning(line)):
             break
@@ -196,6 +196,12 @@ class StreamingFence:
         # The next non-backtick closes a span only for a matching run.
         # Two zeroes mean ordinary text, a pending run alone opens a span.
         return self.inline_width != self.inline_run
+
+    @property
+    def quoted_line(self):
+        # Indented code and block quotes also contain literal examples.
+        # Use this only for headers spelled one character at a time.
+        return self.prefix.startswith(("    ", "\t")) or self.prefix.lstrip().startswith(">")
 
     def feed_inline(self, body):
         # Runs and escapes may span frames. Backslashes within a code
@@ -318,28 +324,30 @@ def diagnostic_header(line):
 
 def embedded_retry_notice(text):
     """Find a full or split retry line after prose, outside quoted logs."""
-    if "\nI" not in text:
+    if "I" not in text or ("\n" not in text and "\r" not in text):
         return None
     # Ordinary Info: and Warning: prose can precede a real retry line.
     # Leave leading provider notices to the bundle parser.
-    first = text.lstrip().partition("\n")[0].rstrip()
+    first = re.split(r"[\r\n]", text.lstrip(), maxsplit=1)[0].rstrip()
     if diagnostic_header(first) or is_notice(first) or is_skill_warning(first):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
-    for match in re.finditer(r"\r?\n(I|Error: )[^\r\n]*", text):
-        start = match.start(1)
+    for match in re.finditer(r"(\r\n?|\n)[^\S\r\n]*(I|Error: )[^\r\n]*", text):
+        # Hold the indentation with the tentative notice. Only the line
+        # break belongs to the prose if the notice is confirmed.
+        start = match.end(1)
         while fence and start >= fence[1]:
             fence = next(fences, None)
         if fence and start >= fence[0]:
             continue
-        if match[1] == "Error: ":
+        if match[2] == "Error: ":
             if diagnostic_header(match[0].lstrip()):
                 return None
             continue
         if is_retry_notice(match[0]):
             return text[:match.start()], text[match.start():start], text[start:]
-        if match.end() == len(text) and retry_notice_prefix(text[start:]):
+        if match.end() == len(text) and retry_notice_prefix(text[start:].lstrip()):
             # Hold the separator too. If the next chunk turns "I" into
             # ordinary prose, replay the original line break verbatim.
             return text[:match.start()], text[match.start():start], text[start:]
