@@ -1012,6 +1012,27 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
     return updated
 
 
+class PromptGuard:
+    """Combine a blocking checkout check with a host-thread permission check."""
+
+    def __init__(self, verify, authorize):
+        self.verify = verify
+        self.authorize = authorize
+
+    def __call__(self):
+        # Keep the synchronous callback contract for other runtimes.
+        self.verify()
+        self.authorize()
+
+
+async def check_before_prompt(check):
+    if isinstance(check, PromptGuard):
+        await asyncio.to_thread(check.verify)
+        check = check.authorize
+    if check:
+        check()
+
+
 class Session:
     """One adapter, conversation and authority profile. Callbacks belong to the active turn."""
 
@@ -2533,14 +2554,16 @@ class Session:
                                           checkout_root=self.work if self.native_owner_tools else None):
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
-                if before_prompt:
-                    before_prompt()
-                result = await self.request_prompt(blocks)
+                async def submit(blocks):
+                    await check_before_prompt(before_prompt)
+                    return await self.request_prompt(blocks)
+
+                result = await submit(blocks)
                 report = None
                 if scheduled_report and result.get("stopReason") == "end_turn" and not "".join(self.text).strip():
                     await emit({"type": "notice", "text": "The agent returned no report. Requesting the result from the same session."})
                     self.reset_response_text()
-                    result = await self.request_prompt([{"type": "text", "text": (
+                    result = await submit([{"type": "text", "text": (
                         "Return the scheduled report from the work already done in this session. "
                         "Describe the result, what was verified, and anything that blocked completion. "
                         "Do not repeat actions or retry denied operations."
@@ -2550,7 +2573,7 @@ class Session:
                     report = reviewers.read_report(first)
                     if not report:
                         self.reset_response_text()
-                        result = await self.request_prompt([{"type":"text", "text":reviewers.REPORT_FORMAT}])
+                        result = await submit([{"type":"text", "text":reviewers.REPORT_FORMAT}])
                         retry_text = "".join(self.text).strip()
                         report = reviewers.read_report(retry_text)
                         if not report:

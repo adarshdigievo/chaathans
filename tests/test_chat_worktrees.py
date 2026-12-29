@@ -239,6 +239,72 @@ def test_branch_changed_during_snapshot_blocks_dispatch(repo, tmp_path, monkeypa
         assert not runtime.calls and not (work / "example.py").exists()
 
 
+@pytest.mark.parametrize("edits,provider", [("native", "claude"), ("review", "codex")])
+def test_branch_changed_during_adapter_startup_blocks_prompt(repo, tmp_path, monkeypatch, edits, provider):
+    from test_chat_permission_modes import Agents
+
+    runtime = Agents()
+    with client(tmp_path / "store", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        http.patch("/api/projects/" + project["id"], json={"file_edits": edits}).raise_for_status()
+        chat = post(http, "/chats", {"project_id": project["id"], "provider": provider,
+                                     "permission_mode": "full" if edits == "native" else "auto"})
+        work = Path(chat["worktree"]["path"])
+        original = runtime.run_agent
+
+        async def launch(*, before_prompt=None, **kwargs):
+            git(work, "switch", "-c", "other-task")
+            if before_prompt:
+                before_prompt()
+            return await original(**kwargs)
+
+        monkeypatch.setattr(runtime, "run_agent", launch)
+        run = post(http, f"/chats/{chat['id']}/messages", {"content": "write example"})["run"]
+
+        def finished():
+            current = http.get("/api/runs/" + run["id"]).json()
+            return current if current["status"] in {"completed", "failed", "blocked"} else None
+
+        result = eventually(finished)
+        assert git(work, "branch", "--show-current") == "other-task"
+        assert result["status"] == "blocked" and chat["worktree"]["branch"] in result["summary"]
+        assert not runtime.calls
+        assert not (work / "example.py").exists() and not (repo / "example.py").exists()
+
+
+@pytest.mark.parametrize("change", ["branch", "policy"])
+def test_worktree_guard_preserves_revision_checks(repo, tmp_path, change):
+    from tempfile import TemporaryDirectory
+
+    from chaathans import agent_runtime
+    from test_review_loop import LoopRuntime, setup_chat, settled
+
+    class Opening(LoopRuntime):
+        async def run_agent(self, **call):
+            if self.writes and not call["review"]:
+                if change == "branch":
+                    git(Path(call["cwd"]), "switch", "-c", "other-task")
+                else:
+                    store.update("project", project_id, file_edits="review")
+                await agent_runtime.check_before_prompt(call.get("before_prompt"))
+            return await super().run_agent(**call)
+
+    runtime = Opening([True, False])
+    # Leave room for the nested Windows review session path.
+    with TemporaryDirectory(dir=tmp_path.parent) as data, client(Path(data), runtime) as http:
+        store = http.app.state.host.store
+        path, project_path = setup_chat(http, tmp_path)
+        project_id = project_path.rsplit("/", 1)[-1]
+        http.patch(project_path, json={"file_edits": "native"}).raise_for_status()
+        post(http, path + "/messages", {"content": "Fix the parser"})
+        detail = settled(http, path)
+        revisions = [r for r in detail["runs"] if r.get("review_parent_id")]
+        assert len(revisions) == 1, [(r["status"], r.get("summary")) for r in detail["runs"]]
+        revision = revisions[0]
+        assert revision["status"] == ("blocked" if change == "branch" else "cancelled")
+        assert len(runtime.writes) == 1
+
+
 def test_branch_may_advance_but_cannot_disappear(repo, tmp_path):
     with client(tmp_path / "store", Runtime()) as http:
         project = post(http, "/projects", {"path": str(repo)})
@@ -445,6 +511,52 @@ def test_interrupted_setup_recovers_only_the_intended_untouched_checkout(repo, t
             assert store.setting(key, None) is None
             if branch_only:
                 assert git(repo, "rev-parse", pending["branch"]) == revision
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_unusable_pending_checkout_allows_fresh_chat_at_same_commit_after_restart(repo, tmp_path, partial):
+    from chaathans import chat_worktrees
+
+    data = tmp_path / "store"
+    with client(data) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        store = http.app.state.host.store
+        binding, revision = chat_worktrees._plan(store.directory, project)
+        key = "pending-chat-checkout:" + project["id"]
+        if partial:
+            key += ":" + revision
+        store.set_setting(key, {"binding": binding, "revision": revision})
+        chat_worktrees._create(store.directory, project, binding, revision, False)
+        work = Path(binding["path"])
+        if partial:
+            # A checkout interrupted before all tracked files were written
+            # can have a valid branch and HEAD but an incomplete worktree.
+            (work / "a.py").unlink()
+            assert chat_worktrees.resolve(store.directory, project, binding)["path"] == str(work)
+            assert git(work, "status", "--porcelain")
+        else:
+            git(work, "switch", "-c", "reassigned")
+        (work / "notes.txt").write_text("keep me")
+        branch = git(work, "branch", "--show-current")
+
+    values = {"project_id": project["id"]}
+    with client(data) as http:
+        response = http.post("/api/chats", json=values)
+        assert response.status_code == 409
+        store = http.app.state.host.store
+        assert store.setting(key, None) is None
+        assert str(work) in response.json()["detail"] and "retry" in response.json()["detail"].lower()
+        assert not store.items("chat", project_id=project["id"])
+
+    with client(data) as http:
+        fresh = post(http, "/chats", values)["worktree"]
+        assert fresh["path"] != binding["path"] and fresh["branch"] != binding["branch"]
+        assert git(fresh["path"], "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD") == revision
+        assert (work / "notes.txt").read_text() == "keep me"
+        assert git(work, "branch", "--show-current") == branch
+        assert git(repo, "rev-parse", binding["branch"]) == revision
+        if partial:
+            assert not (work / "a.py").exists()
 
 
 @pytest.mark.parametrize("legacy", [False, True])

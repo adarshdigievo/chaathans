@@ -19,6 +19,10 @@ class CheckoutPolicyChanged(Exception):
     """A native turn lost permission before sending its prompt."""
 
 
+class _UnusableCheckout(github_worktrees.CheckoutRequired):
+    """An interrupted setup left a checkout we cannot safely reuse."""
+
+
 def current_project(store, checkout):
     """Keep the verified checkout path and refresh settings after Git yields."""
     return {**store.get("project", checkout["id"]), "path": checkout["path"]}
@@ -104,7 +108,13 @@ async def create(store, project):
         # this receipt in one transaction distinguishes a crash from a chat
         # that was later moved or deleted and intentionally kept its checkout.
         store.set_setting(key, {"binding": binding, "revision": revision})
-        cancelled = await _finish_git(_create, directory, project, binding, revision, recovering)
+        try:
+            cancelled = await _finish_git(_create, directory, project, binding, revision, recovering)
+        except _UnusableCheckout:
+            # Retire just this receipt. The branch and directory may already
+            # contain the owner's work. A retry will allocate a fresh pair.
+            store.db.execute("DELETE FROM settings WHERE id=?", (key,))
+            raise
         # If validation or insertion fails, retain the receipt for a retry.
         # Git removal can discard ignored files even after a clean status check.
         with store.transaction():
@@ -214,9 +224,13 @@ def _create(directory, project, binding, revision, recovering):
     try:
         root = project_inspect.checkout_root(project["path"])
         if recovering:
-            if not _untouched(directory, project, binding, revision):
-                raise github_worktrees.CheckoutRequired(
-                    f"An interrupted setup left changes at {work}. Preserve your work and move the checkout before retrying."
+            try:
+                reusable = _untouched(directory, project, binding, revision)
+            except (OSError, ValueError, RuntimeError, Problem):
+                reusable = False
+            if not reusable:
+                raise _UnusableCheckout(
+                    f"An interrupted setup left a checkout at {work}. It was preserved. Retry to create a new checkout."
                 )
             if github_worktrees.local_text(root, "rev-parse", "--verify", "HEAD") != revision:
                 raise github_worktrees.CheckoutRequired("The project commit changed during setup. Try again.")

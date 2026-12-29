@@ -2699,17 +2699,6 @@ class Host:
                     store.event(
                         identifier, {"type": "coverage", "text": f"Source snapshot unavailable: {exc}"}
                     )
-            # A branch can be reassigned while the source snapshot or other
-            # preparation runs. Check the saved binding for every provider.
-            if run.get("worktree") and not run.get("pr_followup"):
-                try:
-                    source = store.get("project", run["project_id"])
-                    checked = await chat_worktrees.for_chat(store, source, chat["id"])
-                    if checked["path"] != project["path"] or store.get("chat", chat["id"]).get("worktree") != run["worktree"]:
-                        raise Problem(409, "The chat checkout changed. Reopen the chat before sending.")
-                except Problem as exc:
-                    self.finish(run, "blocked", str(exc))
-                    return
             dispatch = custom_adapters.execute if registered else self.runtime.run_agent
             if registry_agent:
                 # Checkout validation and the source snapshot can yield to a
@@ -2779,13 +2768,33 @@ class Host:
 
             # The source snapshot and native agent startup can each yield to
             # policy changes after this turn selected its checkout and tools.
-            before_prompt = authorize_revision if revision else None
+            policy = authorize_revision if revision else None
             if (owner_turn and not revision and not review_edits and (run.get("worktree") or run.get("pr_followup"))
                     and (registry_agent or run["provider"] in agent_runtime.ADAPTERS)):
-                before_prompt = authorize_checkout
+                policy = authorize_checkout
+            before_prompt = policy
+            # All providers must still have the same checkout after both
+            # preparation and adapter startup, including review-only turns.
+            if run.get("worktree") and not run.get("pr_followup"):
+                source_project = store.get("project", run["project_id"])
+
+                def verify_worktree():
+                    try:
+                        chat_worktrees.resolve(store.directory, source_project, run["worktree"])
+                    except Problem as exc:
+                        raise chat_worktrees.CheckoutPolicyChanged(str(exc)) from exc
+
+                def authorize_worktree():
+                    current = store.get("chat", chat["id"])
+                    if (current.get("project_id") != run["project_id"] or current.get("worktree") != run["worktree"]
+                            or project["path"] != run["worktree"]["path"]):
+                        raise chat_worktrees.CheckoutPolicyChanged("The chat checkout changed. Reopen the chat before sending.")
+                    if policy:
+                        policy()
+
+                before_prompt = agent_runtime.PromptGuard(verify_worktree, authorize_worktree)
             try:
-                if before_prompt:
-                    before_prompt()
+                await agent_runtime.check_before_prompt(before_prompt)
                 # A GitHub poll can complete during any of the preparation awaits.
                 if self.cancel_obsolete_feedback(run):
                     return

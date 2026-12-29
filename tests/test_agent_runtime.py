@@ -419,13 +419,14 @@ def test_scheduled_report_requests_at_most_one_followup_in_the_same_session(nati
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
     (root / "review-responses.json").write_text(json.dumps(answers))
     events = []
+    checks = []
 
     async def run():
         async def emit(event):
             events.append(event)
         try:
             return await runtime.run_agent(**native, prompt="Prepare today's report.", background=True,
-                                           scheduled_report=True, emit=emit)
+                                           scheduled_report=True, emit=emit, before_prompt=lambda: checks.append(True))
         finally:
             await runtime.close_sessions()
 
@@ -433,6 +434,7 @@ def test_scheduled_report_requests_at_most_one_followup_in_the_same_session(nati
     assert result["text"].strip() == answers[-1]
     wire = [json.loads(line) for line in (root / "wire.jsonl").read_text().splitlines()]
     assert [entry["id"] for entry in wire if entry["method"] == "session/prompt"] == [result["session_id"]] * len(answers)
+    assert len(checks) == len(answers)
     assert sum("returned no report" in e.get("text", "") for e in events) == len(answers) - 1
 
 
@@ -502,19 +504,31 @@ def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, t
         assert "inspect the files" in replies[0]["content"]
 
 
-def test_writer_gate_runs_after_startup_before_prompt_delivery(native):
+@pytest.mark.parametrize("checkout", [False, True])
+def test_writer_gate_runs_after_startup_before_prompt_delivery(native, checkout):
+    import threading
+
     root = native["session_dir"]
     root.mkdir()
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    owner = threading.get_ident()
+    verified = []
 
     async def emit(_event):
         pass
 
+    def verify():
+        assert threading.get_ident() != owner
+        verified.append(True)
+
     def revoke():
+        assert threading.get_ident() == owner
+        assert verified == ([True] if checkout else [])
         raise RuntimeError("Owner disabled revisions")
 
+    guard = runtime.PromptGuard(verify, revoke) if checkout else revoke
     with pytest.raises(RuntimeError, match="Owner disabled revisions"):
-        asyncio.run(runtime.run_agent(**native, prompt="Private correction", emit=emit, before_prompt=revoke))
+        asyncio.run(runtime.run_agent(**native, prompt="Private correction", emit=emit, before_prompt=guard))
     wire = (native["session_dir"] / "wire.jsonl").read_text()
     methods = [json.loads(line)["method"] for line in wire.splitlines()]
     assert "session/new" in methods and "session/prompt" not in methods
