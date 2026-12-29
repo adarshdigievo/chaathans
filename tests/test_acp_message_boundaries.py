@@ -972,6 +972,44 @@ def test_interrupted_copilot_prompt_preserves_activity(tmp_path, failure, prefix
     assert "Execution failed" not in str(events)
 
 
+@pytest.mark.parametrize("failed_emit", ["preview", "reasoning"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_failed_retry_timer_does_not_replace_cancellation(tmp_path, monkeypatch, failed_emit, cancel):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        if event.get("_retry_preview") or event["type"] == failed_emit:
+            raise RuntimeError("Failed to publish activity")
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for kind, text, mid in [("agent_message_chunk", "I", None), ("agent_thought_chunk", "Thinking", None),
+                                ("agent_message_chunk", "Partial", "answer")]:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": kind, "messageId": mid, "content": {"type": "text", "text": text},
+            }})
+        await asyncio.wait([session.retry_timer])
+        if cancel:
+            raise asyncio.CancelledError("Original cancellation")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if cancel:
+        with pytest.raises(asyncio.CancelledError, match="Original cancellation"):
+            asyncio.run(session.request_prompt([]))
+        assert [e["text"] for e in events if e["type"] == "delta"] == ["Partial"]
+        assert "".join(session.text) == "Partial"
+    else:
+        with pytest.raises(RuntimeError, match="Failed to publish activity"):
+            asyncio.run(session.request_prompt([]))
+
+
 @pytest.mark.parametrize("order", ["prose", "skill_first", "skill_last"])
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, ending):
@@ -1208,6 +1246,53 @@ def test_indented_retry_diagnostic_after_prose(tmp_path, indent, separator, spli
     else:
         asyncio.run(session.request_prompt([]))
         assert "".join(session.text) == start + error
+
+
+@pytest.mark.parametrize("indent", [" ", "  ", "   ", "    ", "\t"])
+@pytest.mark.parametrize("case", ["plain", "crlf", "split", "colon", "detail", "no_space", "tagged", "embedded",
+                                  "characters", "no_notice"])
+def test_standalone_indented_execution_error_after_retry(tmp_path, indent, case):
+    from chaathans.copilot_adapter import EXECUTION_HEADER, RETRY_NOTICE
+
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    failure = indent in (" ", "  ", "   ") and case in {"plain", "crlf", "split", "colon", "detail"}
+    line = indent + EXECUTION_HEADER + ("" if case == "no_space" else " ") + ("private" if failure else "example")
+    parts = [line]
+    if case == "crlf":
+        parts = ["\r\n" + line]
+    elif case == "split":
+        parts = [indent + "Er", line[len(indent) + 2:]]
+    elif case == "colon":
+        parts = [indent + EXECUTION_HEADER, "private" if failure else "example"]
+    elif case == "detail":
+        parts = [line + "\nError: Execution failed: private"] if failure else [line + "\nmore"]
+    elif case in {"embedded", "characters"}:
+        example = "~~~log\n" + line + "\n~~~"
+        parts = list(example) if case == "characters" else [example]
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for part in ([] if case == "no_notice" else [RETRY_NOTICE]) + parts:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part},
+                "messageId": "example" if case == "tagged" and part != RETRY_NOTICE else None,
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if failure:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert [event["type"] for event in events] == ["notice"]
+        assert not session.text
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "".join(parts)
 
 
 @pytest.mark.parametrize("case", ["plain", "generic", "quote", "after", "open", "partial_quote"])

@@ -2799,14 +2799,28 @@ class Host:
                 if reason:
                     raise review_loop.Superseded(reason)
 
-            if revision:
-                authorize_revision()
+            schedule_retry = run.get("owner_retried") and run.get("watch_kind") == "schedule"
+
+            def authorize_prompt():
+                if revision:
+                    authorize_revision()
+                if schedule_retry:
+                    schedule = schedules.current_report_watch(store, run)
+                    if not schedule:
+                        raise review_loop.Superseded("This report no longer belongs to the current schedule.")
+                    if not run.get("requested_schedule"):
+                        current = store.get("project", run["project_id"]) if run.get("project_id") else {}
+                        if not orchestration.watch_enabled(schedule, current, self.preferences()):
+                            raise review_loop.Superseded("This watch or its workspace paused the automatic turn.")
+
+            if revision or schedule_retry:
+                authorize_prompt()
             try:
                 # A GitHub poll can complete during any of the preparation awaits.
                 if self.cancel_obsolete_feedback(run):
                     return
                 result = await dispatch(
-                    **({"before_prompt": authorize_revision} if revision else {}),
+                    **({"before_prompt": authorize_prompt} if revision or schedule_retry else {}),
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
                     **({"request_chat_title": True} if request_title else {}),
                     **({"defer_chat_title": True} if defer_title else {}),

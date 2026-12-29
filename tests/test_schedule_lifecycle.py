@@ -1,9 +1,14 @@
 import asyncio
+import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from chaathans import schedules, watch_chats
+from chaathans.acp_transport import Connection
+from chaathans.agent_runtime import Session
 from chaathans.store import Store
 from test_core_api import Runtime, client, eventually, post, project
 
@@ -174,6 +179,94 @@ def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit)
             assert store.get("watch", watch["id"])["last_status"] == "scheduled"
             assert not store.get("chat", chat["id"]).get("latest_result_id")
             assert not store.recent_responses()
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("change", ["prompt", "newer", "pause", "project", "preferences", "none"])
+def test_retry_rechecks_schedule_after_adapter_startup(tmp_path, monkeypatch, requested, change):
+    class Starting(Runtime):
+        started = False
+
+        async def run_agent(self, *, before_prompt=None, **kwargs):
+            self.started = True
+            if change == "prompt":
+                store.update("watch", watch["id"], prompt="New instruction")
+            elif change == "newer":
+                store.update("watch", watch["id"], last_run_id="newer")
+            elif change == "pause":
+                store.update("watch", watch["id"], enabled=False)
+            elif change in {"project", "preferences"}:
+                # Projects derive their effective initiative from this setting.
+                store.set_setting("preferences", {"initiative": "no"})
+            if before_prompt:
+                before_prompt()
+            return await super().run_agent(**kwargs)
+
+    runtime = Starting()
+    with client(tmp_path / "workspace", runtime) as http:
+        host = http.app.state.host
+        store, launch = host.store, host.launch
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        owner = ({"project_id": project(http, tmp_path)["id"]} if change == "project"
+                 else {"chat_id": post(http, "/chats")["id"]})
+        watch = post(http, "/watches", {**owner, "kind": "schedule", "prompt": "Original instruction",
+                                        "cron": "0 9 * * 1", "timezone": "UTC"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        store.update("run", job["id"], status="failed", requested_schedule=requested, manual_trigger=requested)
+        retry = post(http, f"/runs/{job['id']}/retry")["run"]
+
+        async def execute():
+            launch(retry)
+            await host.active[job["id"]]
+
+        http.portal.call(execute)
+        assert runtime.started
+        allowed = change == "none" or (requested and change in {"pause", "project", "preferences"})
+        assert bool(runtime.prompts) == allowed
+        assert store.get("run", job["id"])["status"] == ("completed" if allowed else "cancelled")
+
+
+@pytest.mark.parametrize("stage", ["lock", "empty_report"])
+def test_schedule_retry_authorization_at_each_prompt_write(tmp_path, stage):
+    async def run():
+        session = Session("copilot", tmp_path / "project", tmp_path, True, False, {})
+        session.work = tmp_path / "workspace"
+        session.work.mkdir()
+        session.id, session.hello, session.steering = "s", {}, False
+        stream = asyncio.StreamReader()
+        sent = []
+        checked = asyncio.Event()
+        changed = False
+
+        def write(data):
+            request = json.loads(data)
+            sent.append(request["method"])
+            stream.feed_data((json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                          "result": {"stopReason": "end_turn"}}) + "\n").encode())
+
+        def authorize():
+            checked.set()
+            if changed or sent:
+                raise RuntimeError("Schedule changed")
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, session.notify, session.handle, check_prompt=session.check_prompt_permissions)
+        try:
+            async with conn.lock:
+                turn = asyncio.create_task(session.turn("Report", None, None, AsyncMock(), None, None, False,
+                                                        scheduled_report=True, before_prompt=authorize))
+                await asyncio.wait_for(checked.wait(), timeout=2)
+                changed = stage == "lock"
+            with pytest.raises(RuntimeError, match="Schedule changed"):
+                await asyncio.wait_for(turn, timeout=2)
+            assert sent == ([] if changed else ["session/prompt"])
+            # The same session may subsequently serve an unrelated turn.
+            await session.request_prompt([])
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("superseded", [True, False])

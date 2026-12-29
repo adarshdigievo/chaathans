@@ -437,7 +437,9 @@ def diagnostic_start(text, retrying):
         retry_notice_prefix(part) or is_notice(text) or bundled_notices(text) is not None
         or skill_warning_prefix(part) or is_skill_warning(part)
         or EXECUTION_HEADER.startswith(text) or has_execution_header(text)
-        or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
+        # Keep an indented split wrapper together until the frame parser
+        # can distinguish provider padding from Markdown indentation.
+        or (retrying and (has_execution_header(part) or retry_failure_prefix(text) or response_failure(text) is not None))
     )
 
 

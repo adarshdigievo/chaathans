@@ -1297,6 +1297,7 @@ class Session:
         self.early_commands = {}
         self.goal_command = extensions.get("permission_mode") != "full"
         self.expected_permission = self.reported_permission = None
+        self.before_prompt = None
         self.claude_auto_offered = False
         self.claude_checked_model = None
         self.copilot_retrying = False
@@ -1758,6 +1759,10 @@ class Session:
             if self.provider.startswith("registry-"):
                 raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
             raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
+        # Run the turn's authorization on every prompt, including a
+        # follow-up, and again under the transport's write lock.
+        if self.before_prompt:
+            self.before_prompt()
 
     async def request_prompt(self, blocks):
         self.check_prompt_permissions()
@@ -1779,11 +1784,11 @@ class Session:
                 self.copilot_retrying = False
                 try:
                     result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
-                except BaseException:
+                except BaseException as exc:
                     # On disconnect, timeout or cancellation, do not publish
                     # an unclassified header. Tools may already have run.
                     async with self.retry_lock:
-                        self.stop_retry_timer()
+                        self.stop_retry_timer(cancelling=isinstance(exc, asyncio.CancelledError))
                         self.retry_prefix = ""
                         await self.replay_retry_chunks()
                     raise
@@ -1823,11 +1828,15 @@ class Session:
             self.published_boundary = self.published_answer = False
             self.stop_retry_timer()
 
-    def stop_retry_timer(self):
+    def stop_retry_timer(self, *, cancelling=False):
         timer, self.retry_timer = self.retry_timer, None
         if timer is not None:
             if timer.done() and not timer.cancelled():
-                timer.result()
+                # Retrieve a failed publication without letting it replace
+                # cancellation or prevent replay of buffered answer text.
+                error = timer.exception()
+                if error is not None and not cancelling:
+                    raise error
             else:
                 timer.cancel()
 
@@ -1845,10 +1854,14 @@ class Session:
                     # answer on every timer tick.
                     pending = self.retry_deltas[self.retry_scanned:]
                     del self.retry_deltas[self.retry_scanned:]
-                    for item in pending:
+                    for index, item in enumerate(pending):
                         _, message_id, delta = item
                         if message_id is None and delta is not None:
-                            await self.emit(delta)
+                            try:
+                                await self.emit(delta)
+                            except BaseException:
+                                self.retry_deltas.extend(pending[index + 1:])
+                                raise
                         else:
                             self.retry_deltas.append(item)
                             if message_id is None:
@@ -2500,6 +2513,16 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
+                    # Copilot can pad a standalone retry wrapper. Four
+                    # spaces or a tab can introduce a Markdown code block.
+                    # Recognize it before scanning its private detail for
+                    # embedded errors, and leave tentative prose intact.
+                    if self.copilot_retrying and not embedded_prefix and not quoted_notice:
+                        frame = text.lstrip("\r\n")
+                        if frame.startswith(" ") and not frame.startswith("    "):
+                            wrapper = frame.lstrip(" ")
+                            if copilot_adapter.has_execution_header(wrapper):
+                                text = wrapper
                     # A separate diagnostic already owns its entire frame.
                     # Its private detail can itself contain an error line.
                     separate = quoted and copilot_adapter.diagnostic_header(text.lstrip())
@@ -3784,8 +3807,7 @@ class Session:
                                           checkout_root=self.work if self.native_owner_tools else None):
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
-                if before_prompt:
-                    before_prompt()
+                self.before_prompt = before_prompt
                 result = await self.request_prompt(blocks)
                 report = None
                 if scheduled_report and result.get("stopReason") == "end_turn" and not "".join(self.text).strip():
@@ -3868,6 +3890,7 @@ class Session:
         finally:
             from .native_extensions import drain_proposals
 
+            self.before_prompt = None
             self.clear_attachments()
             self.emit = self.ask = None
             for proposal in drain_proposals(self.directory):
