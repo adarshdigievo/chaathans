@@ -1,4 +1,5 @@
 """Exercise chat routing via the HTTP API with real linked Git worktrees."""
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -168,6 +169,18 @@ def test_checkout_prefix_does_not_hide_deep_changes_from_git(repo, tmp_path):
         work = Path(chat["worktree"]["path"]) / path
         assert len(str(work)) > 260 and work.read_text() == "before\n"
         work.write_bytes(b"after\r\n")
+        if os.name == "nt":
+            import subprocess
+
+            from chaathans import project_shell
+
+            # Git can return success with an empty status and only a warning
+            # on stderr if the linked checkout crosses the Windows path limit.
+            folder = Path(chat["worktree"]["path"])
+            env = project_shell.shell_environment(folder)
+            status = subprocess.check_output(["git", "status", "--porcelain"], cwd=folder, env=env)
+            assert status.decode().splitlines() == [" M " + path]
+            assert "GIT_CONFIG_COUNT" not in project_shell.shell_environment(repo)
         url = "/api/projects/" + project["id"]
         params = {"chat_id": chat["id"]}
         changes = http.get(url + "/changes", params=params).json()

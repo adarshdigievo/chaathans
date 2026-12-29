@@ -1479,6 +1479,10 @@ class Session:
             if self.provider == "codex" and self.goal_command:
                 self.goal_command = acp_codex.goals_enabled(self.directory / "codex")
         provider_cwd = Path(setup["cwd"])
+        if os.name == "nt" and not self.review and "GIT_CONFIG_COUNT" not in env:
+            from .project_inspect import chat_git_environment
+
+            env.update(chat_git_environment(provider_cwd))
         self.isolated_commands = bool((self.maintainer_experiment or self.scheduled_workspace) and provider_cwd == self.directory / "experiment-agent")
         self.work = self.directory / "workspace" if self.worker or self.isolated_commands else provider_cwd
         if self.maintainer_experiment:

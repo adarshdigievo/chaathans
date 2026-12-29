@@ -19,6 +19,16 @@ CHAT_WORKTREES = "chat-worktrees"
 PRIVATE_SUFFIXES = {".pem", ".p12", ".pfx", ".key", ".jks", ".kdbx", ".sqlite", ".sqlite3", ".db", ".env"}
 
 
+def chat_git_environment(directory):
+    # Git in a child shell can silently omit modified files after the chat
+    # checkout lengthens their paths. Leave the shared Git config untouched.
+    if os.name == "nt" and directory is not None:
+        path = Path(directory)
+        if path.parent.name == CHAT_WORKTREES and (path / ".git").is_file():
+            return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.longpaths", "GIT_CONFIG_VALUE_0": "true"}
+    return {}
+
+
 def _visible(path):
     return isinstance(path, str) and source_path(path.replace("\t", "_")) and Path(path).suffix.lower() not in PRIVATE_SUFFIXES
 
@@ -170,9 +180,7 @@ def _git(repo, *args, limit=4_000_000):
     if os.name == "nt":
         # The chat checkout prefix can push files beyond MAX_PATH. Match the
         # option used by worktree add without changing the project's Git config.
-        path = Path(repo)
-        if path.parent.name == CHAT_WORKTREES and (path / ".git").is_file():
-            command.extend(["-c", "core.longpaths=true"])
+        env.update(chat_git_environment(repo))
         # Keep Windows checkout line endings consistent with Git for Windows.
         # Import only this scalar setting, never the user's external diff or filters.
         config_env = {k: v for k, v in env.items() if k not in {"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"}}

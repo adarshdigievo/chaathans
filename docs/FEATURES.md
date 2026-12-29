@@ -92,6 +92,8 @@ In **Project settings → Agents**, set **New chat checkout** to **Shared projec
 
 Git worktrees share repository metadata. A new chat creates a local branch without pushing it. Archiving or deleting a chat retains the branch and files. Use `git worktree list` to find them. After saving your work and finishing any side chats, you can remove a clean worktree with `git worktree remove <path>`. A missing worktree or a changed branch blocks further runs in that chat.
 
+The first push to a new branch can include the repository’s full history in the approval preview. If earlier commits contain binary files or exceed the preview limit, review the history directly in Git. On Windows, Chaathans enables long paths for Git in the chat shell. Other terminals may need `git -c core.longpaths=true status` to show changes in deeply nested files.
+
 After a workspace saves a chat, run, approval or preview tied to a worktree, it requires a host that understands these bindings. This includes previews tied to a GitHub PR checkout. Older hosts refuse to open that workspace because they could otherwise run a command or apply an edit in the wrong checkout. Choosing **Shared project folder** later does not undo this requirement. Workspaces that never save a binding keep their existing compatibility.
 
 ### Chats

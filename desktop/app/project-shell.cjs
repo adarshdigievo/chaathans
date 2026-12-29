@@ -18,6 +18,11 @@ async function openSystemTerminal(directory) {
   if (!path.isAbsolute(directory) || !(await stat(directory)).isDirectory())
     throw new Error('The project folder is unavailable.');
   const options = { cwd: directory, env: shellEnvironment(process.env) };
+  if (process.platform === 'win32' && path.basename(path.dirname(directory)) === 'chat-worktrees'
+      && (await stat(path.join(directory, '.git')).catch(() => null))?.isFile()) {
+    // Match the embedded terminal without writing to the shared repository.
+    Object.assign(options.env, {GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:'core.longpaths', GIT_CONFIG_VALUE_0:'true'});
+  }
   if (process.platform === 'darwin') {
     await promisify(execFile)('/usr/bin/open', ['-b', 'com.apple.Terminal', directory], options);
     return;

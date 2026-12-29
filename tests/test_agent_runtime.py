@@ -893,6 +893,34 @@ def test_writer_gate_runs_after_startup_before_prompt_delivery(native, checkout)
     assert "session/new" in methods and "session/prompt" not in methods
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows")
+def test_windows_adapter_inherits_chat_checkout_git_settings(native, monkeypatch):
+    folder = native["cwd"] / "chat-worktrees" / "0123456789abcdef"
+    folder.mkdir(parents=True)
+    (folder / ".git").touch()
+    native["cwd"] = folder
+    spawn = asyncio.create_subprocess_exec
+    settings = []
+
+    async def observe(*args, **kwargs):
+        if kwargs.get("cwd") == folder:
+            settings.append({k: v for k, v in kwargs["env"].items() if k.startswith("GIT_CONFIG_")})
+        return await spawn(*args, **kwargs)
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            await runtime.run_agent(**native, prompt="Inspect files", emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+    asyncio.run(run())
+    assert settings == [{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.longpaths", "GIT_CONFIG_VALUE_0": "true"}]
+
+
 def test_prompt_ownership_on_a_reused_stdio_connection(native):
     async def run():
         session_id = None

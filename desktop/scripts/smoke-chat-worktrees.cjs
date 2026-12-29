@@ -25,8 +25,11 @@ async function checkShell(page, project, chat) {
         output += Buffer.from(frame.data, 'base64').toString();
       } while (!output.includes('>'));
     }
-    await page.evaluate(id => window.chaathansDesktop.writeShell(id,
-      {type:'input', data:'echo isolated > marker.txt\r'}), id);
+    const command = windows
+      ? "if ((git config --bool --get core.longpaths) -eq 'true') { echo isolated > marker.txt }"
+      : 'echo isolated > marker.txt';
+    await page.evaluate(([id, command]) => window.chaathansDesktop.writeShell(id,
+      {type:'input', data:command + '\r'}), [id, command]);
     const marker = path.join(chat.worktree.path, 'marker.txt');
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline && !(await fs.stat(marker).catch(() => null))?.size) await delay(100);
