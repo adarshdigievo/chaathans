@@ -2563,7 +2563,10 @@ class Session:
                                           checkout_root=self.work if self.native_owner_tools else None):
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
+
                 async def submit(blocks):
+                    if before_prompt is None:
+                        return await self.request_prompt(blocks)
                     return await self.request_prompt(blocks, before_prompt=before_prompt)
 
                 result = await submit(blocks)
