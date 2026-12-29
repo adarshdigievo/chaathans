@@ -1844,10 +1844,12 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
             assert [event["type"] for event in events] == ["tool"]
             await update("agent_message_chunk", "or: Execution failed: private")
             return {"stopReason": "end_turn"}
-        assert [event["type"] for event in events] == ["tool"]
         if case == "text":
+            assert [event["type"] for event in events] == ["tool", "delta"]
+            assert events[-1].get("_retry_preview") and events[-1]["text"] == "Answer"
             return {"stopReason": "end_turn"}
-        elif case == "bundled":
+        assert [event["type"] for event in events] == ["tool"]
+        if case == "bundled":
             await update("agent_message_chunk", "nfo: Request failed due to a transient API error. Retrying...\r\nClean answer")
         elif case == "fragment":
             await update("agent_message_chunk", " am back")
@@ -1863,7 +1865,7 @@ def test_copilot_ambiguous_prefix_does_not_hide_live_events(tmp_path, monkeypatc
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
-    deltas = [event["text"] for event in events if event["type"] == "delta"]
+    deltas = [event["text"] for event in events if event["type"] == "delta" and not event.get("_retry_preview")]
     assert deltas == {"text": ["I", "Answer"], "fragment": ["I", " am back"], "diagnostic": [],
                       "error": [], "bundled": ["Clean answer"]}[case]
     assert "private" not in str(events)
@@ -1916,6 +1918,44 @@ def test_ambiguous_prefix_streams_only_current_tagged_reply(tmp_path, monkeypatc
     assert "".join(session.text) == {"prose": "I can help.", "prior": ""}.get(outcome, " can help.")
 
 
+@pytest.mark.parametrize("chunk,count", [("x" * 1024, 100), ("✓" * 1024, 100), ("x", 512)],
+                         ids=["ascii", "unicode", "one_byte"])
+def test_tagged_preview_is_bounded_but_final_reply_is_complete(tmp_path, monkeypatch, chunk, count):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, mid=None):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text},
+        }})
+
+    async def request(*args, **kwargs):
+        await send("I")
+        for _ in range(count):
+            await send(chunk, "reply")
+            await session.retry_timer
+        sizes = [len(event["text"].encode()) for event in events if event.get("_retry_preview")]
+        assert sum(sizes) <= 16384
+        assert 0 < max(sizes) <= 4096
+        assert sizes == sorted(set(sizes))
+        assert (chunk * count).startswith(events[-1]["text"])
+        assert len(session.retry_deltas) <= 1 + len(chunk) * count // 4096
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    committed = "".join(e["text"] for e in events if e["type"] == "delta" and not e.get("_retry_preview"))
+    assert committed == "".join(session.text) == "I" + chunk * count
+
+
 @pytest.mark.parametrize("prefix", ["I", "In", "E", "Error", " Info"])
 @pytest.mark.parametrize("tagged", [False, True])
 def test_timer_keeps_ambiguous_prose_before_a_reply_boundary(tmp_path, monkeypatch, prefix, tagged):
@@ -1949,7 +1989,7 @@ def test_timer_keeps_ambiguous_prose_before_a_reply_boundary(tmp_path, monkeypat
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     asyncio.run(session.request_prompt([]))
-    deltas = [event for event in events if event["type"] == "delta"]
+    deltas = [event for event in events if event["type"] == "delta" and not event.get("_retry_preview")]
     assert [event["text"] for event in deltas] == ["Checking ", prefix, "Answer"]
     assert deltas[1].get("new_message") is False and deltas[2].get("new_message")
     assert "".join(session.text) == "Answer"

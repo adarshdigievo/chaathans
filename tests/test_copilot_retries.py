@@ -75,11 +75,13 @@ def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path)
         assert [m["preview"] for m in http.get("/api/responses/recent").json()] == ["Recovered."]
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel", "thought", "tool", "late_thought", "late_tool"])
 def test_delayed_tagged_reply_is_live_only_until_the_stream_is_classified(tmp_path, monkeypatch, outcome):
     from chaathans import agent_runtime
 
     monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    boundary = outcome.endswith(("thought", "tool"))
+    late = outcome.startswith("late_")
 
     class Delayed(CopilotRuntime):
         stage = 0
@@ -94,13 +96,26 @@ def test_delayed_tagged_reply_is_live_only_until_the_stream_is_classified(tmp_pa
                 }})
 
             async def request(*args, **kwargs):
+                async def pause():
+                    await session.retry_timer
+                    self.stage += 1
+                    while (self.release or 0) < self.stage and not cancel.is_set():
+                        await asyncio.sleep(0.01)
+
+                if late:
+                    await send("First ", "answer")
                 await send("I")
                 for index, text in enumerate([" can", " help."], 1):
+                    if boundary and index == (2 if late else 1):
+                        await session.notify("session/update", {"sessionId": session.id, "update": {
+                            "sessionUpdate": "tool_call" if outcome.endswith("tool") else "agent_thought_chunk",
+                            "toolCallId": "read", "title": "Read", "kind": "read",
+                            "content": {"type": "text", "text": "Thinking"},
+                        }})
+                        if late:
+                            await pause()
                     await send(text, "answer")
-                    await session.retry_timer
-                    self.stage = index
-                    while (self.release or 0) < index and not cancel.is_set():
-                        await asyncio.sleep(0.01)
+                    await pause()
                 if outcome == "failure":
                     await send(NOTICE[1:])
                     await send(FAILURE.replace("Bad Gateway", "private"))
@@ -120,24 +135,28 @@ def test_delayed_tagged_reply_is_live_only_until_the_stream_is_classified(tmp_pa
         store = http.app.state.host.store
         headers = {"x-chaathans-view": "summary"}
         try:
-            for index, expected in enumerate([" can", " can help."], 1):
+            previews = [["First  can"], ["First "], ["First ", " help."]] if late else [[" can"], [" can help."]]
+            for index, expected in enumerate(previews, 1):
                 eventually(lambda: runtime.stage == index)
                 view = http.get("/api/chats/" + chat, headers=headers)
                 assert view.status_code == 200
                 headers["if-none-match"] = view.headers["etag"]
-                assert [m["content"] for m in view.json()["messages"] if m["role"] == "assistant"] == [expected]
+                assert [m["content"] for m in view.json()["messages"] if m["role"] == "assistant"] == expected
                 assert not http.get("/api/chats/" + other).json()["messages"]
-                assert not any(m["role"] == "assistant" for m in store.items("message", run_id=run))
-                assert not any(e["type"] == "delta" for e in store.events(run))
+                durable = ["First "] if late else []
+                assert [m["content"] for m in store.items("message", run_id=run) if m["role"] == "assistant"] == durable
+                assert [e["text"] for e in store.events(run) if e["type"] == "delta"] == durable
                 runtime.release = index
         finally:
-            runtime.release = 2
+            runtime.release = len(previews)
         eventually(lambda: store.get("run", run).get("finished_at"))
-        assert store.get("run", run)["status"] == {"success": "completed", "failure": "failed", "cancel": "cancelled"}[outcome]
+        assert store.get("run", run)["status"] == {"failure": "failed", "cancel": "cancelled"}.get(outcome, "completed")
         saved = store.items("message", chat_id=chat)
         assert http.get("/api/chats/" + chat).json()["messages"] == saved
-        assert [m["content"] for m in saved if m["role"] == "assistant" and m.get("first_event_seq")] == [
-            "I can help." if outcome == "success" else " can help."]
+        replies = ["I can help." if outcome == "success" else " can help."]
+        if boundary:
+            replies = ["First I can", " help."] if late else ["I", " can help."]
+        assert [m["content"] for m in saved if m["role"] == "assistant" and m.get("first_event_seq")] == replies
         assert not any(e.get("_retry_preview") for e in store.events(run))
         assert "private" not in str(saved)
 

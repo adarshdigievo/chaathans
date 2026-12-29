@@ -2309,6 +2309,8 @@ class Host:
                         target = native_replies.get(event["message_id"])
                         if not target and not native_replies and not progress_after_reply:
                             target = reply
+                        if event.get("new_message"):
+                            target = None
                         stamp = now()
                         target = target or {"id": "stream-" + identifier, "role": "assistant", "content": "",
                                             "chat_id": run["chat_id"], "run_id": identifier, "created_at": stamp}
@@ -2316,8 +2318,6 @@ class Host:
                                                            "updated_at": stamp}
                         self.reply_preview_revision += 1
                     return
-                if kind == "delta":
-                    self.reply_previews.pop(identifier, None)
                 if kind == "show_visual":
                     if not extensions.get("dynamic_chat_ui") or not self.saved_preferences()["dynamic_chat_ui"]:
                         return {"error": "Visuals are unavailable in this turn. Answer in text."}
@@ -2337,13 +2337,16 @@ class Host:
                         return {"error": "Use a short, single-line title without credentials."}
                     suggested_title = candidate.strip()
                     return {"ok": True}
+                boundary = kind == "reasoning" and bool(event.get("text"))
                 if kind == "tool" and event.get("id"):
                     tool = (event.get("session_id"), event["id"])
                     if tool not in tools_seen:
-                        progress_after_reply = reply is not None
+                        boundary = True
                         tools_seen.add(tool)
-                elif kind == "reasoning" and event.get("text") and reply:
-                    progress_after_reply = True
+                if boundary:
+                    progress_after_reply = reply is not None
+                if (boundary or kind == "delta") and self.reply_previews.pop(identifier, None):
+                    self.reply_preview_revision += 1
                 if kind == "available_commands":
                     if extensions.get("native_owner_tools"):
                         key = self.command_catalogs.key(run["provider"], cwd, provider_row.get("catalog_revision"),
@@ -2770,7 +2773,8 @@ class Host:
                     decision = review_decision
                     if event.get("_retry_preview"):
                         decision = reviewers.ReviewDecision(identifier)
-                        decision.pending = review_decision.pending.copy()
+                        if not event.get("new_message"):
+                            decision.pending = review_decision.pending.copy()
                     for public in decision.deltas(event):
                         await emit(public)
                     return

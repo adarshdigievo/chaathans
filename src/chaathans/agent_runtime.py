@@ -51,6 +51,7 @@ _CODEX_SIGNIN_CACHE = {}
 _ACCOUNT_TAG_KEY = os.urandom(32)
 PROMPT_IDLE_SECONDS = 20 * 60
 RETRY_ACTIVITY_DELAY = 0.35
+RETRY_PREVIEW_BYTES = 4096
 SESSION_REOPEN_TIMEOUT = 90
 
 
@@ -1307,6 +1308,7 @@ class Session:
         self.retry_indents = {}
         self.retry_activity = False
         self.retry_deltas = []
+        self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
         self.retry_lock = asyncio.Lock()
         self.retry_timer = None
         self.retry_fence = None
@@ -1816,6 +1818,7 @@ class Session:
             self.retry_indents.clear()
             self.retry_activity = False
             self.retry_deltas.clear()
+            self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
             self.retry_fence = None
             self.published_boundary = self.published_answer = False
             self.stop_retry_timer()
@@ -1838,24 +1841,23 @@ class Session:
                     # Ambiguous text can still turn out to be ordinary prose.
                     # Release live activity, retaining only the positions of
                     # boundaries and tagged text until the prefix is known.
-                    pending, self.retry_deltas = self.retry_deltas, []
+                    # Revisit only newly queued activity, not the entire
+                    # answer on every timer tick.
+                    pending = self.retry_deltas[self.retry_scanned:]
+                    del self.retry_deltas[self.retry_scanned:]
                     for item in pending:
                         _, message_id, delta = item
                         if message_id is None and delta is not None:
                             await self.emit(delta)
                         else:
                             self.retry_deltas.append(item)
-                    # A tagged stream can continue until end_turn. Preview
-                    # only that reply while the earlier untagged text is
-                    # ambiguous. Commit the ordered deltas once classified.
-                    if self.retry_deltas:
-                        tag = self.retry_deltas[-1][1]
-                        if (tag and tag not in self.prior_message_ids
-                                and all(mid == tag for _, mid, _ in self.retry_deltas)):
-                            preview = "".join(delta for _, _, delta in self.retry_deltas)
-                            if preview.strip():
-                                await self.emit({"type": "delta", "message_id": tag, "text": preview,
-                                                 "_retry_preview": True})
+                            if message_id is None:
+                                # Retain the tool or thought boundary for
+                                # replay, but preview only the reply after it.
+                                self.retry_preview_start = len(self.retry_deltas)
+                                self.retry_preview_size = 0
+                    self.retry_scanned = len(self.retry_deltas)
+                    await self.preview_tagged_reply()
                     return
                 # Publishing changes message_texts. Capture whether the
                 # reply was new while its original ID is still observable.
@@ -1863,6 +1865,35 @@ class Session:
                 boundary, answer = self.retry_recovery()
                 await self.replay_retry_chunks()
                 self.published_boundary, self.published_answer = boundary, answer
+
+    async def preview_tagged_reply(self):
+        # Keep the complete stream for canonical replay. A preview is only
+        # the beginning of a single current reply, never provider text.
+        start = self.retry_preview_start
+        previous = self.retry_preview_size
+        if start >= len(self.retry_deltas) or previous >= RETRY_PREVIEW_BYTES:
+            return
+        tag = self.retry_deltas[start][1]
+        if not tag or tag in self.prior_message_ids:
+            return
+        head = bytearray()
+        for index in range(start, len(self.retry_deltas)):
+            _, mid, text = self.retry_deltas[index]
+            if mid != tag:
+                return
+            remaining = RETRY_PREVIEW_BYTES - len(head)
+            head.extend(text[:remaining].encode(errors="replace")[:remaining])
+            if len(head) == RETRY_PREVIEW_BYTES:
+                break
+        # Stream short replies promptly, then double the visible prefix
+        # between snapshots to bound repeated output even one byte at a time.
+        if len(head) <= previous or (previous >= 64 and len(head) < min(2 * previous, RETRY_PREVIEW_BYTES)):
+            return
+        preview = head.decode(errors="ignore")
+        self.retry_preview_size = len(head)
+        if preview.strip() and len(preview.encode()) > previous:
+            await self.emit({"type": "delta", "message_id": tag, "text": preview,
+                             "_retry_preview": True, "new_message": bool(start)})
 
     def discard_prior_fragments(self):
         # Before a split header is recognizable, a reused ID can still
@@ -1872,6 +1903,7 @@ class Session:
             item for item in self.retry_deltas
             if item[1] not in self.prior_message_ids or item[1] in self.message_texts
         ]
+        self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
 
     def retry_recovery(self):
         boundary = self.published_boundary
@@ -1938,6 +1970,7 @@ class Session:
             else:
                 await self.append_message_chunk(self.retry_indents.pop(message_id, "") + delta, message_id, continuing)
         self.retry_deltas.clear()
+        self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
         if text[start:]:
             await self.append_message_chunk(indent + text[start:], None, False)
 
@@ -2272,7 +2305,13 @@ class Session:
                             self.has_new_message_id = True
                         if text.strip():
                             self.retry_activity = True
-                    self.retry_deltas.append((len(self.retry_prefix), message_id, text))
+                    # Adjacent fragments at the same replay position can
+                    # share a bounded block. Never cross an activity marker.
+                    offset = len(self.retry_prefix)
+                    if (self.retry_deltas and self.retry_deltas[-1][:2] == (offset, message_id)
+                            and len(self.retry_deltas[-1][2]) + len(text) <= 4096):
+                        text = self.retry_deltas.pop()[2] + text
+                    self.retry_deltas.append((offset, message_id, text))
                     self.record_progress()
                     return
                 if self.retry_prefix and not named:
