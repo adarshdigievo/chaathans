@@ -114,6 +114,18 @@ class LateToolStatus(dict):
             self["_meta"] = {key: meta[key] for key in fields if isinstance(meta.get(key), dict)}
 
 
+def _approval_meta(meta):
+    """Only terminal output text is display-only. Preserve IDs and all other metadata."""
+    if not isinstance(meta, dict):
+        return meta
+    result = meta.copy()
+    for field in ("terminal_output", "terminal_output_delta"):
+        chunk = meta.get(field)
+        if isinstance(chunk, dict) and isinstance(chunk.get("data"), str):
+            result[field] = {**chunk, "data": ""}
+    return result
+
+
 def redact_payload(message, field, request_method, secret):
     """Decode permission notifications before scrubbing their user-controlled values."""
     payload = message[field]
@@ -152,13 +164,15 @@ def redact_payload(message, field, request_method, secret):
             clean = redact_credential({k: v for k, v in update.items() if k not in ("sessionUpdate", "toolCallId")}, secret)
             clean["sessionUpdate"] = kind
             clean["toolCallId"] = redact_credential(update.get("toolCallId"), secret)
-            fields = ("toolCallId", "rawInput", "title", "name", "kind", "_meta", "content", "locations")
+            fields = ("toolCallId", "rawInput", "title", "name", "kind", "content", "locations")
             # Scrubbing either the status key or its terminal value must
             # still revoke permission for the finished call.
             if update.get("status") in ("completed", "failed"):
                 fields += ("status",)
             missing = object()
-            if isinstance(update, RedactedTool) or any(clean.get(k, missing) != update.get(k, missing) for k in fields):
+            if (isinstance(update, RedactedTool)
+                    or _approval_meta(clean.get("_meta", missing)) != _approval_meta(update.get("_meta", missing))
+                    or any(clean.get(k, missing) != update.get(k, missing) for k in fields)):
                 clean = RedactedTool(clean)
             return {"sessionId": redact_credential(payload.get("sessionId"), secret), "update": clean}
         if kind in ("config_option_update", "current_mode_update"):

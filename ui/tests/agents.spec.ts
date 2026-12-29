@@ -3152,7 +3152,9 @@ test("workspace surfaces follow paginated native tools and listen for late termi
   await expect(page.getByRole("menu",{name:"Workspace header"})).toHaveCount(0);
   await expect(terminal.getByLabel("Command output")).toHaveText("running…");
   await expect(terminal).not.toContainText("Read tests");
-  stream.push({seq:503,type:"tool",id:"exec",session_id:"a",status:"completed",terminal:{output_delta:"six passed",exit_code:0,exited:true}});
+  stream.push({seq:503,type:"tool",id:"exec",session_id:"a",status:"unresolved"});
+  await expect(terminal).toContainText("No final status");
+  stream.push({seq:504,type:"tool",id:"exec",session_id:"a",status:"completed",terminal:{output_delta:"six passed",exit_code:0,exited:true}});
   await expect(terminal.getByLabel("Command output")).toHaveText("running… six passed");
   await expect(terminal).toContainText("Exit 0");
   await page.screenshot({path:info.outputPath("terminal-commands.png")});

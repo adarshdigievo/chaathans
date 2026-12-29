@@ -2037,6 +2037,52 @@ def test_late_terminal_output_after_completion(tmp_path, source, marker, tail, e
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("field", ["terminal_output", "terminal_output_delta"])
+@pytest.mark.parametrize("identity", ["unchanged", "terminal_id", "metadata", "input"])
+def test_redacting_terminal_text_preserves_only_unchanged_approvals(tmp_path, field, identity):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work, session.emit = "s", tmp_path, AsyncMock()
+        stream = asyncio.StreamReader()
+        call = {"toolCallId": "t", "kind": "execute", "name": "Bash", "rawInput": {"command": "echo safe"}}
+        params = {"sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}]}
+        secret = "fixture-private"
+        output = {"terminal_id": secret if identity == "terminal_id" else "term", "data": "result " + secret}
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "_meta": {field: output}}
+        if identity == "metadata":
+            update["_meta"]["claudeCode"] = {"toolName": secret}
+        if identity == "input":
+            update["rawInput"] = {"command": secret}
+        seen = asyncio.Event()
+
+        async def emit(event):
+            assert secret not in str(event)
+            if event.get("result") == "result [redacted]":
+                seen.set()
+
+        async def ask(form):
+            if not seen.is_set():
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                             "params": {"sessionId": "s", "update": update}}).encode() + b"\n")
+                await seen.wait()
+            return {"option": "ok"}
+
+        session.emit, session.ask = emit, ask
+        conn = session.conn = Connection(SimpleNamespace(stdout=stream), session.notify, session.handle, credential=secret)
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+        try:
+            await session.notify("session/update", {"sessionId": "s", "update": {"sessionUpdate": "tool_call", **call}})
+            for _ in range(2):
+                reply = await asyncio.wait_for(session.handle_request("session/request_permission", params), 2)
+                assert reply["outcome"]["outcome"] == ("selected" if identity == "unchanged" else "cancelled")
+            assert seen.is_set()
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("previous", ["active", "trailing", "between_turns"])
 @pytest.mark.parametrize("provider", ["claude", "codex", "copilot"])
 def test_reused_id_cannot_inherit_a_delayed_update(tmp_path, provider, previous):
@@ -2109,6 +2155,96 @@ def test_reused_id_cannot_inherit_a_delayed_update(tmp_path, provider, previous)
         session.conn = SimpleNamespace(request=request, prompt_open=True, prompt_number=0)
         await session.request_prompt([])
         await session.request_prompt([])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("worker", [True, False], ids=["worker", "owner"])
+@pytest.mark.parametrize("fresh", [False, True], ids=["request_only", "with_notification"])
+@pytest.mark.parametrize("with_patch", [True, False], ids=["diff", "raw_only"])
+@pytest.mark.parametrize("name, valid, invalid", [
+    ("Write", {"file_path": "notes", "content": "actual"}, [
+        {"file_path": "notes"}, {"file_path": "notes", "content": False},
+    ]),
+    ("Write", {"file_path": "notes", "file_text": "actual"}, [{"file_path": "notes", "file_text": 1}]),
+    ("Edit", {"file_path": "notes", "old_string": "old", "new_string": ""}, [
+        {"file_path": "notes", "old_string": "old"}, {"file_path": "notes", "new_string": ""},
+    ]),
+    ("NotebookEdit", {"notebook_path": "notes", "new_source": "actual"}, [
+        {"notebook_path": "notes"}, {"notebook_path": "notes", "new_source": None},
+    ]),
+    ("MultiEdit", {"file_path": "notes", "edits": [{"old_string": "old", "new_string": "actual"}]}, [
+        {"file_path": "notes", "edits": []}, {"file_path": "notes", "edits": [{"old_string": "old"}]},
+    ]),
+    (None, {"file_path": "notes", "content": ""}, [{"file_path": "notes"}]),
+])
+def test_claude_reused_id_requires_the_edit_shown_to_the_owner(
+    tmp_path, worker, fresh, with_patch, name, valid, invalid,
+):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work, session.emit = "s", tmp_path, AsyncMock()
+        session.worker = object() if worker else None
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"toolCallId": "t", "kind": "edit"}
+        if name:
+            call["name"] = name
+        if with_patch:
+            text = valid.get("content", valid.get("new_string", "actual"))
+            call["content"] = [{"type": "diff", "path": "notes", "newText": text}]
+
+        async def approve(raw):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {**call, "rawInput": raw},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        async def request(method, params, *, timeout):
+            session.conn.prompt_number += 1
+            first = session.conn.prompt_number == 1
+            if first or fresh:
+                raw = {"file_path": "notes", "content": "old"} if first else valid
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "t", "kind": "edit",
+                    "name": "Write" if first else name, "rawInput": raw,
+                }})
+            if not first:
+                for raw in invalid:
+                    assert (await approve(raw))["outcome"]["outcome"] == "cancelled"
+                session.ask.assert_not_awaited()
+                grant = await approve(valid)
+                assert grant.still_allowed()
+                if not worker:
+                    assert json.loads(session.ask.await_args.args[0]["tool"]["input"]) == valid
+                assert (await approve(invalid[0]))["outcome"]["outcome"] == "cancelled"
+                assert not grant.still_allowed()
+            return {"stopReason": "end_turn"}
+
+        session.conn = SimpleNamespace(request=request, prompt_open=True, prompt_number=0)
+        await session.request_prompt([])
+        await session.request_prompt([])
+
+    asyncio.run(run())
+
+
+def test_claude_reused_edit_diff_cannot_replace_a_disclosed_option(tmp_path):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work, session.emit = "s", tmp_path, AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        session.previous_tool_ids.add("t")
+        call = {"toolCallId": "t", "kind": "edit", "_meta": {"claudeCode": {"toolName": "Edit"}}}
+        raw = {"file_path": "notes", "old_string": "a", "new_string": "b"}
+        await session.notify("session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", **call, "rawInput": {**raw, "replace_all": True},
+        }})
+        result = await session.handle_request("session/request_permission", {
+            "sessionId": "s", "toolCall": {**call, "rawInput": raw,
+                "content": [{"type": "diff", "path": "notes", "newText": "b"}]},
+            "options": [{"kind": "allow_once", "optionId": "ok"}],
+        })
+        assert result["outcome"]["outcome"] == "cancelled"
+        session.ask.assert_not_awaited()
 
     asyncio.run(run())
 
@@ -2630,7 +2766,7 @@ def test_reused_id_failure_withdraws_only_the_matching_action(tmp_path, phase, a
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("source", ["prior_command", "prior_terminal", "current", "ambiguous", "redacted"])
+@pytest.mark.parametrize("source", ["prior_command", "prior_terminal", "current", "ambiguous", "redacted", "unresolved"])
 def test_reused_id_across_chat_turns_keeps_only_current_activity(tmp_path, source):
     async def run():
         (tmp_path / "workspace-proposals").mkdir()
@@ -2652,7 +2788,7 @@ def test_reused_id_across_chat_turns_keeps_only_current_activity(tmp_path, sourc
             number = message["id"]
             if number == 91:
                 replies.append(message["result"]["outcome"]["outcome"])
-                if source != "current":
+                if source not in ("current", "unresolved"):
                     update("tool_call_update", status="completed", rawInput={"command": "second"},
                            rawOutput={"stdout": "second output", "exitCode": 0})
                 send(id=2, result={"stopReason": "end_turn"})
@@ -2672,6 +2808,7 @@ def test_reused_id_across_chat_turns_keeps_only_current_activity(tmp_path, sourc
                 "prior_terminal": {"_meta": {"terminal_exit": {"terminal_id": "first", "exit_code": 7}}},
                 "current": {"rawInput": {"command": "second"}},
                 "ambiguous": {},
+                "unresolved": {},
                 "redacted": {"locations": [{"path": "unlisted"}]},
             }[source]
             update("tool_call_update", status="failed", rawOutput={"stdout": "failed output", "exitCode": 7}, **marker)
@@ -2687,8 +2824,12 @@ def test_reused_id_across_chat_turns_keeps_only_current_activity(tmp_path, sourc
             events = [call.args[0] for call in emit.await_args_list]
             tools = [event for event in events if event["type"] == "tool"]
             assert [event["id"] for event in tools] == ["t", "t"]
-            assert tools[-1]["status"] == ("failed" if source == "current" else "completed")
-            assert tools[-1]["result"] == ("failed output" if source == "current" else "second output")
+            if source == "unresolved":
+                assert tools[-1] == {"type": "tool", "id": "t", "session_id": "s", "status": "unresolved"}
+                assert not any(e["type"] == "evidence" for e in events)
+            else:
+                assert tools[-1]["status"] == ("failed" if source == "current" else "completed")
+                assert tools[-1]["result"] == ("failed output" if source == "current" else "second output")
             assert "first" not in str(tools)
         finally:
             stream.feed_eof()

@@ -26,6 +26,7 @@ from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
 from .acp_observation import (
     action_markers, codex_setup_notice, complete_patch, observe_tool, retry_output_target, terminal_output_field,
+    text_result,
 )
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
@@ -1076,6 +1077,28 @@ def permission_content(provider, content):
     return None
 
 
+def complete_claude_edit(name, raw):
+    """Claude's owner prompt shows the native arguments, even when a diff is supplied."""
+    if not isinstance(raw, dict):
+        return False
+    notebook = name == "NotebookEdit" or not name and "notebook_path" in raw
+    path = raw.get("notebook_path" if notebook else "file_path")
+    if not isinstance(path, str) or not path.strip():
+        return False
+    if notebook:
+        return isinstance(raw.get("new_source"), str)
+    if name == "Write" or not name and "old_string" not in raw:
+        # The adapter also accepts these aliases. Empty text is a valid write.
+        content = next((raw[key] for key in ("content", "file_text", "file_content") if raw.get(key) is not None), None)
+        return isinstance(content, str)
+    edits = raw.get("edits") if name == "MultiEdit" else [raw]
+    return isinstance(edits, list) and bool(edits) and all(
+        isinstance(edit, dict) and isinstance(edit.get("old_string"), str)
+        and isinstance(edit.get("new_string"), str) and isinstance(edit.get("replace_all", False), bool)
+        for edit in edits
+    )
+
+
 def complete_reused_action(provider, requested, tracked):
     """A reused ID needs a self-contained permission request, even for a worker."""
     kind = requested.get("kind")
@@ -1093,7 +1116,15 @@ def complete_reused_action(provider, requested, tracked):
             if not isinstance(value, str) or not value.strip():
                 return False
     if kind == "edit" and (patch or tracked.get("_needs_diff")):
-        return complete_patch(patch)
+        if not complete_patch(patch):
+            return False
+        if provider != "claude":
+            return True
+    name = requested.get("name")
+    if (provider == "claude" and not requested.get("server")
+            and (kind == "edit" or name in ("Write", "Edit", "MultiEdit", "NotebookEdit"))
+            and not complete_claude_edit(name, raw)):
+        return False
     if isinstance(raw, dict):
         return bool(raw) and all(raw.get(key) is not None for key in tracked.get("_input_keys", ()))
     if tracked.get("_input_keys"):
@@ -1180,6 +1211,7 @@ class Session:
         self.tool_activity = {}
         self.activity_ids = {}
         self.prompt_actions = {}
+        self.unmatched_completions = set()
         self.refused_operations = set()
         self.last_plan = None
         self.options = []
@@ -1650,6 +1682,7 @@ class Session:
         # resets. They cannot supply inputs for a new permission request.
         previous = getattr(self.conn, "prompt_number", 0)
         self.prompt_actions = {key: action for key, action in self.prompt_actions.items() if key[0] == previous}
+        self.unmatched_completions.clear()
         self.previous_tool_ids.update(key for key in self.permission_evidence if isinstance(key, str))
         self.tool_calls.clear()
         self.permission_evidence.clear()
@@ -1662,6 +1695,14 @@ class Session:
                 result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
+                # The run can continue into another prompt. Don't leave
+                # an ambiguous result running or invent an exit for it.
+                for display in tuple(self.unmatched_completions):
+                    outcome = self.tool_activity[display].get("outcome")
+                    terminal = self.terminals.get(display, {})
+                    if (self.emit and outcome in ("running", "in_progress", "pending")
+                            and not terminal.get("exited") and "exit_code" not in terminal):
+                        await self.emit({"type": "tool", "id": display, "session_id": self.id, "status": "unresolved"})
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
@@ -1719,6 +1760,11 @@ class Session:
                 # changes may still withdraw a pending choice, but must never
                 # populate the retry's permission cache or Activity.
                 key = getattr(update, "approval_key", update.get("toolCallId"))
+                completed = update.get("status") in ("completed", "failed")
+                if completed:
+                    display = self.activity_ids.get((getattr(self.conn, "prompt_number", 0), key))
+                    if display is not None:
+                        self.unmatched_completions.add(display)
                 pending = self.permission_evidence.get(key, {}).get("_guards")
                 if pending:
                     changes = permission_fields({k: v for k, v in update.items()
@@ -1728,7 +1774,7 @@ class Session:
                     # Two calls can have identical inputs. A completion
                     # repeating the action must still stop a pending grant,
                     # even if it cannot identify either Activity entry.
-                    finished = update.get("status") in ("completed", "failed") and (
+                    finished = completed and (
                         changes.get("rawInput") is not None or complete_patch(changes.get("content"))
                     )
                     # Scrubbing can remove the very field being compared.
@@ -1977,6 +2023,9 @@ class Session:
             # replace the displayed transcript, even with an identical tail
             # once the output window is full.
             changes["output"] = hash(terminal["output"])
+            # A growing snapshot may have the same clipped tail.
+            if terminal.get("truncated") and update.get("rawOutput") is not None:
+                changes["snapshot"] = hash(text_result(update["rawOutput"]))
             meta = update.get("_meta")
             if isinstance(meta, dict):
                 _, delta = terminal_output_field(meta)

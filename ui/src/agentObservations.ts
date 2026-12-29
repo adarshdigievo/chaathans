@@ -148,7 +148,7 @@ export const transcript = (value: string) => value
 
 const statusNames: Record<string, string> = {
   running: "Running", pending: "Pending", in_progress: "Running", completed: "Completed", failed: "Failed",
-  cancelled: "Cancelled", canceled: "Cancelled",
+  cancelled: "Cancelled", canceled: "Cancelled", unresolved: "No final status",
 };
 
 function status(item: ActionHeader, running: boolean) {
