@@ -1875,7 +1875,7 @@ class Session:
                 quoted = bool(self.retry_fence and self.retry_fence.quoted and not self.after_progress
                               and not self.pending_retry_error)
                 inline = (self.retry_fence and not self.after_progress and not self.pending_retry_error
-                          and self.retry_fence.inline_ticks == 1)
+                          and self.retry_fence.inline)
                 if (quoted or inline) and not named:
                     from . import copilot_adapter
                     # A plan or tool result can be replayed in order without
@@ -1959,26 +1959,30 @@ class Session:
                         for split in range(len(self.retry_prefix), 0, -1):
                             if split < len(self.retry_prefix) and combined[split] not in "EI":
                                 continue
-                            if starts_diagnostic(combined[split:]):
-                                if copilot_adapter.truncated_retry_failure(combined[:split]):
+                            tail = combined[split:]
+                            truncated = copilot_adapter.truncated_retry_failure(combined[:split])
+                            # A transport newline after an unfinished notice
+                            # cannot turn the preceding error back into prose.
+                            if starts_diagnostic(tail) or (truncated and starts_diagnostic(tail.rstrip())):
+                                if truncated:
                                     # A subsequent provider frame cannot turn a
                                     # truncated failure into an answer. Wait if
                                     # the new E or I might still be prose.
                                     self.record_progress()
                                     self.retry_prefix = combined[:split]
-                                    part = combined[split:].lstrip()
-                                    if (len(combined) - split <= 256 and not copilot_adapter.is_notice(part)
+                                    part = tail.strip()
+                                    if (len(tail) <= 256 and not copilot_adapter.is_notice(part)
                                             and (copilot_adapter.retry_notice_prefix(part)
                                                  or "Error: Execution failed: ".startswith(part)
                                                  or copilot_adapter.retry_failure_prefix(part))):
-                                        self.retry_followup = combined[split:]
+                                        self.retry_followup = tail
                                     else:
                                         await self.flush_retry_prefix()
                                     return
                                 # The previous header no longer matches. A
                                 # tentative suffix is not an answer boundary.
                                 embedded_prefix = False
-                                self.retry_prefix, text = "", combined[split:]
+                                self.retry_prefix, text = "", tail
                                 await self.replay_retry_chunks(combined[:split])
                                 break
                         else:

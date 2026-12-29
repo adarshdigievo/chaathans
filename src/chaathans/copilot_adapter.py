@@ -181,7 +181,7 @@ class StreamingFence:
         self.start_line()
 
     def start_line(self):
-        self.inline_ticks = 0
+        self.inline_width = self.inline_run = 0
         self.trailing_escape = False
         self.width = 0
         self.prefix = self.marker = ""
@@ -190,6 +190,29 @@ class StreamingFence:
     @property
     def quoted(self):
         return self.opening is not None or (self.width >= 3 and not self.invalid)
+
+    @property
+    def inline(self):
+        # The next non-backtick closes a span only for a matching run.
+        # Two zeroes mean ordinary text, a pending run alone opens a span.
+        return self.inline_width != self.inline_run
+
+    def feed_inline(self, body):
+        # Runs and escapes may span frames. Backslashes within a code
+        # span are literal, and shorter or longer runs do not close it.
+        if not self.inline_run and not self.trailing_escape and "`" not in body and "\\" not in body:
+            return
+        for char in body:
+            if char == "`" and not self.trailing_escape:
+                self.inline_run += 1
+                continue
+            if self.inline_run:
+                if not self.inline_width:
+                    self.inline_width = self.inline_run
+                elif self.inline_width == self.inline_run:
+                    self.inline_width = 0
+                self.inline_run = 0
+            self.trailing_escape = not self.inline_width and char == "\\" and not self.trailing_escape
 
     def spelled_header(self, prefix, text):
         """Only a header spelled entirely one character at a time is quoted code."""
@@ -214,12 +237,7 @@ class StreamingFence:
         for line in text.splitlines(keepends=True):
             body = line.rstrip("\r\n")
             if body and not self.opening:
-                # Recognize a single unescaped inline opener on this line,
-                # even when a log label separates it from the quoted error.
-                self.inline_ticks += body.count("`") - body.count("\\`")
-                if self.trailing_escape and body.startswith("`"):
-                    self.inline_ticks -= 1
-                self.trailing_escape = body.endswith("\\")
+                self.feed_inline(body)
             if not self.invalid:
                 if not self.marker:
                     # List indentation, quote marks and a list marker can

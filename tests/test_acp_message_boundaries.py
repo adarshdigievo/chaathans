@@ -534,6 +534,7 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
     ("    ", "indented answer"),
     ("Error: Failed to get response from the AI model; retried 5 times ", "and it worked."),
     ("Error: Failed to get response from the AI model; retried 5 times ", "I", " got a response."),
+    ("Error: Failed to get response from the AI model; retried 5 times ", "I", " ", "got a response."),
     ("Error: Failed to get response from the AI model; retried 5 times ", "E", "verything worked."),
     ("\n", "Info: Response was interrupted due to a server error.",
      "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"),
@@ -1202,7 +1203,8 @@ def test_copilot_truncated_retry_header_is_not_an_answer(tmp_path, start, tail):
 
 @pytest.mark.parametrize("fenced", [False, True])
 @pytest.mark.parametrize("next_frame", ["notice", "split_notice", "interrupt", "error", "split_error", "later_text", "new_id",
-                                      "notice_error", "I_error", "E_error", "I_split_error", "E_split_error"])
+                                      "notice_error", "I_error", "E_error", "I_split_error", "E_split_error",
+                                      "I_blank_error", "E_blank_error", "notice_blank_error", "I_attached_error"])
 def test_copilot_diagnostic_after_truncated_header_does_not_publish_it(tmp_path, fenced, next_frame):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -1221,7 +1223,11 @@ def test_copilot_diagnostic_after_truncated_header_does_not_publish_it(tmp_path,
             frame = "Error: Execution failed: private"
         parts = [opening or notice, "Error: Failed to get response from the AI model; retried 5 times"]
         if next_frame.endswith("_error") and next_frame != "split_error":
-            parts.append("Info: Reconnecting · attempt " if next_frame == "notice_error" else next_frame[0])
+            parts.append("Info: Reconnecting · attempt " if next_frame.startswith("notice") else next_frame[0])
+            if "blank" in next_frame:
+                parts.extend(["\r", "\n"])
+            if "attached" in next_frame:
+                parts[-1] += "\n"
         parts.extend([frame[:1], frame[1:]] if "split" in next_frame else [frame])
         if next_frame in {"later_text", "new_id"}:
             parts.append("Follow-up")
@@ -1849,6 +1855,47 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     asyncio.run(session.request_prompt([]))
     assert "".join(session.text) == "".join(chunks)
     assert "".join(event["text"] for event in events if event["type"] == "delta") == "".join(chunks)
+
+
+@pytest.mark.parametrize("prefix, closing", [
+    ("Try `copilot` to see `", "`."),
+    ("Try `copilot` to see `stderr: ", "`."),
+    ("Try ``a ` literal`` to see ``stderr: ", "``."),
+    ("The log said ``a ` literal before ", "``."),
+    (r"Escaped \` and `stderr: ", "`."),
+    (r"Even backslashes \\`stderr: ", "`."),
+    ("After `one` and `two`: ", ""),
+    ("After ``one ` tick``: ", ""),
+    (r"After `one` and an escaped \`: ", ""),
+])
+@pytest.mark.parametrize("mode", ["characters", "separate", "split"])
+def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, mode):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    line = "Error: Execution failed: timeout"
+    parts = list(line) if mode == "characters" else [line] if mode == "separate" else [line[:12], line[12:]]
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in [*prefix, *parts, *closing]:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if closing and mode == "characters":
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == prefix + line + closing
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "timeout" not in str(events)
+        assert "".join(session.text) == prefix
 
 
 @pytest.mark.parametrize("opening, indent, marker", [
