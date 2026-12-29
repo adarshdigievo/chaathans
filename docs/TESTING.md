@@ -10,6 +10,12 @@ Across providers, each permission request needs a nonblank string `toolCallId` a
 
 The tests verify that a pending choice is withdrawn when the action, remote tool identity, available permissions or patch changes before delivery. A replacement request cannot silently reuse a superseded input. Trailing tool output can still appear in Activity after a turn ends. It cannot authorize work in the next turn.
 
+Run `uv run --locked pytest -q tests/test_approval_redaction.py -k "unmatched_tool_update or repeated_tool_call or followup_prompt or registry_prompt"` to check these cases with simulated ACP traffic.
+
+- Claude file inputs and Codex edit previews can arrive in a complete permission request. A progress update can withdraw a decision. Only a fresh `tool_call` in this prompt lets later updates supply missing inputs. If a retry omits a required input, the earlier queued approval must also be cancelled.
+- Claude, Codex and registry agents must start each new action with a distinct ID within a prompt. Starting a second call with the same ID withdraws pending and queued approvals for that ID.
+- The Copilot fixtures check that a follow-up prompt cannot inherit the previous prompt’s tool inputs. Registry fixtures also check the selected permission mode before dispatch.
+
 The transport checks the selected mode again before sending a prompt. It withholds the prompt if the mode widened or a pending update prevents confirmation. Retry after pending updates finish. If the agent widened its mode, reconnect the chat first.
 
 ## Desktop and browser checks

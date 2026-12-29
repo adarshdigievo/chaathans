@@ -1590,9 +1590,9 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("fresh", [False, True], ids=["inline", "later_call"])
+@pytest.mark.parametrize("case", ["inline", "later_call", "omitted", "repeated"])
 @pytest.mark.parametrize("provider", ["claude", "codex"])
-def test_unmatched_tool_update_can_withdraw_but_not_supply_an_approval(tmp_path, provider, fresh):
+def test_unmatched_tool_update_can_withdraw_but_not_supply_an_approval(tmp_path, provider, case):
     async def run():
         session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
         session.work = tmp_path
@@ -1620,7 +1620,7 @@ def test_unmatched_tool_update_can_withdraw_but_not_supply_an_approval(tmp_path,
         await notify(**evidence("stale"))
         assert (await request())["outcome"]["outcome"] == "cancelled"
         session.ask.assert_not_awaited()
-        if fresh:
+        if case == "later_call":
             await notify("tool_call", **call)
             assert (await request())["outcome"]["outcome"] == "cancelled"
             await notify(**evidence("current"))
@@ -1630,6 +1630,17 @@ def test_unmatched_tool_update_can_withdraw_but_not_supply_an_approval(tmp_path,
         assert grant.still_allowed()
         shown = session.ask.await_args.args[0]["tool"]["input"]
         assert "current" in shown and "stale" not in shown
+        if case in {"omitted", "repeated"}:
+            # Confirmation in a progress update cannot make standalone
+            # inputs reusable or hide their omission in a later request.
+            await notify(**evidence("current"))
+            assert grant.still_allowed()
+            if case == "omitted":
+                assert (await request())["outcome"]["outcome"] == "cancelled"
+                assert not grant.still_allowed()
+                return
+            repeated = await request(**evidence("current"))
+            assert repeated.still_allowed() and grant.still_allowed()
         await notify(**evidence("different"))
         assert not grant.still_allowed()
 

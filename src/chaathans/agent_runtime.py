@@ -2008,7 +2008,9 @@ class Session:
         inline = call.get("content")
         if isinstance(inline, list) and any(isinstance(c, dict) and c.get("type") == "diff" for c in inline):
             requested["content"] = inline
-        expected = {**before, **{key: snapshot(value) for key, value in requested.items()}}
+        # An unmatched update can revoke a grant but cannot supply omitted
+        # fields to a replacement request, even if it echoed the inline input.
+        expected = {key: snapshot(requested.get(key, prior.get(key))) for key in fields}
         # Reordering options is harmless. Changing their authority is not.
         expected["_options"] = {o["optionId"]: snapshot(o.get("kind")) for o in options}
         # A new request can supersede the action without an intervening tool
