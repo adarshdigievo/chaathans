@@ -9,7 +9,7 @@ import logging
 import sqlite3
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -158,6 +158,7 @@ class Host:
         self.watch_storage_retry_at = 0.0
         self.watch_storage_failures = {}
         self.github_issue_posts = {}
+        self.creating_chats = Counter()
         self.dispatch = None
         self.wake = asyncio.Event()
         self.stopping = False
@@ -901,6 +902,7 @@ class Host:
             and not any(r.get("watch_id") == w["id"] for r in turns)
         ]
         titles = [r["title"] for r in turns] + [w["name"] for w in watches]
+        titles.extend("Creating a chat" for _ in self.creating_chats.elements())
         titles.extend("Creating a GitHub issue" for task in self.github_issue_posts.values() if not task.done())
         if self.suggestion_planner.task and not self.suggestion_planner.task.done():
             titles.append("Planning suggestions")

@@ -930,10 +930,12 @@ def test_new_chat_grant_checks_committed_runtime_config(repo, tmp_path):
         assert not post(http, "/chats", request).get("worktree")
 
 
-def test_cannot_remove_project_during_chat_setup(repo, tmp_path, monkeypatch):
+def test_cannot_remove_project_or_finish_update_during_chat_setup(repo, tmp_path, monkeypatch):
     from threading import Event
     from chaathans import chat_worktrees
 
+    monkeypatch.setenv("CHAATHANS_DESKTOP_PROOF", "local-proof")
+    headers = {"X-Chaathans-Desktop": "local-proof"}
     started, resume = Event(), Event()
     original = chat_worktrees._create
 
@@ -951,9 +953,20 @@ def test_cannot_remove_project_during_chat_setup(repo, tmp_path, monkeypatch):
             try:
                 assert started.wait(15)
                 assert http.delete(path).status_code == 409
+                drain = http.post("/api/desktop/update-drain", json={"enabled": True}, headers=headers).json()
+                assert drain["active_tasks"] == 1 and drain["active_titles"] == ["Creating a chat"]
+                assert http.get("/api/desktop/activity").json()["drain_tasks"] == 1
+                assert http.post("/api/desktop/update-backup", json={}, headers=headers).status_code == 409
+                assert http.post("/api/chats", json={"project_id": project["id"]}).status_code == 409
             finally:
                 resume.set()
             chat = job.result()
+        assert http.get("/api/desktop/activity").json()["drain_tasks"] == 0
+        snapshot = http.post("/api/desktop/update-backup", json={}, headers=headers)
+        assert snapshot.status_code == 200 and snapshot.json()["storage_version"] == 2
+        assert http.post("/api/chats", json={"project_id": project["id"]}).status_code == 409
+        http.post("/api/desktop/update-drain", json={"enabled": False}, headers=headers).raise_for_status()
+        post(http, "/chats", {"project_id": project["id"]})
         http.delete(path).raise_for_status()
         assert http.app.state.host.store.get("chat", chat["id"])["archived"]
 
@@ -987,6 +1000,7 @@ def test_cancelled_setup_keeps_project_busy_until_checkout_is_bound(repo, tmp_pa
                     task.cancel()
                     await asyncio.sleep(0)
                 assert not task.done()
+                assert "Creating a chat" in http.app.state.host.drain_activity()["active_titles"]
                 assert chat_worktrees._creation_locks[project["path"]].locked()
                 with pytest.raises(Problem, match="Wait for chat setup"):
                     await handlers["remove_project"](project["id"])
@@ -996,6 +1010,7 @@ def test_cancelled_setup_keeps_project_busy_until_checkout_is_bound(repo, tmp_pa
                     await task
 
         http.portal.call(check)
+        assert not http.app.state.host.creating_chats
         chats = http.app.state.host.store.items("chat", project_id=project["id"])
         assert len(chats) == 1
         assert Path(chats[0]["worktree"]["path"]).is_dir()

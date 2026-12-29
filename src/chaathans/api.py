@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 import os
 import secrets
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -625,11 +625,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 )
         return {"project": project, "chat": chat}
 
-    creating_chats = Counter()
-
     @app.delete("/api/projects/{identifier}")
     async def remove_project(identifier: str):
-        if creating_chats[identifier]:
+        if host().creating_chats[identifier]:
             raise Problem(409, "Wait for chat setup to finish before removing this project.")
         return project_lifecycle.remove(host(), identifier)
 
@@ -745,6 +743,12 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         values = request.model_dump()
         if "title" in request.model_fields_set:
             values["title_source"] = "manual"
+        # Projectless chats can still queue messages while the host drains.
+        # Admit project setup before its first await and keep the reservation
+        # through Git completion and the transaction that binds the checkout.
+        if entry and host().draining:
+            raise Problem(409, "The host is preparing an update. Try again after it restarts.")
+        creating_chats = host().creating_chats
         creating_chats[request.project_id] += 1
         try:
             await host().configure_permissions({}, values)

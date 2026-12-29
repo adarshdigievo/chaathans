@@ -50,6 +50,9 @@ async function main() {
   const git = (cwd, ...args) => execFileSync('git', args, {cwd, env, windowsHide:true});
   let app;
   try {
+    // Give Electron the canonical fixture directory even if Windows has
+    // different TEMP and TMP paths or a short name for the runner profile.
+    if (windows) Object.assign(env, {TEMP:root, TMP:root});
     for (const key of ['APPDATA','LOCALAPPDATA','CODEX_HOME','CLAUDE_CONFIG_DIR','COPILOT_HOME','GH_CONFIG_DIR']) {
       env[key] = path.join(root, key);
       await fs.mkdir(env[key]);
