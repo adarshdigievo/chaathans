@@ -1907,6 +1907,7 @@ def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tm
             assert final["result"] == "result [redacted] [redacted]"
             assert final["terminal"]["exit_code"] == code
             if output == "split":
+                assert "fixture-" not in str(events)
                 assert final["terminal"]["output"] == final["result"]
                 assert "output_delta" not in final["terminal"]
             if output != "rawOutput":
@@ -1919,6 +1920,62 @@ def test_buffered_tool_completion_finishes_activity_without_seeding_the_retry(tm
             retry.set()
             stream.feed_eof()
             await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("parts, expected", [
+    (["first fix", "ture-pr", "ivate", "!"], ["first ", "first ", "first [redacted]", "first [redacted]!"]),
+    (["marker opaque", "!", "!"], ["marker [redacted]", "marker [redacted]!", "marker [redacted]!!"]),
+    (["ok fixture-", "private!", " tail"], ["ok ", "ok [redacted]!", "ok [redacted]! tail"]),
+    (["ok fixture-", "plain"], ["ok ", "ok fixture-plain"]),
+    (["ending fix"], ["ending "]),
+    (["null fix"], ["null "]),
+    (["data fix", "ture-private!"], ["[redacted] ", "[redacted] [redacted]!"]),
+    (["a partial", "-key", "-and-more!"], ["a ", "a [redacted]", "a [redacted]!"]),
+])
+def test_terminal_events_never_publish_credential_prefixes(tmp_path, parts, expected):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        session.id = "s"
+        session.emit = AsyncMock()
+        stream = asyncio.StreamReader()
+        secrets = ("fixture-private", "private", "opaque", "redacted", "partial-key", "partial-key-and-more")
+        if parts[0] == "data fix":
+            secrets += ("_meta", "data", "terminal_output")
+        conn = session.conn = Connection(SimpleNamespace(stdout=stream), session.notify, None, credential=secrets)
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+        for i, part in enumerate([*parts, None]):
+            update = {"sessionUpdate": "tool_call_update" if i else "tool_call",
+                      "toolCallId": "t", "kind": "execute"}
+            if part is not None:
+                field = "terminal_output_delta" if i % 2 else "terminal_output"
+                update["_meta"] = {field: {"terminal_id": "term", "data": part}}
+            elif parts == ["null fix"]:
+                update.update(status="failed", _meta=None, rawOutput=None)
+            else:
+                update.update(status="completed", _meta={"terminal_exit": {"exit_code": 0}})
+            if i == 1:
+                foreign = {"sessionUpdate": "tool_call_update", "toolCallId": "t",
+                           "_meta": {"terminal_output_delta": {"terminal_id": "term", "data": "noise"}}}
+                stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                             "params": {"sessionId": "other", "update": foreign}}).encode() + b"\n")
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                         "params": {"sessionId": "s", "update": update}}).encode() + b"\n")
+        stream.feed_eof()
+        await conn.reader
+        events = [call.args[0] for call in session.emit.await_args_list]
+        tools = [event for event in events if event["type"] == "tool"]
+        assert len(tools) == len(parts) + 1
+        final = parts[0] if len(parts) == 1 else expected[-1]
+        shown = ""
+        for event, visible in zip(tools, [*expected, final]):
+            terminal = event["terminal"]
+            shown = terminal.get("output", shown + terminal.get("output_delta", ""))
+            assert shown == visible
+            assert event.get("result", shown) == visible
+        if parts[0] not in ("null fix", "data fix"):
+            assert events[-1]["content"] == "Exit code 0.\n" + final
 
     asyncio.run(run())
 

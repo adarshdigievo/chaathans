@@ -35,6 +35,58 @@ def text_result(value):
     return None
 
 
+class TerminalChunk(str):
+    """An append frame already processed by the transport's stream redactor."""
+
+
+def redact_terminal_output(original, session_id, credentials, prefixes):
+    """Scrub append-only terminal data before the first observable frame."""
+    if not isinstance(original.get("toolCallId"), str):
+        return
+    call = (session_id if isinstance(session_id, str) else None, original["toolCallId"])
+    meta = original.get("_meta") or {}
+    if not isinstance(meta, dict):
+        return
+    field = "terminal_output_delta" if meta.get("terminal_output_delta") else "terminal_output"
+    delta = meta.get(field) or {}
+    final = bool(meta.get("terminal_exit")) or original.get("status") in ("completed", "failed")
+    chunk = delta.get("data") if isinstance(delta, dict) else None
+    if not isinstance(chunk, str):
+        if call in prefixes and text_result(original.get("rawOutput")):
+            # A complete snapshot replaces the stream.
+            prefixes.pop(call, None)
+        if not final or call not in prefixes:
+            return
+        chunk = ""
+    # Work from wire text. A shorter credential already replaced by the
+    # per-frame scrubber could otherwise hide a longer, split match.
+    prefix, covered = prefixes.pop(call, ("", 0))
+    text = prefix + chunk
+    parts = []
+    for start, char in enumerate(text):
+        hold = False
+        end = start
+        for secret in credentials:
+            if not secret or secret[0] != char:
+                continue
+            if text.startswith(secret, start):
+                end = max(end, start + len(secret))
+            elif not final and start + len(secret) > len(text) and secret.startswith(text[start:]):
+                hold = True
+        if end > start:
+            if start >= covered:
+                parts.extend((text[covered:start], "[redacted]"))
+            covered = max(covered, end)
+        if hold:
+            # The suffix may overlap an already emitted marker. Remember
+            # how much it covers so neither the marker nor its text repeats.
+            prefixes[call] = text[start:], max(0, covered - start)
+            text = text[:start]
+            break
+    parts.append(text[covered:])
+    return field, TerminalChunk("".join(parts))
+
+
 def observe_tool(update, session_id, terminals, *, credentials=()):
     """Return the partial tool event and optional terminal-exit evidence for its run."""
     call = update["toolCallId"]
@@ -94,19 +146,18 @@ def observe_tool(update, session_id, terminals, *, credentials=()):
     cwd = info.get("cwd") or (raw.get("cwd") if isinstance(raw, dict) else None)
     if isinstance(cwd, str):
         fields["cwd"] = safe_message(cwd)
-    if isinstance(delta.get("data"), str):
-        # Both adapters use append chunks for terminal_output and terminal_output_delta.
-        chunk = delta["data"]
+    # Both adapters append chunks. Standalone observers may receive
+    # unfiltered frames, but never match against inserted markers again.
+    chunk = delta.get("data")
+    if credentials and not isinstance(chunk, TerminalChunk):
+        cleaned = redact_terminal_output(update, session_id, credentials, terminal.setdefault("prefixes", {}))
+        chunk = cleaned[1] if cleaned else None
+    if isinstance(chunk, str):
         prior = terminal["raw"]
         raw_text = prior + chunk
-        # The transport scrubs each frame separately. A credential split
-        # across output chunks becomes visible only after joining them.
-        for secret in credentials:
-            if secret:
-                raw_text = raw_text.replace(secret, "[redacted]")
         redacted = SECRET.sub("[redacted]", raw_text)[-OUTPUT_LIMIT:]
         sanitized_chunk = SECRET.sub("[redacted]", chunk)
-        if (SECRET.sub("[redacted]", prior) + sanitized_chunk)[-OUTPUT_LIMIT:] == redacted:
+        if "[redacted]" not in chunk and (SECRET.sub("[redacted]", prior) + sanitized_chunk)[-OUTPUT_LIMIT:] == redacted:
             fields["output_delta"] = sanitized_chunk[-OUTPUT_LIMIT:]
         else:
             fields["output"] = redacted

@@ -84,3 +84,24 @@ def test_codex_mcp_search_is_a_tool_with_results_even_when_reported_as_execute()
     }, "s", state)
     assert result["result"] == "Source: https://python.org"
     assert "terminal" not in result and proof is None
+
+
+def test_standalone_terminal_scrubs_overlapping_credentials_and_flushes_each_call():
+    state = {}
+
+    def record(identifier, text=None, **kwargs):
+        meta = {"terminal_output": {"terminal_id": identifier, "data": text}} if text is not None else None
+        event, _ = observe_tool({"toolCallId": identifier, "_meta": meta, **kwargs}, "s", state,
+                                credentials=("left-mid", "mid-right", "redacted"))
+        return event["result"]
+
+    assert record("one", "A left-") == "A "
+    assert record("two", "B left-") == "B "
+    assert record("one", "mid") == "A [redacted]"
+    assert record("two", status="completed") == "B left-"
+    assert record("one", "-right!") == "A [redacted]!"
+    assert record("one", " ok") == "A [redacted]! ok"
+    assert record("three", "C left-") == "C "
+    assert record("three", status="failed", rawOutput={"exitCode": 1}) == "C left-"
+    assert record("four", "D left-") == "D "
+    assert record("four", status="completed", rawOutput={"stdout": "snapshot"}) == "snapshot"
