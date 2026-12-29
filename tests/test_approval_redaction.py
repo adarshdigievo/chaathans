@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from chaathans.acp_observation import action_markers, retry_output_target
 from chaathans.acp_transport import Connection, RedactedTool, redact_payload
 from chaathans.agent_runtime import Session
 
@@ -2220,7 +2221,8 @@ def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, de
                 display = [e for e in events if e["type"] == "tool"][-1]["id"]
                 frames = [tool("tool_call", display, kind="read", status="completed"),
                           tool("tool_call", "[redacted]", kind="read", status="completed"),
-                          tool("tool_call_update", status="failed", rawOutput={"exitCode": 7, "stdout": "second output"}),
+                          tool("tool_call_update", status="failed", rawInput={"command": "second"},
+                               rawOutput={"exitCode": 7, "stdout": "second output"}),
                           {**reply, "id": 2}]
             stream.feed_data(b"".join(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n" for frame in frames))
 
@@ -2263,7 +2265,8 @@ def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, de
 
 
 @pytest.mark.parametrize("output", ["snapshot", "split", "private_id"])
-@pytest.mark.parametrize("delivery", ["before", "terminal", "command", "ambiguous", "conflict"])
+@pytest.mark.parametrize("delivery", ["before", "terminal", "command", "ambiguous", "conflict",
+                                     "info", "reference", "post_exit"])
 def test_retry_output_belongs_to_the_command_that_started_it(tmp_path, delivery, output):
     async def run():
         session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
@@ -2273,6 +2276,8 @@ def test_retry_output_belongs_to_the_command_that_started_it(tmp_path, delivery,
         stream = asyncio.StreamReader()
         outcomes = []
         call_id = "fixture-private" if output == "private_id" else "t"
+        progress = []
+        session.record_progress = lambda: progress.append(session.conn.prompt_number)
 
         def tool(event_type, **fields):
             return {"method": "session/update", "params": {"sessionId": "s", "update": {
@@ -2305,6 +2310,15 @@ def test_retry_output_belongs_to_the_command_that_started_it(tmp_path, delivery,
                 late = finish(7, "first" if delivery in ("terminal", "conflict") else None,
                               "first" if delivery == "command" else "second" if delivery == "conflict" else None)
                 frames = [late, start("second")] if delivery == "before" else [start("second"), late]
+                if delivery == "info":
+                    info = {"terminal_info": {"terminal_id": "first"}}
+                    frames = [start("second"), tool("tool_call_update", _meta=info), finish(7, "first")]
+                elif delivery == "reference":
+                    reference = [{"type": "terminal", "terminalId": "first"}]
+                    frames = [start("second"), tool("tool_call_update", content=reference), finish(7, "first")]
+                elif delivery == "post_exit":
+                    frames = [finish(7, "first"), start("second"),
+                              tool("tool_call_update", _meta={"terminal_output_delta": {"data": "late"}})]
                 frames.append({"method": "session/request_permission", "id": 91, "params": {
                     "sessionId": "s", "toolCall": {"toolCallId": call_id, "kind": "execute",
                                                    "name": "Bash", "rawInput": {"command": "second"}},
@@ -2331,11 +2345,125 @@ def test_retry_output_belongs_to_the_command_that_started_it(tmp_path, delivery,
             if delivery not in ("ambiguous", "conflict"):
                 expected.insert(0, (starts["first"], "Exit code 7.\nfirst" + suffix))
             assert checks == expected
+            # Only the retry start, optional owner answer and retry completion.
+            assert progress.count(2) == 2 + session.ask.await_count
             assert [e.get("status") for e in events if e.get("id") == starts["second"]] == ["in_progress", "completed"]
             assert "fixture-" not in str(events) and "private!" not in str(events)
         finally:
             stream.feed_eof()
             await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("command", ["run [redacted]", ["run", "[redacted]"], None, "", " ", 42, {}, [], [None]])
+def test_malformed_or_redacted_command_cannot_identify_a_retry(command):
+    previous = action_markers({"rawInput": {"command": "first"}})
+    completion = {"status": "failed", "rawInput": {"command": command}}
+    assert retry_output_target(completion, previous, action_markers(completion)) is None
+
+
+def test_retry_output_requires_a_positive_match():
+    previous = action_markers({"rawInput": {"command": "first"}})
+    completion = {"status": "failed", "rawInput": {"command": ["second", "arg"]}}
+    assert retry_output_target(completion, previous, {}) is None
+    assert retry_output_target(completion, previous, action_markers(completion)) == "current"
+
+
+def test_bare_tool_announcement_counts_as_progress_once(tmp_path):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        session.id, session.emit = "s", AsyncMock()
+        ticks = []
+        session.record_progress = lambda: ticks.append(1)
+        for event in ("tool_call", "tool_call_update"):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", "kind": "read",
+            }})
+        assert ticks == [1]
+
+    asyncio.run(run())
+
+
+def test_retry_mcp_completion_uses_the_new_activity(tmp_path):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {})
+        session.id, session.emit = "s", AsyncMock()
+
+        async def notify(event, **fields):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", "kind": "execute", **fields,
+            }})
+
+        async def request(method, params, *, timeout):
+            session.conn.prompt_number += 1
+            if session.conn.prompt_number == 1:
+                await notify("tool_call", status="in_progress", rawInput={"command": "first"})
+            else:
+                marker = {"is_mcp_tool_call": True}
+                await notify("tool_call", status="in_progress", _meta=marker,
+                             rawInput={"server": "local", "tool": "find"})
+                await notify("tool_call_update", status="completed", _meta=marker, rawOutput="found")
+            return {}
+
+        session.conn = SimpleNamespace(prompt_open=True, prompt_number=0, request=request)
+        await session.request_prompt([])
+        await session.request_prompt([])
+        last = session.emit.await_args.args[0]
+        assert last["id"] != "t" and last["mcp"] and last["status"] == "completed"
+        assert last["result"] == "found" and session.tool_activity["t"]["outcome"] == "in_progress"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phase", ["pending", "queued"])
+@pytest.mark.parametrize("replacement, valid", [
+    ({}, True), ({"content": None}, True), ({"content": []}, False),
+    ({"content": [{"type": "content", "content": {"type": "text", "text": "No patch"}}]}, False),
+])
+def test_ambiguous_retry_output_respects_patch_withdrawal(tmp_path, phase, replacement, valid):
+    async def run():
+        session = Session("codex", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work, session.emit = "s", tmp_path, AsyncMock()
+        call = {"toolCallId": "t", "kind": "edit", "content": [{"type": "diff", "path": "notes", "newText": "new"}]}
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def ask(form):
+            entered.set()
+            await release.wait()
+            return {"option": "ok"}
+
+        async def notify(event, **fields):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", **fields,
+            }})
+
+        async def request(method, params, *, timeout):
+            session.conn.prompt_number += 1
+            if session.conn.prompt_number == 1:
+                await notify("tool_call", kind="execute", rawInput={"command": "previous"})
+            else:
+                await notify("tool_call", **call)
+                pending = asyncio.create_task(session.handle_request("session/request_permission", {
+                    "sessionId": "s", "toolCall": call, "options": [{"kind": "allow_once", "optionId": "ok"}],
+                }))
+                await asyncio.wait_for(entered.wait(), 2)
+                if phase == "queued":
+                    release.set()
+                    grant = await pending
+                    assert grant.still_allowed()
+                await notify("tool_call_update", rawOutput="unknown command", **replacement)
+                release.set()
+                if phase == "queued":
+                    assert grant.still_allowed() == valid
+                else:
+                    assert (await pending)["outcome"]["outcome"] == ("selected" if valid else "cancelled")
+            return {}
+
+        session.ask = ask
+        session.conn = SimpleNamespace(prompt_open=True, prompt_number=0, request=request)
+        await session.request_prompt([])
+        await session.request_prompt([])
 
     asyncio.run(run())
 
@@ -2387,6 +2515,94 @@ def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
             await asyncio.wait_for(session.request_prompt([]), 2)
             grant, = grants
             assert grant.still_allowed() == (source in ("ambiguous", "previous"))
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phase", ["pending", "queued"])
+@pytest.mark.parametrize("announced", [True, False], ids=["announced", "request_only"])
+@pytest.mark.parametrize("previous_kind, kind, late, same_command", [
+    ("execute", "read", False, False), ("execute", "execute", False, False),
+    ("read", "read", False, False), ("read", "read", True, False),
+    ("execute", "execute", False, True), ("execute", "execute", True, True),
+])
+def test_reused_id_failure_withdraws_only_the_matching_action(
+    tmp_path, phase, announced, previous_kind, kind, late, same_command,
+):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work, session.emit = "s", tmp_path, AsyncMock()
+        stream = asyncio.StreamReader()
+        replies = []
+        processed = asyncio.Event()
+        previous = ({"kind": "read", "name": "Read", "rawInput": {"file_path": "earlier"}} if previous_kind == "read"
+                    else {"kind": "execute", "rawInput": {"command": "first"}})
+        action = ({"kind": "read", "name": "Read", "rawInput": {"file_path": "notes"}} if kind == "read"
+                  else {"kind": "execute", "name": "Bash", "rawInput": {"command": "second"}})
+        if same_command:
+            previous["rawInput"] = {"command": "same", "cwd": "old"}
+            action["rawInput"] = {"command": "same", "cwd": "new"}
+        failed = previous if late else action
+
+        def send(**frame):
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n")
+
+        def update(event, **fields):
+            send(method="session/update", params={"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", **fields,
+            }})
+
+        async def ask(form):
+            if phase == "pending":
+                update("tool_call_update", status="failed", **failed)
+                await processed.wait()
+            return {"option": "ok"}
+
+        async def notify(method, params):
+            await session.notify(method, params)
+            if params["update"].get("status") == "failed":
+                processed.set()
+
+        def write(data):
+            message = json.loads(data)
+            if message["id"] == 1:
+                update("tool_call", status="in_progress", **previous)
+                if previous_kind == "execute":
+                    update("tool_call_update", status="completed", rawOutput={"exitCode": 0, "stdout": "ok"})
+                send(id=1, result={})
+            elif message["id"] == 2:
+                if announced:
+                    update("tool_call", status="in_progress", **action)
+                send(method="session/request_permission", id=91, params={
+                    "sessionId": "s", "toolCall": {"toolCallId": "t", **action},
+                    "options": [{"kind": "allow_once", "optionId": "ok"}],
+                })
+                if phase == "queued":
+                    update("tool_call_update", status="failed", **failed)
+            else:
+                replies.append(message["result"]["outcome"]["outcome"])
+                send(id=2, result={})
+
+        session.ask = AsyncMock(side_effect=ask)
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, notify, session.handle)
+        try:
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            assert replies == ["selected" if late else "cancelled"]
+            session.ask.assert_awaited_once()
+            events = [call.args[0] for call in session.emit.await_args_list]
+            failure, = [event for event in events if event.get("status") == "failed"]
+            if late:
+                assert failure["id"] == "t"
+            else:
+                assert failure["id"] != "t" and failure["kind"] == kind
+                old_status = "completed" if previous_kind == "execute" else "in_progress"
+                assert session.tool_activity["t"]["outcome"] == old_status
+            assert session.tool_activity[failure["id"]]["outcome"] == "failed"
         finally:
             stream.feed_eof()
             await conn.reader

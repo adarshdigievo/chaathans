@@ -24,7 +24,9 @@ from .browser_evidence import prompt_blocks
 from .chat_files import blocks as file_blocks
 from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
-from .acp_observation import codex_setup_notice, observe_tool, retry_output_target, terminal_output_field
+from .acp_observation import (
+    action_markers, codex_setup_notice, observe_tool, retry_output_target, terminal_output_field,
+)
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
     PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool,
@@ -1066,6 +1068,14 @@ def permission_fields(call, known_server=None, *, initial=False):
     return values
 
 
+def permission_content(provider, content):
+    """An explicit replacement without a diff withdraws an earlier preview."""
+    parts = content if isinstance(content, list) else []
+    if provider == "codex" or any(isinstance(c, dict) and c.get("type") == "diff" for c in parts):
+        return parts
+    return None
+
+
 def complete_reused_action(provider, requested, tracked):
     """A reused ID needs a self-contained permission request, even for a worker."""
     kind = requested.get("kind")
@@ -1665,10 +1675,21 @@ class Session:
     def output_target(self, update):
         prompt = getattr(self.conn, "prompt_number", 0)
         key = getattr(update, "approval_key", update.get("toolCallId"))
-        previous = self.terminals.get(self.activity_ids.get((prompt - 1, key)))
+
+        def activity(number):
+            display = self.activity_ids.get((number, key))
+            if display is None:
+                return None
+            # Reads and other non-terminal actions still own their results.
+            return {**self.tool_activity[display]["action"], "id": self.terminals.get(display, {}).get("id")}
+
+        previous = activity(prompt - 1)
         if previous is None:
             return "current"
-        current = self.terminals.get(self.activity_ids.get((prompt, key)))
+        current = activity(prompt)
+        request = self.permission_evidence.get(key, {}).get("_request_markers")
+        if request:
+            current = {**(current or {}), **request}
         return retry_output_target(update, previous, current)
 
     async def notify(self, method, params):
@@ -1710,10 +1731,8 @@ class Session:
                 if pending:
                     changes = permission_fields({k: v for k, v in update.items()
                                                  if v is not None or k not in ("title", "kind", "name")})
-                    if isinstance(update.get("content"), list) and any(
-                        isinstance(c, dict) and c.get("type") == "diff" for c in update["content"]
-                    ):
-                        changes["content"] = update["content"]
+                    if update.get("content") is not None:
+                        changes["content"] = permission_content(self.provider, update["content"])
                     for recheck in tuple(pending):
                         recheck(uncertain=changes)
                 return
@@ -1867,8 +1886,7 @@ class Session:
             if self.provider == "codex" and "content" in changes:
                 # A replacement without a diff withdraws the prior preview.
                 # A status-only update omits content and keeps it intact.
-                content = changes["content"] if isinstance(changes["content"], list) else []
-                values["content"] = content
+                values["content"] = permission_content(self.provider, changes["content"])
                 evidence.pop("_patch_withdrawn", None)
             # For a reused ID, notifications can veto incomplete input or
             # withdraw a grant, but never supply a missing command or diff.
@@ -1891,8 +1909,7 @@ class Session:
             # Other adapters can supply an inline patch but cannot inherit
             # one. Track replacements for revocation only, outside tool_calls.
             if self.provider != "codex" and "content" in changes:
-                parts = changes["content"] if isinstance(changes["content"], list) else []
-                values["content"] = parts if any(isinstance(c, dict) and c.get("type") == "diff" for c in parts) else None
+                values["content"] = permission_content(self.provider, changes["content"])
             if "_superseded" in evidence:
                 evidence["_superseded"].difference_update(values)
             # An explicit repeat of an older input after a request for a
@@ -1968,6 +1985,10 @@ class Session:
             last.pop("output", None)
         if not late and (not last or appended or any(last.get(key) != value for key, value in changes.items())):
             self.record_progress()
+        if "action" not in last or update["sessionUpdate"] == "tool_call":
+            last["action"] = action_markers(update)
+        elif "arguments" not in last["action"] and update.get("rawInput") is not None:
+            last["action"].update(action_markers(update))
         last.update(changes, seen=True)
         for image in tool_images(update):
             await self.emit(image)
@@ -2144,8 +2165,12 @@ class Session:
             tracked["_edit_paths"] = paths
         if stale.difference(requested):
             return denied
-        if self.reused_tool_id(tool_id) and not complete_reused_action(self.provider, requested, tracked):
-            return denied
+        if self.reused_tool_id(tool_id):
+            if not complete_reused_action(self.provider, requested, tracked):
+                return denied
+            # A request may precede its first Activity event. These markers
+            # route completions only and must never supply approval inputs.
+            tracked["_request_markers"] = action_markers(requested)
         owner = self.ask
 
         def matches_evidence():

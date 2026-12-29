@@ -1,5 +1,6 @@
 """Read-only display of native ACP tool updates and adapter-reported terminal output."""
 
+import hashlib
 import json
 
 from .acp_transport import safe_message
@@ -63,36 +64,66 @@ def _terminal_reference(content):
                     return identifier
 
 
+def _argument_marker(value):
+    # An unusable marker must stay invalid after hashing.
+    encoded = json.dumps(value, sort_keys=True)
+    return "" if "[redacted]" in encoded else hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def action_markers(update):
+    """Compare the action spelled out by a notification or an inline permission."""
+    markers = {}
+    if update.get("kind"):
+        markers["kind"] = update["kind"]
+    if _record(update.get("_meta")).get("is_mcp_tool_call") is True or update.get("mcp") is True:
+        markers["mcp"] = "mcp"
+    raw = update.get("rawInput")
+    if raw is not None:
+        # A terminal can echo just its command. Compare other inputs in
+        # full without retaining private data or using the truncated preview.
+        if "command" in _record(raw):
+            command = raw["command"]
+            argv = command if isinstance(command, list) else [command]
+            valid = argv and all(isinstance(arg, str) for arg in argv) and argv[0].strip()
+            value = ("command", command)
+            if len(raw) > 1:
+                # The same command can run in two different directories.
+                markers["details"] = _argument_marker(raw)
+        else:
+            valid = raw.strip() if isinstance(raw, str) else isinstance(raw, (dict, list)) and raw
+            value = ("input", raw)
+        markers["arguments"] = _argument_marker(value) if valid else ""
+    return markers
+
+
 def retry_output_target(update, previous, current):
     """Match late output without relying on a tool ID shared by two commands."""
     meta = _record(update.get("_meta"))
     fields = ("terminal_info", "terminal_output", "terminal_output_delta", "terminal_exit")
+    reference = _terminal_reference(update.get("content"))
     if (update.get("status") not in ("completed", "failed") and update.get("rawOutput") is None
-            and not any(_record(meta.get(key)) for key in fields[1:])):
+            and not reference and not any(_record(meta.get(key)) for key in fields)):
         return "current"
     commands = {"previous": previous}
     if current is not None:
         commands["current"] = current
-    # A command or terminal ID must identify the same call as every other
-    # supplied marker. An unmarked completion cannot choose between two
-    # running commands, even if one of them started more recently.
+    # Every supplied marker must agree. An exit alone cannot disambiguate
+    # later frames because adapters can append output after exit.
     markers = [("id", _record(meta.get(key)).get("terminal_id")) for key in fields]
-    markers.append(("id", _terminal_reference(update.get("content"))))
-    command = _record(update.get("rawInput")).get("command")
-    markers.append(("command", json.dumps(command, ensure_ascii=False) if isinstance(command, list) else command))
+    markers.append(("id", reference))
+    markers.extend(action_markers(update).items())
     possible = set(commands)
+    identified = current is None
     for field, value in markers:
         if value is None:
             continue
-        if not isinstance(value, str) or not value or "[redacted]" in value:
+        if not isinstance(value, str) or not value.strip() or "[redacted]" in value:
             return None
         matches = {name for name, state in commands.items() if state.get(field) == value}
+        if len(matches) == 1:
+            identified = True
         possible &= matches or {name for name, state in commands.items() if not state.get(field)}
-    if len(possible) == 1:
-        return possible.pop()
-    if "current" in possible and previous.get("exited"):
-        return "current"
-    return None
+    return possible.pop() if identified and len(possible) == 1 else None
 
 
 def redact_terminal_output(original, session_id, credentials, prefixes):
