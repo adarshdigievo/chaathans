@@ -86,6 +86,29 @@ def _restore_goal(store, run, content):
         store.db.execute("UPDATE objects SET data=? WHERE kind='goal' AND id=?", (json.dumps(goal), run["goal_id"]))
 
 
+def _remove_failed_context(store, message_ids):
+    # Schedules and selected chats store bounded copies, sometimes truncated
+    # or redacted. Match the source IDs, never the text of a quoted example.
+    rows = store.db.execute("""
+        SELECT id, json_extract(data,'$.context') FROM objects
+        WHERE kind='run' AND json_type(data,'$.context')='array'
+    """)
+    changed = {}
+    for run_id, raw in rows:
+        context = json.loads(raw)
+        for group in context:
+            if not isinstance(group, dict) or not isinstance(group.get("messages"), list):
+                continue
+            messages = group["messages"]
+            kept = [m for m in messages if not (isinstance(m, dict) and isinstance(m.get("message_id"), str)
+                                                 and m["message_id"] in message_ids)]
+            if len(kept) != len(messages):
+                group["messages"] = kept
+                changed[run_id] = context
+    for run_id, context in changed.items():
+        store.update("run", run_id, touch=False, context=context)
+
+
 def repair_retry_failures(store):
     from .store import now
 
@@ -111,6 +134,7 @@ def repair_retry_failures(store):
         """, (RETRY_NOTICE + "%",)).fetchall()
         revisions = []
         checkpoints = []
+        repaired = set()
         for run_id, message_id, first, content, watch_kind in candidates:
             evidence = _recorded_failure(store, run_id, first, content, watch_kind)
             if not evidence:
@@ -123,6 +147,7 @@ def repair_retry_failures(store):
                 UPDATE events SET data=json_set(data,'$.text',?) WHERE run_id=? AND seq IN (?,?)
             """, (summary, run_id, error_seq, end_seq))
             store.update("message", message_id, touch=False, mode="run_failure", content=summary)
+            repaired.add(message_id)
             run = store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
                                summary=summary, review_digest=None)
             if run.get("goal_id"):
@@ -159,6 +184,8 @@ def repair_retry_failures(store):
             store.event(run_id, {"type": "status", "status": "failed", "text": summary})
             if run.get("revision_of") and run.get("source_run_id"):
                 revisions.append(run)
+        if repaired:
+            _remove_failed_context(store, repaired)
         for run, content in checkpoints:
             _restore_goal(store, run, content)
         # The original may itself have needed repair in this transaction.

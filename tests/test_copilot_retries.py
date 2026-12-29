@@ -161,6 +161,35 @@ def test_reopen_leaves_unconfirmed_diagnostics_alone(tmp_path, case):
         assert store.get("message", message["id"]) == message
 
 
+def test_repair_removes_only_failed_answers_from_saved_context(tmp_path):
+    from chaathans.continuity import schedule_context
+
+    with closing(Store(tmp_path)) as store:
+        original, answer = save_legacy_turn(store)
+        chat = original["chat_id"]
+        store.add("message", chat_id=chat, role="user", content="Keep this instruction.")
+        other, _ = save_legacy_turn(store, named=True)
+        context = [
+            {"chat_id": chat, "title": "Daily", "messages": schedule_context(store, chat, None)},
+            {"chat_id": other["chat_id"], "messages": schedule_context(store, other["chat_id"], None)},
+        ]
+        assert context[0]["messages"][0]["message_id"] == answer["id"]
+        assert FAILURE in context[0]["messages"][0]["content"]
+        snapshots = [
+            store.add("run", origin="watch", status=status, watch_kind="schedule", chat_id=chat,
+                      schedule_owner_chat_id=chat, source_run_id="source", context=context)
+            for status in ("queued", "completed")
+        ]
+        snapshots.append(store.add("run", origin="user", status="waiting", context=context, chat_id="elsewhere"))
+        expected = [{**context[0], "messages": context[0]["messages"][1:]}, context[1]]
+
+    for _ in range(2):
+        with closing(Store(tmp_path)) as store:
+            assert store.get("run", original["id"])["status"] == "failed"
+            for run in snapshots:
+                assert store.get("run", run["id"]) == {**run, "context": expected}
+
+
 @pytest.mark.parametrize("case", ["latest", "superseded", "revision", "tonight", "checking"])
 def test_repair_updates_only_the_matching_completed_schedule(tmp_path, case):
     with closing(Store(tmp_path)) as store:

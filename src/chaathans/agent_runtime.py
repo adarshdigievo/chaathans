@@ -1842,7 +1842,15 @@ class Session:
             return
         if not self.emit:
             return
-        if kind == "agent_message_chunk" and update.get("messageId"):
+        if kind == "agent_message_chunk" and (incoming_id := update.get("messageId")):
+            if (isinstance(incoming_id, str) and incoming_id in self.prior_message_ids
+                    and incoming_id not in self.message_texts):
+                # A late fragment cannot start a recovery, even after activity.
+                # Ignore it before it can clear a quotation or enter the timer.
+                from . import copilot_adapter
+                if (self.pending_retry_error or self.retry_prefix.lstrip().startswith("Error: Execution failed: ")
+                        or copilot_adapter.truncated_retry_failure(self.retry_prefix)):
+                    return
             self.retry_quote = ""
             self.retry_prefix_embedded = False
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
@@ -1859,10 +1867,6 @@ class Session:
                     return
                 message_id = update.get("messageId")
                 named = isinstance(message_id, str) and bool(message_id)
-                if (named and self.pending_retry_error and not self.after_progress
-                        and message_id in self.prior_message_ids and message_id not in self.message_texts):
-                    # A late ID from the previous prompt is not fresh recovery.
-                    return
                 if self.retry_quote:
                     text = await self.continue_retry_quote(text)
                     if not text:

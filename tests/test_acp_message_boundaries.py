@@ -1342,6 +1342,51 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
     assert "private" not in str(events) and " detail" not in str(events)
 
 
+@pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
+@pytest.mark.parametrize("status,tail", [
+    ("5xx", " private"), ("502", " private"), ("5x", "x private"), ("5", "02 private"),
+    ("502 private", ""), ("5xx private", ""), ("5", ""),
+])
+@pytest.mark.parametrize("published", [False, True])
+def test_prior_prompt_id_cannot_recover_a_failure_after_activity(tmp_path, monkeypatch, activity, status, tail, published):
+    from chaathans import agent_runtime
+
+    monkeypatch.setattr(agent_runtime, "RETRY_ACTIVITY_DELAY", 0)
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, frame="agent_message_chunk", **fields):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": frame, "content": {"type": "text", "text": text}, **fields,
+        }})
+
+    async def request(*args, **kwargs):
+        await send("Info: Request failed due to a transient API error. Retrying...")
+        await send("Error: Failed to get response from the AI model; retried 5 times Last error: " + status)
+        if activity == "tool_call":
+            await send("", activity, toolCallId="tool", kind="read", title="Read")
+        else:
+            await send("Thinking", activity)
+        await send("!", messageId="old")
+        if published and session.retry_timer:
+            await session.retry_timer
+        if tail:
+            await send(tail)
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    session.prior_message_ids.add("old")
+    with pytest.raises(AgentError, match="Copilot"):
+        asyncio.run(session.request_prompt([]))
+    assert not session.text
+    assert not any(e["type"] == "delta" for e in events)
+
+
 @pytest.mark.parametrize("first", ["5", "50"])
 def test_whitespace_id_cannot_release_copilot_provider_detail(tmp_path, first):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
