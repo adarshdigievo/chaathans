@@ -1086,6 +1086,7 @@ class Session:
         self.copilot_retrying = False
         self.pending_retry_error = None
         self.retry_prefix = ""
+        self.retry_prefix_embedded = False
         self.retry_quote = ""
         self.retry_indents = {}
         self.retry_activity = False
@@ -1547,6 +1548,7 @@ class Session:
             self.pending_retry_error = None
             self.copilot_retrying = False
             self.retry_prefix = ""
+            self.retry_prefix_embedded = False
             self.retry_quote = ""
             self.retry_indents.clear()
             self.retry_activity = False
@@ -1911,6 +1913,7 @@ class Session:
                                 # The truncated code no longer owns that text.
                                 self.pending_retry_error.awaiting_detail = False
                     self.retry_activity = False
+                embedded_prefix = bool(self.retry_prefix and self.retry_prefix_embedded)
                 if self.retry_prefix and not named:
                     from . import copilot_adapter
                     combined = self.retry_prefix + text
@@ -1929,6 +1932,7 @@ class Session:
                             if starts_diagnostic(combined[split:]):
                                 # The previous header no longer matches. A
                                 # tentative suffix is not an answer boundary.
+                                embedded_prefix = False
                                 self.retry_prefix, text = "", combined[split:]
                                 await self.replay_retry_chunks(combined[:split])
                                 break
@@ -1937,6 +1941,15 @@ class Session:
                     else:
                         text, self.retry_prefix = combined, ""
                 if quoted and not named and self.retry_fence:
+                    # Preserve an error quoted with preceding code, but a
+                    # separate diagnostic still fails if its detail was cut off.
+                    if not embedded_prefix and (header := self.retry_fence.retry_cutoff(text)):
+                        self.record_progress()
+                        self.retry_prefix = header
+                        self.retry_prefix_embedded = False
+                        if header != text:
+                            await self.flush_retry_prefix()
+                        return
                     # A held E or I can turn out to be code. Look for the
                     # closing fence on the reassembled text before replaying.
                     # A pending closing marker may receive its newline with
@@ -2046,6 +2059,7 @@ class Session:
                     if error and (self.copilot_retrying or quoted or execution_failure):
                         if error.reading_code and 0 < len(error.code) < 3:
                             self.retry_prefix = text
+                            self.retry_prefix_embedded = bool(quote or embedded_prefix)
                             return
                         await self.replay_retry_chunks()
                         self.mark_response_failure(error, quote=quote)
@@ -2056,6 +2070,7 @@ class Session:
                             or ((not self.text or self.after_progress) and copilot_adapter.skill_warning_prefix(part))
                             or ((self.copilot_retrying or quoted or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
                         self.retry_prefix = text
+                        self.retry_prefix_embedded = bool(quote or embedded_prefix)
                         return
                     # Explicit untagged execution errors stay private even
                     # after partial output. Tagged quotations bypass this path.

@@ -1131,8 +1131,9 @@ def test_copilot_embedded_error_respects_complete_code_fences(tmp_path, marker, 
 
 
 @pytest.mark.parametrize("prefix", ["", "\n", "\r\n"])
-@pytest.mark.parametrize("mode", ["alone", "notice", "leading_newline", "with_closer", "split_header"])
+@pytest.mark.parametrize("mode", ["alone", "notice", "leading_newline", "with_closer", "split_header", "split_closer"])
 @pytest.mark.parametrize("error", ["Error: Execution failed: private",
+                                   "Error: Failed to get response from the AI model; retried 5 times",
                                    "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"])
 def test_separate_provider_error_wins_over_a_later_closing_fence(tmp_path, prefix, mode, error):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1150,6 +1151,8 @@ def test_separate_provider_error_wins_over_a_later_closing_fence(tmp_path, prefi
             chunks.append(error + "\n~~~")
         elif mode == "split_header":
             chunks.extend([error[:12], error[12:], "\n~~~"])
+        elif mode == "split_closer":
+            chunks.extend([error, "\r", "\n~", "~~"])
         else:
             chunks.extend([("\n" if mode == "leading_newline" else "") + error, "\n~~~"])
         for part in chunks:
@@ -1162,8 +1165,9 @@ def test_separate_provider_error_wins_over_a_later_closing_fence(tmp_path, prefi
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     with pytest.raises(AgentError, match="Copilot"):
         asyncio.run(session.request_prompt([]))
+    assert "".join(session.text) == "~~~python\nprint(1)" + prefix
+    assert "Failed to get response" not in str(events)
     assert "private" not in str(events)
-    assert "private" not in "".join(session.text)
 
 
 @pytest.mark.parametrize("tail", [
@@ -1733,7 +1737,9 @@ def test_skill_notice_with_first_answer_line(tmp_path, quoted):
 
 
 @pytest.mark.parametrize("case", ["inline", "indent", "later", "later_lf", "later_crlf", "characters", "characters_plan", "tagged_quote",
-                                  "complete_log", "complete_E", "complete_I", "complete_Error"])
+                                  "complete_log", "complete_E", "complete_I", "complete_Error",
+                                  "complete_short", "characters_short", "short_prose", "short_outside",
+                                  "short_tilde", "short_inline", "short_split_path"])
 def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -1747,12 +1753,27 @@ def test_streamed_fenced_code_preserves_text_and_retry_state(tmp_path, case):
         chunks.append(separator + "Error: Failed to get response from the AI model; retried 5 times Last error: 502 quoted")
     if case.startswith("characters"):
         chunks = list("Hi\n~~~\nError: Execution failed: example\n~~~")
-    if case.startswith("complete_") and case != "complete_log":
+    if case in {"complete_E", "complete_I", "complete_Error"}:
         chunks = ["~~~python\n", case[9:], "cho 1\nError: Execution failed: example\n~~~"]
     if case == "complete_log":
         chunks = ["~~~python\n", "print(1)\nError: Execution failed: example\n~~~"]
     if case == "tagged_quote":
         chunks = ["~~~\n", "Error: Execution failed: example", "\n~~~"]
+    header = "Error: Failed to get response from the AI model; retried 5 times"
+    if case == "complete_short":
+        chunks = ["~~~python\nprint(1)\n" + header, "\n~~~"]
+    if case == "characters_short":
+        chunks = list("~~~python\n" + header + "\n~~~")
+    if case == "short_prose":
+        chunks = ["~~~text\n", header, " and it worked.\n~~~"]
+    if case == "short_outside":
+        chunks = [header, "\n~~~"]
+    if case == "short_tilde":
+        chunks = ["~~~text\n", header, "\n~/logs\n~~~"]
+    if case == "short_inline":
+        chunks = ["```text\n", header, "\n`details`\n```"]
+    if case == "short_split_path":
+        chunks = ["~~~text\n", header, "\n~", "/logs\n~~~"]
 
     async def emit(event):
         events.append(event)

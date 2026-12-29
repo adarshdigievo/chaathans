@@ -251,6 +251,26 @@ class StreamingFence:
                 self.start_line()
         return 0
 
+    def retry_cutoff(self, text):
+        """Return the cut-off header or keep a split closing marker pending."""
+        if not text.lstrip().startswith("Error: Failed to get response from the AI model"):
+            return None
+        marker = re.search(r"[\r\n][ \t>]*([`~]+)[ \t]*(?=[\r\n]|$)", text)
+        if not marker:
+            return None
+        header = text[:marker.start()]
+        if not (truncated_retry_failure(header) and retry_failure_prefix(header)):
+            return None
+        if self.closing_offset(text[:marker.end()] + "\n"):
+            return header
+        # Wait for enough characters to distinguish a split closer from
+        # a path like ~/logs or a line starting with inline code.
+        char, width = self.opening[:2] if self.opening else (self.marker, self.width)
+        if (marker.end(1) == len(text) and len(text) <= 256
+                and len(marker[1]) < width and not marker[1].strip(char)):
+            return text
+        return None
+
 
 def fenced_diagnostic(text):
     """A separate CLI frame outranks a quotation. Single-character quotes still stream."""
