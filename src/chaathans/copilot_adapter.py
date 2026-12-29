@@ -153,23 +153,21 @@ def bundled_notices(text, *, first_line=False):
     return None
 
 
-def code_fences(text):
-    """Only a matching closing fence confirms that the lines are a quotation."""
-    opening = None
-    for line in re.finditer(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$", text, re.MULTILINE):
-        marker, info = line.groups()
-        if opening is None:
-            if marker[0] != "`" or "`" not in info:
-                opening = line
-        elif marker.startswith(opening[1]) and not info.strip(" \t"):
-            yield opening.start(), line.end()
-            opening = None
-    if opening is not None:
-        yield opening.start(), None
-
-
 def closed_code_fences(text):
-    return (pair for pair in code_fences(text) if pair[1] is not None)
+    """Use the streamed list and blockquote rules for complete examples too."""
+    if "```" not in text and "~~~" not in text:
+        return
+    fence = StreamingFence()
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if "```" in line or "~~~" in line:
+            opened = fence.opening
+            fence.feed(line if line.endswith(("\r", "\n")) else line + "\n")
+            if not opened and fence.opening:
+                start = offset
+            elif opened and not fence.opening:
+                yield start, offset + len(line.rstrip("\r\n"))
+        offset += len(line)
 
 
 class StreamingFence:
@@ -182,6 +180,7 @@ class StreamingFence:
 
     def start_line(self):
         self.inline_width = self.inline_run = 0
+        self.possible_diagnostic = ""
         self.trailing_escape = False
         self.width = 0
         self.prefix = self.marker = ""
@@ -236,6 +235,19 @@ class StreamingFence:
     def closing_offset(self, text):
         # Advance the real tracker only when the answer is published.
         return copy(self).feed(text, stop_at_close=True)
+
+    def separate_diagnostic(self, text):
+        """A partial header inside an embedded example may just be text like EACCES."""
+        previous, self.possible_diagnostic = self.possible_diagnostic, ""
+        for part in (text.lstrip(), previous + text if previous else ""):
+            if not part or not fenced_diagnostic(part):
+                continue
+            if (part.startswith("Error: Execution failed: ") or truncated_retry_failure(part)
+                    or is_retry_notice(part.splitlines()[0]) or bundled_notices(part)):
+                return True
+            if len(part) <= 256:
+                self.possible_diagnostic = part
+        return False
 
     def feed(self, text, *, stop_at_close=False):
         """Return the offset after a closing line, if this frame closes a previous block."""

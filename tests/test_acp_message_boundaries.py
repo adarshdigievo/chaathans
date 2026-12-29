@@ -2246,6 +2246,52 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
         assert "".join(session.text).rstrip() == start + example + end
 
 
+@pytest.mark.parametrize("activity", [None, "agent_thought_chunk", "tool_call"])
+@pytest.mark.parametrize("case", ["list", "indented", "split_e", "split_i", "later_detail", "fresh_error", "after"])
+def test_copilot_preserves_quoted_log_and_explanation(tmp_path, activity, case):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    wrap = "Error: Execution failed: "
+    generic = "Error: Failed to get response from the AI model; retried 5 times Last error: 502"
+    notice = "Info: Request failed due to a transient API error. Retrying..."
+    chunks = ["- ```\n  code\n  ```\n\n```\n" + wrap + "timeout\n```\nExplanation."]
+    if case == "indented":
+        chunks = ["10. Example:\n\n    ~~~\n    " + generic + " detail\n    ~~~\nExplanation."]
+    elif case.startswith("split"):
+        chunks = ["~~~text\n" + wrap, "E" if case == "split_e" else "I", "ACCES\n~~~\nExplanation."]
+    elif case in {"fresh_error", "later_detail"}:
+        chunks = ["~~~text\n" + wrap + "example ", "E",
+                  ("rror: Execution failed: private" if case == "fresh_error" else "ACCES") + "\n~~~\nExplanation."]
+    elif case == "after":
+        chunks[0] += "\n" + wrap + "private"
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in ([notice] if case == "indented" else []) + chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        if activity:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": activity, "content": {"type": "text", "text": "Checking"},
+                "toolCallId": "t", "title": "Check", "kind": "read",
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if case in {"after", "fresh_error"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "private" not in str(events)
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "".join(chunks)
+
+
 @pytest.mark.parametrize("opener", [True, False])
 @pytest.mark.parametrize("split_header", [False, True])
 @pytest.mark.parametrize("outcome", ["quote", "split", "end", "open", "mismatch", "another", "tagged", "progress", "after",

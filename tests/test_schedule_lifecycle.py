@@ -176,6 +176,32 @@ def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit)
             assert not store.recent_responses()
 
 
+@pytest.mark.parametrize("superseded", [True, False])
+@pytest.mark.parametrize("requested", [True, False])
+def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, superseded, requested):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        profile = {"name": "Peer", "provider": "claude", "automatic": not requested}
+        http.patch("/api/preferences", json={"reviewer_profiles": [profile]}).raise_for_status()
+        chat = post(http, "/chats")
+        watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        host.finish(job, "failed", "Retry this turn")
+        post(http, f"/runs/{job['id']}/retry")
+        active = store.update("run", job["id"], status="running", session_id="fixture",
+                              requested_reviewers={"Peer": "Check the report"} if requested else {},
+                              auto_review_recommended=not requested)
+        if superseded:
+            store.update("watch", watch["id"], last_run_id="next")
+        result = store.add("message", chat_id=chat["id"], run_id=job["id"], role="assistant", content="Report")
+        host.finish(active, "completed", "Report", final_message_id=result["id"])
+        assert store.get("run", job["id"])["review_digest"]
+        assert len(store.items("run", review_of=job["id"])) == (0 if superseded else 1)
+
+
 @pytest.mark.parametrize("case", ["newer", "paused", "deleted", "requested", "stale_revision", "failed", "completed"])
 def test_schedule_retry_only_delivers_the_current_report(tmp_path, monkeypatch, case):
     with client(tmp_path / "workspace", Runtime()) as http:

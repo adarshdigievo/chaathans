@@ -1785,6 +1785,7 @@ class Host:
             # transcript without overwriting the newer report or unread state.
             current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
                               or bool(schedules.current_report_watch(store, finished)))
+            superseded_retry = bool(finished.get("owner_retried") and not current_result)
             # Neither revisions nor retries should resurface a superseded report in Recent Responses.
             if (not current_result and (finished.get("revision_of") or finished.get("owner_retried"))
                     and status in {"completed", "failed", "blocked", "interrupted"}):
@@ -1822,7 +1823,7 @@ class Host:
             if finished.get("experiment"):
                 finished = experiment_results.finish(store, finished)
             if (finished.get("schedule_owner_chat_id") and not finished.get("tonight_id") and not finished.get("revision_of")
-                    and (current_result or not finished.get("owner_retried"))):
+                    and not superseded_retry):
                 store.db.execute("""
                     UPDATE objects SET data=json_set(data,'$.last_status',?, '$.updated_at',?)
                     WHERE kind='watch' AND id=? AND json_extract(data,'$.last_run_id')=?
@@ -1848,11 +1849,12 @@ class Host:
                     finding = finding_completed(store, finished)
                 if finished.get("notebook_target"):
                     from .notebook_pages import deliver
-                    deliver(store, finished, superseded=bool(finished.get("owner_retried") and not current_result))
+                    deliver(store, finished, superseded=superseded_retry)
             if status == "completed" and finished.get("session_id") and not finished.get("review_of"):
                 digest = orchestration.review_input(store, finished)
                 finished = store.update("run", finished["id"], review_digest=digest)
-                if not finished.get("goal_id") or goals.dispatch_allowed(store, {"review_of": finished["id"], "auto_review": True}):
+                if not superseded_retry and (not finished.get("goal_id") or goals.dispatch_allowed(
+                        store, {"review_of": finished["id"], "auto_review": True})):
                     self.schedule_reviews(finished)
             writer = store.get("run", finished["review_of"]) if finished.get("review_of") else finished
             if finished.get("review_of") and finished.get("auto_review") and not finished.get("helper_of"):

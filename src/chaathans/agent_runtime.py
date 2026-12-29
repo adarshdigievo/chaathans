@@ -1681,10 +1681,9 @@ class Session:
             return text
         continuation = text[:end - len(held) if end else None]
         if continuation.strip(" \t\r\n`~"):
-            from . import copilot_adapter
             # A quoted log may continue across lines. A separate provider
             # frame still ends the quotation before any text is published.
-            if copilot_adapter.fenced_diagnostic(continuation):
+            if self.retry_fence.separate_diagnostic(continuation):
                 return text
         if not end:
             self.retry_quote = joined
@@ -1969,7 +1968,7 @@ class Session:
                     # A new error frame is private even when the previous
                     # frame ended in an incomplete example.
                     combined = self.retry_prefix + text
-                    if (embedded_prefix and copilot_adapter.fenced_diagnostic(text)
+                    if (embedded_prefix and self.retry_fence.separate_diagnostic(text)
                             and not "Error: Execution failed: ".startswith(combined)
                             and not copilot_adapter.retry_failure_prefix(combined)):
                         embedded_prefix = False
