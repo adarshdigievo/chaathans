@@ -429,10 +429,12 @@ class ResponseFailure:
         # provider detail frame. Remember only whether that detail started.
         remaining = 3 - len(self.code)
         prefix = self.code + text[:4]
-        if re.fullmatch(r"[45][0-9]{0,2}", prefix):
+        # A class such as 5xx can be split across frames just like 502.
+        # Both can precede a separate frame containing private details.
+        if re.fullmatch(r"[45][0-9xX]{0,2}", prefix):
             self.code = prefix
         else:
-            match = re.match(r"([45][0-9]{2})\b", prefix)
+            match = re.match(r"([45][0-9xX]{2})\b", prefix)
             self.code = match[1] if match else ""
             self.reading_code = False
             self.awaiting_detail = bool(match) and not text[remaining:].strip()
@@ -440,7 +442,7 @@ class ResponseFailure:
     def __str__(self):
         if self.retries is None:
             return "Copilot could not complete the request. Retry this turn."
-        status = f" (HTTP {self.code})" if len(self.code) == 3 else ""
+        status = f" (HTTP {self.code})" if len(self.code) == 3 and self.code.isdigit() else ""
         return f"Copilot could not get a model response{status} after {self.retries} retries. Retry this turn."
 
 

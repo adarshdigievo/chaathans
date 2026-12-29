@@ -1875,7 +1875,11 @@ class Session:
                     if copilot_adapter.fenced_diagnostic(text):
                         await self.flush_retry_prefix()
                     else:
-                        text, self.retry_followup = self.retry_followup + text, ""
+                        joined, self.retry_followup = self.retry_followup + text, ""
+                        # Activity can separate two fragments of another
+                        # diagnostic, but a fresh answer owns only its text.
+                        if not self.retry_activity or copilot_adapter.diagnostic_start(joined, True):
+                            text = joined
                 quoted = bool(self.retry_fence and self.retry_fence.quoted and not self.after_progress
                               and not self.pending_retry_error)
                 inline = (self.retry_fence and not self.after_progress and not self.pending_retry_error

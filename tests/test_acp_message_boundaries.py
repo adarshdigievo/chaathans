@@ -1253,8 +1253,46 @@ def test_copilot_diagnostic_after_truncated_header_does_not_publish_it(tmp_path,
     assert "private" not in str(events)
 
 
+@pytest.mark.parametrize("prefix", ["I", "Info: Reconnecting · attempt ", "E", "Error: Exec"])
+@pytest.mark.parametrize("resume_error", [False, True])
+def test_copilot_truncated_followup_does_not_prefix_a_new_answer(tmp_path, prefix, resume_error):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, kind="agent_message_chunk"):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text},
+        }})
+
+    async def request(*args, **kwargs):
+        await send("Info: Request failed due to a transient API error. Retrying...")
+        await send("Error: Failed to get response from the AI model; retried 5 times")
+        await send(prefix)
+        await send("Thinking", "agent_thought_chunk")
+        if resume_error:
+            await send("Error: Execution failed: private".removeprefix(prefix))
+        else:
+            await send("Clean answer")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if resume_error:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "Clean answer"
+    assert "private" not in str(events)
+
+
 @pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk"])
-@pytest.mark.parametrize("status", ["502", "502 ", "502\r\n", " 502", "\r\n502", "  "])
+@pytest.mark.parametrize("status", ["502", "502 ", "502\r\n", " 502", "\r\n502", "  ",
+                                    "5x", "5xx", "4XX ", "\r\n4X", "5xx\r\n", "50x"])
 @pytest.mark.parametrize("recovery", ["none", "new_id", "later_activity"])
 def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activity, status, recovery):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
@@ -1282,7 +1320,8 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
         if recovery == "new_id":
             await chunk("Clean answer", "new")
         else:
-            await chunk(" private" if status.strip() else "502 private")
+            remainder = "x" if status.strip().lower() in {"4x", "5x"} else ""
+            await chunk(remainder + " private" if status.strip() else "502 private")
             await chunk(" detail")
             if recovery == "later_activity":
                 await send("agent_thought_chunk", content={"type": "text", "text": "Trying again"})
@@ -1292,8 +1331,10 @@ def test_copilot_activity_inside_status_does_not_release_detail(tmp_path, activi
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     if recovery == "none":
-        with pytest.raises(AgentError, match="HTTP 502"):
+        with pytest.raises(AgentError, match="Copilot" if "x" in status.lower() else "HTTP 502") as failure:
             asyncio.run(session.request_prompt([]))
+        if "x" in status.lower():
+            assert "HTTP" not in str(failure.value)
         assert not session.text
     else:
         asyncio.run(session.request_prompt([]))
