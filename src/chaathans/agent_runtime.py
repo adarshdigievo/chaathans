@@ -1615,6 +1615,10 @@ class Session:
         )
 
     def mark_reply_boundary(self):
+        # A new thought or tool ends the example. Usage, plans and updates
+        # to an existing tool can arrive between any two pieces of code.
+        self.retry_quote = ""
+        self.retry_prefix_embedded = False
         if self.retry_prefix:
             # Unclassified prose and tagged deltas arrived before this event.
             # Apply the boundary at its original position when replaying them.
@@ -1838,7 +1842,7 @@ class Session:
             return
         if not self.emit:
             return
-        if kind != "agent_message_chunk" or update.get("messageId"):
+        if kind == "agent_message_chunk" and update.get("messageId"):
             self.retry_quote = ""
             self.retry_prefix_embedded = False
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")

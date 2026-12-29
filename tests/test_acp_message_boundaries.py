@@ -669,8 +669,8 @@ def test_copilot_exhaustion_is_not_a_completed_report(tmp_path, mode):
 
 
 @pytest.mark.parametrize("boundary", ["thought", "tool", "message", "published"])
-@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "answer", "wrapped_answer", "wrapped_detail",
-                                  "split_i_answer", "split_e_answer"])
+@pytest.mark.parametrize("split", ["header", "wrapper", "code", "two_digits", "status_family", "answer",
+                                  "wrapped_answer", "wrapped_detail", "split_i_answer", "split_e_answer", "xml_answer"])
 def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
     from chaathans import agent_runtime
 
@@ -695,6 +695,8 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
             "wrapper": ("Error: Execution ", "failed: private"),
             "code": (header + "Last error: 5", "02 private"),
             "two_digits": (header + "Last error: 50", "2 private"),
+            "status_family": (header + "Last error: 5", "xx private"),
+            "xml_answer": (header + "Last error: 4", "XML is valid."),
             "answer": (header + "Last error: 5", "Clean answer"),
             "wrapped_answer": (wrapped, "Clean answer"),
             "wrapped_detail": ("Error: Execution failed: Failed to get response from the AI model", "; private outage"),
@@ -728,11 +730,11 @@ def test_copilot_interrupted_diagnostic(tmp_path, boundary, split, monkeypatch):
     wrapped = split in {"wrapped_answer", "wrapped_detail"}
     if (boundary in ("thought", "tool") if wrapped else split.endswith("answer")):
         asyncio.run(session.request_prompt([]))
-        answer = {"split_i_answer": "I fixed it.", "split_e_answer": "Everything passed."}
+        answer = {"split_i_answer": "I fixed it.", "split_e_answer": "Everything passed.", "xml_answer": "XML is valid."}
         prefix = "Partial " if boundary in ("message", "published") else ""
         assert "".join(session.text) == prefix + answer.get(split, "Clean answer")
     else:
-        with pytest.raises(AgentError, match="Copilot" if wrapped or split == "wrapper" else "HTTP 502"):
+        with pytest.raises(AgentError, match="Copilot" if wrapped or split in {"wrapper", "status_family"} else "HTTP 502"):
             asyncio.run(session.request_prompt([]))
     assert not any("private" in e.get("text", "") for e in events)
 
@@ -1945,6 +1947,7 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
 @pytest.mark.parametrize("opener", [True, False])
 @pytest.mark.parametrize("split_header", [False, True])
 @pytest.mark.parametrize("outcome", ["quote", "split", "end", "open", "mismatch", "another", "tagged", "progress", "after",
+                                     "usage_update", "plan", "tool_call_update",
                                      "joined", "joined_tail", "joined_partial", "fresh_error",
                                      "detail", "detail_close", "detail_error", "detail_limit"])
 def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, opener, split_header, outcome):
@@ -1999,6 +2002,15 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
             await send(chunk)
         if close:
             assert "example" not in str(events)
+        if outcome in {"usage_update", "plan", "tool_call_update"}:
+            update = {
+                "usage_update": {"used": 12, "size": 1000},
+                "plan": {"entries": []},
+                "tool_call_update": {"toolCallId": "t", "status": "completed"},
+            }[outcome]
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": outcome, **update,
+            }})
         if outcome == "progress":
             await send("Thinking", sessionUpdate="agent_thought_chunk")
         if outcome == "tagged":
@@ -2021,7 +2033,8 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
-    if outcome in {"quote", "split", "end", "joined", "joined_tail", "joined_partial", "detail", "detail_close"}:
+    if outcome in {"quote", "split", "end", "joined", "joined_tail", "joined_partial", "detail", "detail_close",
+                   "usage_update", "plan", "tool_call_update"}:
         assert "".join(session.text) == "".join(start + close)
     elif outcome != "after":
         assert "example" not in str(events)

@@ -375,7 +375,9 @@ def continues_diagnostic(prefix, text, retrying):
     """After activity, distinguish a split header/status from a new answer."""
     partial = response_failure(prefix)
     if partial and partial.reading_code:
-        return text[0].isspace() or text[0] in "0123456789"
+        # Providers also report HTTP classes such as 4xx or 5XX. Keep
+        # their detail private even when activity splits the status.
+        return text[0].isspace() or text[0] in "0123456789" or bool(re.match(r"[xX]{1,2}\b", text))
     combined = prefix + text
     if truncated_retry_failure(prefix):
         return retry_failure_prefix(combined) or response_failure(combined) is not None
