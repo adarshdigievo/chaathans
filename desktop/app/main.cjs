@@ -1,4 +1,4 @@
-const { app, autoUpdater, BrowserWindow, desktopCapturer, globalShortcut, nativeImage, systemPreferences, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, session, shell, Tray, WebContentsView } = require('electron');
+const { app, autoUpdater, BrowserWindow, desktopCapturer, globalShortcut, nativeImage, systemPreferences, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, screen, session, shell, Tray, WebContentsView } = require('electron');
 const fs = require('node:fs');
 const { randomBytes } = require('node:crypto');
 const os = require('node:os');
@@ -13,12 +13,14 @@ const { appshots } = require('./appshots.cjs');
 const { appshotShortcut } = require('./appshot-shortcut.cjs');
 const { createTabExtension } = require('./tab-extension.cjs');
 const { composerDrafts } = require('./composer-drafts.cjs');
+const { watchChatDownloads } = require('./chat-downloads.cjs');
 const { createPreview } = require('./preview.cjs');
 const { openInEditor, listEditors } = require('./editor.cjs');
 const { updates } = require('./updates.cjs');
 const { saveGitHubInstaller } = require('./github-installer.cjs');
 const { handleInstaller } = require('./installer.cjs');
 const { loadWindow } = require('./load-window.cjs');
+const { watchWindowBounds } = require('./window-bounds.cjs');
 
 const { configureIdentity, packaged, showAbout } = require('./about.cjs');
 const offscreenTest = process.env.CHAATHANS_TEST_OFFSCREEN === '1';
@@ -187,6 +189,7 @@ async function openWindow({background = false} = {}) {
       ...(offscreenTest ? {backgroundThrottling:false} : {}), navigateOnDragDrop: false, devTools: !packaged },
   });
   win = window;
+  if (process.platform === 'darwin') watchWindowBounds(window, screen);
   preview = createPreview(window, origin, { session, WebContentsView });
   browser = websiteBrowser(window, origin, { session, WebContentsView });
   const disconnectShell = () => { agentTerminals?.shutdown(); shellGeneration++; shells?.close(); };
@@ -256,6 +259,10 @@ async function setup() {
   const connection = await host.ready;
   origin = connection.origin;
   initialUrl = connection.url;
+  watchChatDownloads(trustedSession, origin, detail => {
+    if (quitting || !win || win.isDestroyed()) return;
+    void dialog.showMessageBox(win, { type: 'warning', message: 'Could not save the chat file.', detail });
+  });
   const drafts = composerDrafts(path.join(app.getPath('userData'), 'composer-drafts'));
   ipcMain.on('drafts:value', (event, key, value) => {
     try {

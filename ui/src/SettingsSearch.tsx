@@ -9,8 +9,9 @@ export function hasUpdateFeed(state:UpdateState) {
 
 // Search labels and synonyms without mounting every settings pane (some poll the host).
 const topics: Record<string, [string,string?][]> = {
-  Appearance: [["Color mode","light dark system"],["Show top tabs","navigation"],["Next prompt suggestions","composer"],
+  Appearance: [["Color mode","light dark system"],["Color palette","classic slate iris tide"],["Interface density","full compact"],["Show top tabs","navigation"],["Next prompt suggestions","composer"],
     ["Fonts","type size chat interface code terminal"],["Custom theme","palette"],["Customize the app source"]],
+  "Auto-archive": [["Inactive chats","retention conversations older days"],["Merged pull requests","github prs"]],
   Agents: [["Default agent","provider"],["Preferred model"],["Reasoning effort"],["Independent reviewers","automatic review"],
     ["Local coding clients","sign in login codex claude copilot registry"],["Isolated PR workspace","sandbox"],
     ["CLI updates"],["Chat history","import"],["Registered ACP adapters","executable"]],

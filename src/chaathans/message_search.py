@@ -2,9 +2,12 @@
 
 import json
 import re
+import secrets
 import sqlite3
+import unicodedata
 
 from . import elicitation, portable_search
+from .acp_workspace import SECRET
 
 
 def has_fts5(db):
@@ -16,6 +19,20 @@ def has_fts5(db):
         if "no such module: fts5" in str(exc).lower():
             return False
         raise
+
+
+def _fts_prefixes_match(body, starts, required):
+    # Only unicode61 knows which combining marks create a new token.
+    # Check full words at its actual hits, including on short messages.
+    if not starts:
+        return False
+    folded = portable_search.normalized(body)
+    missing = set(required)
+    for index in portable_search.word_starts(body, folded, starts):
+        missing = {term for term in missing if not folded.startswith(term, index)}
+        if not missing:
+            return True
+    return False
 
 
 def install(db):
@@ -68,32 +85,94 @@ def install(db):
 
 
 def search(store, query, *, project_id=None, exclude_chat=None, agent_chat=None):
+    query = unicodedata.normalize("NFC", query)
     tokens = re.findall(r"[^\W_]+", query, re.UNICODE)
     if len("".join(tokens)) < 2:
         return []
     # Never accept raw FTS operators, field names, wildcards or NEAR expressions.
-    match = " AND ".join(f'"{t}"*' for t in tokens)
+    # unicode61 indexes the original code points. A filename pasted from macOS
+    # can contain decomposed Hangul or kana even when the search term is NFC.
+    def prefix(term):
+        # A pasted filename may mix composed and decomposed syllables.
+        # Probe the index up to the next variable character, then verify
+        # the entire folded prefix before applying the result limit.
+        forms = [unicodedata.normalize("NFD", char) for char in term]
+        changes = [i for i, form in enumerate(forms) if form != term[i]]
+        if not changes:
+            return f'"{term}"*'
+        first = changes[0]
+        stop = changes[1] if len(changes) > 1 else len(term)
+        # Intermediate compositions include a Hangul LV plus a separate T.
+        form = forms[first]
+        variants = dict.fromkeys(
+            unicodedata.normalize("NFC", form[:i]) + form[i:] for i in range(len(form), -1, -1)
+        )
+        probes = (term[:first] + variant + term[first+1:stop] for variant in variants)
+        if len(tokens) > 1:
+            # A decomposed phrase can overlap a second term. SQLite merges
+            # overlapping highlights, hiding the second token's start. Use
+            # single-word probes and check full prefixes at those starts.
+            probes = dict.fromkeys(re.match(r"[^\W_]+", probe)[0] for probe in probes)
+        return "(" + " OR ".join(f'"{probe}"*' for probe in probes) + ")"
+
+    match = " AND ".join(prefix(t) for t in tokens)
     scope = " AND json_extract(c.data,'$.project_id')=? AND c.id!=?" if project_id else ""
     scope_values = (project_id, exclude_chat or "") if project_id else ()
     if agent_chat:
         # Side questions are private to their conversation unless the owner explicitly attaches them.
         scope += " AND (json_extract(c.data,'$.parent_chat_id') IS NULL OR c.id=?)"
         scope_values += (agent_chat,)
+    required = set()
+    if store.uses_fts5:
+        marker = secrets.token_hex(16)
+        required = {portable_search.normalized(term) for term in tokens
+                    if unicodedata.normalize("NFD", term) != term}
     rows = store.db.execute("""
         SELECT m.id, c.id, json_extract(m.data,'$.role'), json_extract(c.data,'$.title'),
                json_extract(c.data,'$.project_id'), CASE WHEN json_extract(m.data,'$.mode')='answer'
                AND (json_type(m.data,'$.requestedSchema')='object' OR json_type(m.data,'$.question.requestedSchema')='object') THEN m.data END,
-               CASE WHEN length(message_index.body) <= 320 THEN message_index.body
-                    ELSE snippet(message_index,0,'','',' … ',20) END
+               json_extract(m.data,'$.content'),
+               CASE WHEN ? OR length(message_index.body) > 320
+                    THEN highlight(message_index, 0, ?, '') END
         FROM message_index
         JOIN objects m ON m.seq=message_index.rowid
         JOIN objects c ON c.kind='chat' AND c.id=json_extract(m.data,'$.chat_id')
         WHERE message_index MATCH ? AND coalesce(json_extract(c.data,'$.archived'),0)=0
-    """ + scope + " ORDER BY message_index.rowid DESC LIMIT 12",
-        (match, *scope_values)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
-    return [
-        dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
-             snippet=" ".join(snippet.split())[:320])
-        for m, c, role, title, project, answer, snippet in rows
-        if not answer or not elicitation.answer_restriction(json.loads(answer))
-    ]
+    """ + scope + " ORDER BY message_index.rowid DESC LIMIT ?",
+        (bool(required), marker, match, *scope_values, -1 if required else 12)) if store.uses_fts5 else portable_search.rows(store.db, tokens, scope, scope_values)
+    prefixes = tuple(portable_search.normalized(token) for token in tokens)
+    # FTS token windows can hide nearby matches. Use the same character
+    # window for both indexes, always redacting before cropping for agents.
+    def excerpt(body, starts):
+        if agent_chat:
+            if starts:
+                # Redact the original text, never the marked copy. Shift later
+                # hits by each replacement and drop hits inside secrets.
+                secrets_in_text = iter(SECRET.finditer(body))
+                secret = next(secrets_in_text, None)
+                shift, visible = 0, []
+                for start in starts:
+                    while secret and secret.end() <= start:
+                        shift += len("[redacted]") - len(secret[0])
+                        secret = next(secrets_in_text, None)
+                    if not secret or start < secret.start():
+                        visible.append(start + shift)
+                starts = visible
+            body = SECRET.sub("[redacted]", body)
+        return " ".join(portable_search.excerpt(body, prefixes, query, starts).split())
+
+    # Stream shortened-probe candidates until twelve genuine hits survive.
+    results = []
+    for m, c, role, title, project, answer, body, marked in rows:
+        if answer and elicitation.answer_restriction(json.loads(answer)):
+            continue
+        starts = []
+        if marked:
+            starts = [hit.start() - i * len(marker) for i, hit in enumerate(re.finditer(marker, marked))]
+        if required and not _fts_prefixes_match(body, starts, required):
+            continue
+        results.append(dict(message_id=m, chat_id=c, role=role, chat_title=title, project_id=project,
+                            snippet=excerpt(body, starts)))
+        if len(results) == 12:
+            break
+    return results

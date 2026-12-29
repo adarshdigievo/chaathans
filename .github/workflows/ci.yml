@@ -39,14 +39,27 @@ jobs:
       - name: Test chat worktrees on the native filesystem
         run: uv run --locked pytest -q tests/test_chat_worktrees.py
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.1'
+      - name: Test workspace display changes with simulated window events
+        run: node --test desktop/test/window-bounds.test.cjs
       - name: Check managed project folders on the native filesystem
         run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
+      - name: Test Codex sign-in links on macOS
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/test_codex_auth_link.py
       - name: Test native command images with AppKit
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q tests/test_browser_evidence.py
+      - name: Check chat retention and native Copilot workspace links
+        run: uv run --locked pytest -q tests/test_auto_archive.py tests/test_native_pull_requests.py
       - name: Test desktop and review gateway certificate settings
         if: runner.os == 'macOS'
         run: uv run --locked pytest -q desktop/test/test_service_tls.py tests/test_review_worker.py::test_apple_gateway_keeps_custom_trust_out_of_guest_commands
+      - name: Check SDK cleanup after the usage wrapper exits
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/test_footer_allowance.py -k probe_stops_group
 
   test:
     name: Python ${{ matrix.python }}
@@ -132,9 +145,12 @@ jobs:
       - run: npm ci --prefix agents --omit=optional --ignore-scripts
       - run: >-
           uv run --locked pytest -q tests/test_windows_data.py tests/test_acp_toolchains.py
+          tests/test_footer_allowance.py
+          tests/test_provider_signin.py::test_slow_codex_login_probe_is_shared_only_for_unchanged_install_and_login
           tests/test_github_approval_feedback.py tests/test_action_terminal.py
           tests/test_sidebar_terminal.py tests/test_desktop_terminal.py tests/test_experiment_file_batch.py
           tests/test_experiment_checkout_decisions.py tests/test_github_watch_drafts.py
+          tests/test_codex_auth_link.py
       - name: Check pinned feedback, MCP access and provider permissions
         run: >-
           uv run --locked pytest -q tests/test_github_feedback_tools.py tests/test_pr_review_tools.py

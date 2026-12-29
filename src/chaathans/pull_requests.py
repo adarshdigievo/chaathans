@@ -39,11 +39,14 @@ def watch_reference(store, chat):
     ).fetchone()
     if not row:
         return None
-    kind, repository, number, source = row
+    return inbox_reference(*row)
+
+
+def inbox_reference(kind, repository, number, source):
     if kind:
         return identity(repository, number) if kind == "pr" else None
     # Older notification runs store the verified subject URL in their first source.
-    match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]{0,9})", source or "", re.I)
+    match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]{0,9})", source if isinstance(source, str) else "", re.I)
     if match and match[1].lower() == str(repository).lower():
         return identity(repository, int(match[2]))
     return None

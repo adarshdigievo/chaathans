@@ -206,7 +206,7 @@ def test_device_reads_only_redacted_data_in_its_projects(http, tmp_path):
     assert response.headers["cache-control"] == "no-store"
     assert str(tmp_path) not in response.text and "Private rule" not in response.text
     assert set(state) == {"device", "host", "preferences", "projects", "chats", "approvals", "watches"}
-    assert set(state["preferences"]) == {"theme", "custom_theme", "typography"}
+    assert set(state["preferences"]) == {"theme", "custom_theme", "color_palette", "typography"}
     assert state["projects"] == [{"id": a["id"], "name": "alpha"}]
     assert [c["id"] for c in state["chats"]] == [chat_a["id"]]
     assert [w["name"] for w in state["watches"]] == ["Schema alpha"] and "path" not in state["watches"][0]

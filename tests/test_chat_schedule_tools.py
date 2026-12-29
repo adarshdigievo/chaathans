@@ -164,20 +164,24 @@ def test_claude_background_permission_only_allows_the_named_search(tmp_path):
         events.append(event)
     session.emit = record
     session.ask = lambda *args: pytest.fail("An unattended search opened a user prompt")
-    def decision(server, tool, sid="scheduled-turn"):
+    def decision(server, tool, *, tool_id, sid="scheduled-turn"):
         call = {"kind": "other", "_meta": {"claudeCode": {"toolName": tool, "mcpServer": {"name": server}}}}
+        if tool_id is not None:
+            call["toolCallId"] = tool_id
         return asyncio.run(session.handle("session/request_permission", {
             "sessionId": sid, "toolCall": call, "options": [
                 {"kind": "allow_once", "optionId": "once"}, {"kind": "allow_always", "optionId": "always"}],
         }))["outcome"]
 
     search = f"mcp__{server_name}__search"
-    assert decision(server_name, search) == {"outcome": "selected", "optionId": "once"}
-    assert decision("other", search)["outcome"] == "cancelled"
-    assert decision(server_name, "future_tool")["outcome"] == "cancelled"
-    assert decision(server_name, search, sid="different")["outcome"] == "cancelled"
+    for invalid in (None, "", "  ", 1):
+        assert decision(server_name, search, tool_id=invalid)["outcome"] == "cancelled"
+    assert decision(server_name, search, tool_id="allowed") == {"outcome": "selected", "optionId": "once"}
+    assert decision("other", search, tool_id="wrong-server")["outcome"] == "cancelled"
+    assert decision(server_name, "future_tool", tool_id="future-tool")["outcome"] == "cancelled"
+    assert decision(server_name, search, tool_id="other-session", sid="different")["outcome"] == "cancelled"
     session.extensions.pop("scheduled_research")
-    assert decision(server_name, search)["outcome"] == "cancelled"
+    assert decision(server_name, search, tool_id="disabled")["outcome"] == "cancelled"
     assert len(events) == 1
     assert events[0]["source"] == "background_policy" and events[0]["title"] == "Tool request"
     assert "future_tool" not in str(events) and server_name not in str(events)

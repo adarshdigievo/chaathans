@@ -18,12 +18,15 @@ PRIVATE = re.compile(
     re.IGNORECASE,
 )
 SECRET = re.compile(
+    # Scan each dotted or hyphenated label once, even on long encoded lines.
+    # Look for the keyword separately so a failed delimiter cannot backtrack
+    # through every combination of label prefix and suffix.
+    r"(?i:(?<![\w.-])(?=[\w.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret))"
+    r"[\w.-]+[\"']?\s*[:=]\s*[\"']?[\w+/=.@-]{12,})|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b|"
-    r"(?i:\bbearer\s+[A-Za-z0-9_.+/=-]{16,})|"
-    r"(?i:\b[\w.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)"
-    r"[\w.-]*[\"']?\s*[:=]\s*[\"']?[\w+/=.@-]{12,})"
+    r"(?i:\bbearer\s+[A-Za-z0-9_.+/=-]{16,})"
 )
 MAX_FILE = 8 * 1024 * 1024
 MAX_SNAPSHOT = 32 * 1024 * 1024

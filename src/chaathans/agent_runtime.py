@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,14 @@ from .browser_evidence import prompt_blocks
 from .chat_files import blocks as file_blocks
 from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
-from .acp_observation import codex_setup_notice, observe_tool
+from .acp_observation import (
+    action_markers, codex_setup_notice, complete_patch, observe_tool, retry_output_target, terminal_output_field,
+    text_result,
+)
 from .acp_transport import (
-    AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentStartupOffline, Connection, process_group, safe_message,
+    AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
+    PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool,
+    permission_values, process_group, redact_credential, safe_message,
 )
 from .orchestration import observed_edits
 from . import elicitation, experiment_comparisons, registry_runtime, release_research, review_sources, reviewers, serpapi_plugin
@@ -178,7 +184,7 @@ def provider_status(provider):
     # UI discovery and several new sessions can arrive together. A file-backed
     # login lets us reuse the same verified account, CLI and adapter briefly.
     with _CODEX_SIGNIN_LOCK:
-        identity = allowance_identity(provider) if node() and os.name == "posix" else None
+        identity = allowance_identity(provider) if node() else None
         binding = catalog_profile(provider, executable(provider), identity)
         if (binding and binding == _CODEX_SIGNIN_CACHE.get("binding")
                 and time.monotonic() < _CODEX_SIGNIN_CACHE["expires"]):
@@ -221,6 +227,8 @@ def _provider_status(provider):
         try:
             command = [cli, *(["auth", "status", "--json"] if provider == "claude" else ["login", "status"])]
             probe = dict(cwd=tempfile.gettempdir(), env=env, capture_output=True, check=False)
+            if os.name == "nt":
+                probe["creationflags"] = subprocess.CREATE_NO_WINDOW
             try:
                 result = subprocess.run(command, timeout=6, **probe)
             except subprocess.TimeoutExpired:
@@ -306,7 +314,7 @@ def refresh_providers(*, disabled=()):
 
 
 def allowance_supported(provider):
-    return provider in ("copilot", "antigravity") and os.name in ("nt", "posix") or provider in ("claude", "codex") and os.name == "posix"
+    return os.name in ("nt", "posix") and provider in ("codex", "claude", "copilot", "antigravity")
 
 
 def account_tag(identity):
@@ -315,6 +323,8 @@ def account_tag(identity):
 
 def allowance_identity(provider, auth=None):
     """Opaque cache binding. Never open a credential file or return an account identifier."""
+    if os.name == "nt" and provider == "codex":
+        acp_allowance.recover_windows_probe()
     cli = executable(provider)
     if provider == "copilot":
         from .copilot_adapter import native_binary
@@ -329,7 +339,7 @@ def allowance_identity(provider, auth=None):
         if not selector:
             return None
         identity = ["github.com", selector["login"].casefold()]
-    elif provider == "codex" and os.name == "posix":
+    elif provider == "codex":
         # A changed login or rotated token invalidates observations. The CLI itself
         # checks the auth method before any account/rateLimits/read below.
         try:
@@ -338,12 +348,13 @@ def allowance_identity(provider, auth=None):
             identity = [str(path.absolute()), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns]
         except OSError:
             return None
-    elif provider == "claude" and os.name == "posix":
+    elif provider == "claude":
         try:
             if auth is None:
                 result = subprocess.run(
                     [cli, "auth", "status", "--json"], cwd=tempfile.gettempdir(),
                     env={**base_env(), "CLAUDE_CODE_SAFE_MODE": "1"}, capture_output=True, timeout=4,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
                 if result.returncode:
                     return None
@@ -373,6 +384,75 @@ async def provider_allowance(provider):
 
 def codex_auth_file():
     return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
+
+
+def codex_link_uses_session(source, auth):
+    """Would linking the session to this profile make a symlink loop?"""
+    # Compare entries, not final destinations. Two independent profiles
+    # pointing at today's account can receive different sign-ins later.
+    seen = set()
+    while True:
+        try:
+            entry = source.lstat()
+        except FileNotFoundError:
+            # A profile may not have a sign-in (or even a directory) yet.
+            if source.name != auth.name:
+                return False
+            try:
+                return auth.parent.samefile(source.parent)
+            except FileNotFoundError:
+                return auth.parent.resolve() == source.parent.resolve()
+        if not stat.S_ISLNK(entry.st_mode):
+            return False
+        try:
+            if os.path.samestat(entry, auth.lstat()):
+                return True
+        except FileNotFoundError:
+            pass
+        identity = entry.st_dev, entry.st_ino
+        if identity in seen:
+            raise AgentError("Could not share your Codex sign-in. The selected profile contains a link loop.")
+        seen.add(identity)
+        source = source.parent / source.readlink()
+
+
+def share_codex_sign_in(home):
+    auth = home / "auth.json"
+    source = codex_auth_file().absolute()
+    try:
+        if os.name == "nt":
+            if not source.is_file():
+                return
+            # A legacy session can keep even a new session's target multiply
+            # linked. Do not let Codex spend a refresh token it cannot save.
+            if source.stat().st_nlink > 1:
+                raise AgentError(
+                    "The Codex sign-in still has a hard link. Close other Codex sessions, "
+                    "sign out of Codex and sign in again, then retry."
+                )
+            if auth.exists() and auth.samefile(source):
+                return
+        else:
+            if auth.is_symlink():
+                if auth.readlink() == source:
+                    return
+            elif auth.exists():
+                return
+            if codex_link_uses_session(source, auth):
+                return
+
+        # Stage beside the session file so a failed switch leaves it intact.
+        with tempfile.TemporaryDirectory(dir=home) as staging:
+            temp = Path(staging) / "auth.json"
+            temp.symlink_to(source)
+            temp.replace(auth)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:  # ERROR_PRIVILEGE_NOT_HELD
+            raise AgentError(
+                "Chaathans needs Windows Developer Mode to share your Codex sign-in. "
+                "Turn on Developer Mode in Windows Settings, then try again."
+            ) from exc
+        raise AgentError(f"Could not share your Codex sign-in with this session: {exc.strerror}") from exc
 
 
 def install_skills(directory, skills, provider):
@@ -776,21 +856,7 @@ def prepare(
             native_owner_tools=native_owner_tools,
             permission_mode=permission_mode,
         )
-        auth = home / "auth.json"
-        source_auth = codex_auth_file().absolute()
-        if os.name == "nt" and source_auth.is_file() and not auth.is_symlink():
-            if not auth.exists() or not auth.samefile(source_auth):
-                # A hard link also works when Windows Developer Mode is off. Rename it
-                # atomically so refreshed credentials never leave a stale partial copy.
-                temp = home / "auth-link.tmp"
-                temp.unlink(missing_ok=True)
-                try:
-                    os.link(source_auth, temp)
-                    temp.replace(auth)
-                except OSError as exc:
-                    raise AgentError("Codex needs its account file and the Chaathans profile on the same drive.") from exc
-        elif not auth.is_symlink() and not auth.exists() and os.name != "nt":
-            auth.symlink_to(source_auth)
+        share_codex_sign_in(home)
     else:
         reads = ["Read", "Glob", "Grep"]
         if external:
@@ -827,7 +893,6 @@ def prepare(
                     "permissionMode": "bypassPermissions" if permission_mode == "full" else "default",
                     "settingSources": [],
                     "strictMcpConfig": True,
-                    "mcpServersDelivery": "initialize",
                     "allowDangerouslySkipPermissions": permission_mode == "full",
                     "extraArgs": {"restricted": None, "disable-slash-commands": None},
                     "promptSuggestions": False,
@@ -835,6 +900,11 @@ def prepare(
             }
         }
         opts = setup["_meta"]["claudeCode"]["options"]
+        # Let the adapter support older installed CLIs for the workspace server.
+        # External servers and scheduled search can carry credentials, so their
+        # configuration must always travel over stdin, never on the command line.
+        if external or research_server:
+            opts["mcpServersDelivery"] = "initialize"
         if native_owner_tools:
             # The ACP adapter selects Claude Code's installed tool preset when
             # tools is omitted. User settings retain native allow and deny rules.
@@ -1033,6 +1103,158 @@ async def check_before_prompt(check):
         check()
 
 
+def permission_fields(call, known_server=None, *, initial=False):
+    """Values supplied by this frame, excluding progress and display metadata."""
+    values = {k: call[k] for k in ("title", "rawInput", "kind", "name") if k in call}
+    # Permission requests and progress frames use ACP ToolCallUpdate.
+    # Null leaves locations unchanged. An explicit list replaces them.
+    if "locations" in call and (initial or call["locations"] is not None):
+        values["locations"] = call["locations"]
+    meta = call.get("_meta")
+    if meta is None:
+        meta = {}
+    claude = meta.get("claudeCode") if isinstance(meta, dict) else None
+    if (not isinstance(meta, dict) or (claude is not None and not isinstance(claude, dict))
+            or (claude and claude.get("mcpServer") is not None and not isinstance(claude["mcpServer"], dict))):
+        # Extension data must not abort the reader or authorize a tool with
+        # ambiguous identity. Continue delivering the progress notification.
+        values["conflicting_identity"] = True
+        return values
+    if "is_mcp_tool_call" in meta:
+        if not isinstance(meta["is_mcp_tool_call"], bool):
+            values["conflicting_identity"] = True
+            return values
+        values["mcp"] = meta["is_mcp_tool_call"]
+    if claude:
+        if claude.get("mcpServer") is not None:
+            server = claude["mcpServer"].get("name")
+            if not isinstance(server, str) or not server.strip():
+                values["conflicting_identity"] = True
+                return values
+            values["server"] = server
+        if "toolName" in claude:
+            native, reported = claude["toolName"], values.get("name")
+            server = values.get("server", known_server)
+            # Claude can use a qualified MCP name in just one of the two
+            # fields. Reject contradictions before either name drives policy.
+            if reported and native != reported and not (
+                server and native and (reported == f"mcp__{server}__{native}" or native == f"mcp__{server}__{reported}")
+            ):
+                values["conflicting_identity"] = True
+            values["name"] = native
+    server = values.get("server", known_server)
+    if server and "name" in values:
+        name = values["name"]
+        if not isinstance(name, str) or not name.strip():
+            values["conflicting_identity"] = True
+        elif name.startswith("mcp__"):
+            prefix = f"mcp__{server}__"
+            if not name.startswith(prefix) or not name[len(prefix):].strip():
+                values["conflicting_identity"] = True
+            else:
+                values["name"] = name[len(prefix):]
+    return values
+
+
+def permission_content(provider, content):
+    """An explicit replacement without a diff withdraws an earlier preview."""
+    parts = content if isinstance(content, list) else []
+    if provider == "codex" or any(isinstance(c, dict) and c.get("type") == "diff" for c in parts):
+        return parts
+    return None
+
+
+def complete_claude_edit(name, raw):
+    """Claude's owner prompt shows the native arguments, even when a diff is supplied."""
+    if not isinstance(raw, dict):
+        return False
+    notebook = name == "NotebookEdit" or not name and "notebook_path" in raw
+    path = raw.get("notebook_path" if notebook else "file_path")
+    if not isinstance(path, str) or not path.strip():
+        return False
+    if notebook:
+        return isinstance(raw.get("new_source"), str)
+    if name == "Write" or not name and "old_string" not in raw:
+        # The adapter also accepts these aliases. Empty text is a valid write.
+        content = next((raw[key] for key in ("content", "file_text", "file_content") if raw.get(key) is not None), None)
+        return isinstance(content, str)
+    edits = raw.get("edits") if name == "MultiEdit" else [raw]
+    return isinstance(edits, list) and bool(edits) and all(
+        isinstance(edit, dict) and isinstance(edit.get("old_string"), str)
+        and isinstance(edit.get("new_string"), str) and isinstance(edit.get("replace_all", False), bool)
+        for edit in edits
+    )
+
+
+def complete_reused_action(provider, requested, tracked):
+    """A reused ID needs a self-contained permission request, even for a worker."""
+    kind = requested.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    patch = requested.get("content")
+    raw = requested.get("rawInput")
+    # A request can be the first frame for this ID in the new prompt.
+    # In that case there are no observed input keys to check. Require the
+    # actual native arguments before an isolated worker or owner can grant it.
+    if provider == "copilot" and not (kind == "edit" and patch and raw is None):
+        fields = {"read": ("path",), "execute": ("command",), "edit": ("fileName", "diff"), "fetch": ("url",)}
+        for field in fields.get(kind, ()):
+            value = raw.get(field) if isinstance(raw, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                return False
+    if kind == "edit" and (patch or tracked.get("_needs_diff")):
+        if not complete_patch(patch):
+            return False
+        if provider != "claude":
+            return True
+    name = requested.get("name")
+    if (provider == "claude" and not requested.get("server")
+            and (kind == "edit" or name in ("Write", "Edit", "MultiEdit", "NotebookEdit"))
+            and not complete_claude_edit(name, raw)):
+        return False
+    if isinstance(raw, dict):
+        return bool(raw) and all(raw.get(key) is not None for key in tracked.get("_input_keys", ()))
+    if tracked.get("_input_keys"):
+        return False
+    return isinstance(raw, str) and bool(raw.strip()) or isinstance(raw, list) and bool(raw)
+
+
+def edit_paths(locations):
+    if isinstance(locations, list) and all(
+        isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"] for item in locations
+    ):
+        return {item["path"] for item in locations}
+    return None
+
+
+def bind_claude_identity(evidence, values, *, request=False):
+    """Notifications may omit authority, but a permission must repeat it."""
+    if request or "server" in values:
+        server = values.get("server")
+        if evidence.setdefault("_claude_server", server) != server:
+            return False
+    if evidence.get("_claude_server") and "name" in values:
+        name = values["name"]
+        if evidence.setdefault("_claude_tool", name) != name:
+            return False
+    return True
+
+
+def bind_codex_identity(evidence, values):
+    """Keep the same native/MCP identity across notifications and approval requests."""
+    # Display labels may change with progress. A qualified title, however,
+    # is the server and tool name used to decide which calls are enabled.
+    title = values.get("title")
+    if isinstance(title, str) and re.fullmatch(r"mcp\.[^\s.]+\.\S+", title):
+        if evidence.setdefault("_mcp_title", title) != title:
+            return False
+        if evidence.setdefault("_codex_mcp", True) is not True:
+            return False
+    if "mcp" in values:
+        return evidence.setdefault("_codex_mcp", values["mcp"]) is values["mcp"]
+    return True
+
+
 class Session:
     """One adapter, conversation and authority profile. Callbacks belong to the active turn."""
 
@@ -1053,6 +1275,8 @@ class Session:
         self.extensions = extensions
         self.serpapi_unavailable = False
         self.tool_calls = {}
+        self.permission_evidence = {}
+        self.previous_tool_ids = set()
         self.terminals = {}
         self.provider = provider
         self.project = project
@@ -1072,6 +1296,9 @@ class Session:
         self.prompt_deadline = None
         self.waiting_for_owner = False
         self.tool_activity = {}
+        self.activity_ids = {}
+        self.prompt_actions = {}
+        self.unmatched_completions = set()
         self.refused_operations = set()
         self.last_plan = None
         self.options = []
@@ -1133,7 +1360,7 @@ class Session:
         return self.provider == "codex" and self.reported_permission not in {"read-only", "agent-read-only"}
 
     async def open(self, resume_id, emit, *, custom_launch=None, imported_session_id=None, registry_agent=None, auth_method=None,
-                   require_existing=False):
+                   require_existing=False, _reopen_from=None):
         configure_copilot = False
         if custom_launch or registry_agent:
             info = {"available": True}
@@ -1293,7 +1520,10 @@ class Session:
         except OSError as exc:
             raise AgentError("Chaathans could not start the agent's launcher. Check that its CLI is installed "
                              "and can run on this computer, then retry.") from exc
-        self.conn = Connection(proc, self.notify, self.handle, credential=session_secrets(env, setup.get("mcpServers", [])))
+        self.conn = Connection(
+            proc, self.notify, self.handle, credential=session_secrets(env, setup.get("mcpServers", [])),
+            check_prompt=self.check_prompt_permissions, read_permissions=self.read_permissions,
+        )
         client_meta = {"terminal_output_delta": True}
         if self.provider == "copilot":
             interactive = not (self.background or self.review or self.planning or self.extensions.get("command_preview"))
@@ -1347,6 +1577,10 @@ class Session:
                     saved = resume_id = fork["id"]
                 except AgentError:
                     saved = None
+            if (require_existing and saved == "" and _reopen_from is not None
+                    and _reopen_from.directory == self.directory and _reopen_from.work == self.work
+                    and _reopen_from.id == resume_id and _reopen_from.conn.session_id_redacted is True):
+                saved = resume_id = self.conn.reopen_id(_reopen_from.conn)
             if saved == resume_id:
                 created, continuation = await self.restore_session(resume_id, setup, caps, emit)
             if require_existing and created is None:
@@ -1379,6 +1613,8 @@ class Session:
                     "session/set_config_option",
                     {"sessionId": self.id, "configId": "mode", "value": mode},
                 )
+            except (AgentAuthenticationRequired, AgentConnectionFailed, AgentUpdateRequired, AgentDisconnected):
+                raise
             except AgentError as exc:
                 if mode != "bypassPermissions":
                     raise
@@ -1391,15 +1627,14 @@ class Session:
                 )
             created["configOptions"] = confirmed
             self.expected_permission = self.reported_permission = mode
-        if (
-            self.provider == "codex"
-            and created.get("modes", {}).get("currentModeId") != (
-                acp_codex.FULL_MODE if self.extensions.get("permission_mode") == "full" else acp_codex.MODE
-            )
-        ):
-            raise AgentError(
-                "Codex did not confirm the requested permission profile. The prompt was withheld."
-            )
+        if self.provider == "codex":
+            mode = acp_codex.FULL_MODE if self.extensions.get("permission_mode") == "full" else acp_codex.MODE
+            if created.get("modes", {}).get("currentModeId") != mode:
+                raise AgentError(
+                    "Codex did not confirm the requested permission profile. The prompt was withheld."
+                )
+            # Background and review sessions must keep the same sandbox too.
+            self.expected_permission = self.reported_permission = mode
         if self.provider == "copilot":
             self.copilot_permission_modes = copilot_adapter.advertised_modes(created)
             self.copilot_catalog_revision = info.get("_catalog_profile")
@@ -1417,18 +1652,13 @@ class Session:
             if mode != "default":
                 raise AgentError("Antigravity did not confirm its default permission mode. The prompt was withheld.")
             self.expected_permission = self.reported_permission = mode
-        if self.native_owner_tools and self.provider in {"codex", "antigravity"}:
-            full = self.extensions.get("permission_mode") == "full"
-            permission = {
-                "codex": acp_codex.FULL_MODE if full else acp_codex.MODE,
-                "antigravity": "default",
-            }[self.provider]
-            self.expected_permission = self.reported_permission = permission
         self.options = self.session_options(created.get("configOptions"), created.get("models"), modes=created.get("modes"))
         if self.provider == "codex":
             self.efforts_by_model = model_catalogs.codex_efforts(self.options, created.get("models"))
         temp = record.with_suffix(".tmp")
-        temp.write_text(self.id)
+        # A scrubbed alias is local to this connection. Neither the alias nor
+        # the original secret-bearing ID is a safe on-disk resume target.
+        temp.write_text("" if getattr(self.conn, "session_id_redacted", False) is True else self.id)
         temp.replace(record)
         return continuation
 
@@ -1461,18 +1691,18 @@ class Session:
                 if exc.code != -32601:  # Only an unimplemented method can fall back to load.
                     raise
             else:
-                self.id = session_id
+                self.id = self.conn.local_session_id if getattr(self.conn, "session_id_redacted", False) is True else session_id
                 return state, "resumed"
         if caps["load_session"]:
             try:
                 # Leave self.id unset while load replays old messages.
                 state = await self.session_request("session/load", params, timeout=90)
-            except (AgentAuthenticationRequired, AgentConnectionFailed):
+            except (AgentAuthenticationRequired, AgentConnectionFailed, AgentUpdateRequired, AgentDisconnected):
                 raise
             except AgentError as exc:
                 await emit({"type": "notice", "text": f"Native history could not be loaded. {exc}"})
             else:
-                self.id = session_id
+                self.id = self.conn.local_session_id if getattr(self.conn, "session_id_redacted", False) is True else session_id
                 return state, "loaded"
         return None, "handoff"
 
@@ -1508,19 +1738,52 @@ class Session:
             self.waiting_for_owner = False
             self.record_progress()
 
+    def read_permissions(self, kind, payload):
+        selection = self.extensions.get("registry_mode")
+        if not selection or not self.provider.startswith("registry-"):
+            return permission_values(kind, payload)
+        if not isinstance(payload, dict):
+            return {}
+        if kind == "current_mode_update":
+            return {registry_runtime.LEGACY_MODE_ID: payload.get("currentModeId")}
+        # A registry configuration replaces the advertised controls. A
+        # missing selector or choice withdraws the previous confirmation.
+        if kind == "config_option_update":
+            options = registry_runtime.mode_options(payload.get("configOptions"), previous=self.options)
+        else:
+            options = registry_runtime.mode_options(payload.get("configOptions"), payload.get("modes"))
+        selector = registry_runtime.selected_mode(options, selection)
+        if selector is None and kind != "config_option_update":
+            return {}
+        return {selection["config_id"]: (selector or {}).get("currentValue")}
+
+    def check_prompt_permissions(self):
+        if self.permissions_widened:
+            if self.provider.startswith("registry-"):
+                raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
+            raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
+
     async def request_prompt(self, blocks, *, before_prompt=None):
         async def authorize():
             await check_before_prompt(before_prompt)
-            if self.permissions_widened:
-                if self.provider.startswith("registry-"):
-                    raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
-                raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
+            self.check_prompt_permissions()
 
         options = {}
         if isinstance(before_prompt, PromptGuard):
             options["before_write"] = authorize
         else:
             await authorize()
+        # A session can reuse call IDs across retries and chat turns.
+        # Keep only the last prompt's routing markers across Activity
+        # resets. They cannot supply inputs for a new permission request.
+        previous = getattr(self.conn, "prompt_number", 0)
+        self.prompt_actions = {key: action for key, action in self.prompt_actions.items() if key[0] == previous}
+        self.unmatched_completions.clear()
+        self.previous_tool_ids.update(key for key in self.permission_evidence if isinstance(key, str))
+        self.tool_calls.clear()
+        self.permission_evidence.clear()
+        if isinstance(self.conn, Connection):
+            self.conn.output_target = self.output_target
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
@@ -1529,11 +1792,35 @@ class Session:
                                                     timeout=None, **options)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
+                # The run can continue into another prompt. Don't leave
+                # an ambiguous result running or invent an exit for it.
+                for display in tuple(self.unmatched_completions):
+                    outcome = self.tool_activity[display].get("outcome")
+                    terminal = self.terminals.get(display, {})
+                    if (self.emit and outcome in ("running", "in_progress", "pending")
+                            and not terminal.get("exited") and "exit_code" not in terminal):
+                        await self.emit({"type": "tool", "id": display, "session_id": self.id, "status": "unresolved"})
                 return result
         except TimeoutError as exc:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
         finally:
             self.prompt_deadline = None
+
+    def reused_tool_id(self, key):
+        return key in self.previous_tool_ids or key in getattr(self.conn, "buffered_tool_ids", ())
+
+    def output_target(self, update):
+        prompt = getattr(self.conn, "prompt_number", 0)
+        key = getattr(update, "approval_key", update.get("toolCallId"))
+
+        previous = self.prompt_actions.get((prompt - 1, key))
+        if previous is None:
+            return "current"
+        current = self.prompt_actions.get((prompt, key))
+        request = self.permission_evidence.get(key, {}).get("_request_markers")
+        if request:
+            current = {**(current or {}), **request}
+        return retry_output_target(update, previous, current)
 
     async def notify(self, method, params):
         if method != "session/update":
@@ -1563,6 +1850,48 @@ class Session:
             return
         if not self.id or incoming != self.id:
             return
+        if kind == "tool_call_update" and not isinstance(update, LateToolStatus):
+            target = self.output_target(update)
+            if target is None:
+                # The result cannot be attributed to either command. Explicit
+                # changes may still withdraw a pending choice, but must never
+                # populate the retry's permission cache or Activity.
+                key = getattr(update, "approval_key", update.get("toolCallId"))
+                completed = update.get("status") in ("completed", "failed")
+                if completed:
+                    display = self.activity_ids.get((getattr(self.conn, "prompt_number", 0), key))
+                    if display is not None:
+                        self.unmatched_completions.add(display)
+                pending = self.permission_evidence.get(key, {}).get("_guards")
+                if pending:
+                    changes = permission_fields({k: v for k, v in update.items()
+                                                 if v is not None or k not in ("title", "kind", "name")})
+                    if update.get("content") is not None:
+                        changes["content"] = permission_content(self.provider, update["content"])
+                    # Two calls can have identical inputs. A completion
+                    # repeating the action must still stop a pending grant,
+                    # even if it cannot identify either Activity entry.
+                    finished = completed and (
+                        changes.get("rawInput") is not None or complete_patch(changes.get("content"))
+                    )
+                    # Scrubbing can remove the very field being compared.
+                    changes["_withdrawn"] = finished or isinstance(update, RedactedTool)
+                    for recheck in tuple(pending):
+                        recheck(uncertain=changes)
+                return
+            if target == "previous":
+                update = LateToolStatus(update)
+        if kind in ("tool_call", "tool_call_update") and (
+            isinstance(update, LateToolStatus) or self.conn is not None and not self.conn.prompt_open
+        ):
+            # A call may first appear after its prompt closes, even between
+            # turns without an Activity sink. Remember its ID but no inputs.
+            key = getattr(update, "activity_key", getattr(update, "approval_key", update.get("toolCallId")))
+            if isinstance(key, str):
+                self.previous_tool_ids.add(key)
+            if self.emit:
+                await self.emit_tool_update(update)
+            return
         registry_mode = self.extensions.get("registry_mode")
         if self.provider.startswith("registry-") and kind == "current_mode_update":
             self.options = [{**o, "currentValue": update.get("currentModeId")} if o.get("type") == "legacy_mode" else o
@@ -1578,10 +1907,16 @@ class Session:
                 current = update.get("currentModeId")
             elif kind == "config_option_update":
                 option_id = "allow_all" if self.provider == "copilot" else "mode"
-                current = next((o.get("currentValue") for o in update.get("configOptions", [])
+                current = next((o.get("currentValue") for o in (update.get("configOptions") or [])
                                 if isinstance(o, dict) and o.get("id") == option_id), None)
             if isinstance(current, str):
                 self.reported_permission = current
+                if self.permissions_widened:
+                    # A mode change invalidates every pending decision, even
+                    # if the adapter restores its mode during cancellation.
+                    for evidence in self.permission_evidence.values():
+                        for recheck in tuple(evidence.get("_guards", ())):
+                            recheck()
                 if self.permissions_widened and self.conn and self.conn.prompt_open:
                     await self.conn.send({"method": "session/cancel", "params": {"sessionId": self.id}})
                     if self.emit:
@@ -1591,7 +1926,7 @@ class Session:
         if kind == "config_option_update":
             self.options = self.session_options(update.get("configOptions"), previous=self.options)
             if self.emit:
-                await self.emit({"type": "config_options", "options": self.options})
+                await self.emit({"type": "config_options", "options": self.public_options()})
             return
         if not self.emit:
             return
@@ -1656,40 +1991,81 @@ class Session:
                     self.record_progress()
                     await self.emit({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
-            if kind == "tool_call" and update["toolCallId"] not in self.tool_activity:
-                self.after_progress = True
-            if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
-                self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
-            ):
-                details = self.tool_calls.setdefault(update["toolCallId"], {})
-                details.update(
-                    {k: update[k] for k in ("title", "rawInput", "kind", "name") if k in update}
+            tool_key = getattr(update, "approval_key", update["toolCallId"])
+            if isinstance(update, RedactedTool):
+                self.tool_calls.setdefault(tool_key, {})["redacted"] = True
+            # Scheduled and review sessions can grant permission without owner
+            # tools. Revalidate their evidence under the same rules as live chats.
+            evidence = self.permission_evidence.setdefault(tool_key, {})
+            # An update can arrive from a previous prompt. It may veto a
+            # decision, but only tool_call starts a call in this prompt.
+            if kind == "tool_call":
+                if evidence.get("_started"):
+                    evidence["_reused_id"] = True
+                evidence["_started"] = True
+            if update.get("status") in ("completed", "failed"):
+                evidence["_terminal"] = True
+            # In a progress update, nullable ACP fields can mean unchanged.
+            # Preserve explicit rawInput (including null), empty lists and the
+            # original redaction marker. Permission requests are handled separately.
+            changes = update
+            if kind == "tool_call_update":
+                changes = {key: value for key, value in update.items()
+                           if value is not None or key not in ("title", "kind", "name", "content")}
+            values = permission_fields(changes, evidence.get("server") or evidence.get("_claude_server"),
+                                       initial=kind == "tool_call")
+            if "locations" in values:
+                evidence["_edit_paths"] = edit_paths(values["locations"])
+            # A call's remote identity is immutable, even across updates
+            # received before the first permission request.
+            if (values.pop("conflicting_identity", False)
+                    or (self.provider == "codex" and not bind_codex_identity(evidence, values))
+                    or (self.provider == "claude" and not bind_claude_identity(evidence, values))
+                    or any(key in values and key in evidence and evidence[key] != values[key]
+                           for key in ("server", "mcp"))
+                    or (evidence.get("server") and evidence.get("name") and "name" in values
+                        and evidence["name"] != values["name"])):
+                self.tool_calls.setdefault(tool_key, {})["redacted"] = True
+            if self.provider == "codex" and "content" in changes:
+                # A replacement without a diff withdraws the prior preview.
+                # A status-only update omits content and keeps it intact.
+                values["content"] = permission_content(self.provider, changes["content"])
+                evidence.pop("_patch_withdrawn", None)
+            # For a reused ID, notifications can veto incomplete input or
+            # withdraw a grant, but never supply a missing command or diff.
+            if self.reused_tool_id(tool_key):
+                if isinstance(values.get("rawInput"), dict):
+                    evidence.setdefault("_input_keys", set()).update(values["rawInput"])
+                if isinstance(changes.get("content"), list) and any(
+                    isinstance(c, dict) and c.get("type") == "diff" for c in changes["content"]
+                ):
+                    evidence["_needs_diff"] = True
+            elif evidence.get("_started") and (
+                self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
+                    self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
                 )
-                if native_name := (update.get("_meta") or {}).get("claudeCode", {}).get("toolName"):
-                    details["name"] = native_name
-                if self.provider == "codex" and update.get("content"):
-                    # Keep the complete set for a private patch decision; an additional
-                    # terminal or unrecognized item must prevent an unattended grant.
-                    details["content"] = update["content"]
-                    if diffs := [c for c in update["content"] if isinstance(c, dict) and c.get("type") == "diff"]:
-                        details["diffs"] = diffs
-            from .browser_evidence import tool_images
-
-            event, evidence = observe_tool(update, self.id, self.terminals)
-            # Identical status notifications and quota counters can continue on an idle connection.
-            call_id = event["id"]
-            last = self.tool_activity.setdefault(call_id, {})
-            if "status" in update:
-                last["outcome"] = update["status"]
-            changes = {key: hash(event[key]) for key in ("input", "result", "status") if key in event}
-            if not last or any(last.get(key) != value for key, value in changes.items()) or (event.get("terminal") or {}).get("output_delta"):
-                self.record_progress()
-            last.update(changes, seen=True)
-            for image in tool_images(update):
-                await self.emit(image)
-            await self.emit(event)
-            if evidence:
-                await self.emit(evidence)
+            ):
+                details = self.tool_calls.setdefault(tool_key, {})
+                details.update(values)
+                if "content" in values:
+                    details["diffs"] = [c for c in values["content"] if isinstance(c, dict) and c.get("type") == "diff"]
+            # Other adapters can supply an inline patch but cannot inherit
+            # one. Track replacements for revocation only, outside tool_calls.
+            if self.provider != "codex" and "content" in changes:
+                values["content"] = permission_content(self.provider, changes["content"])
+            if "_superseded" in evidence:
+                evidence["_superseded"].difference_update(values)
+            # An explicit repeat of an older input after a request for a
+            # different value is a change, even if the cache looks identical.
+            evidence.update(values)
+            # Fields from one notification share a version. This lets a
+            # private patch prove that its file list came with that patch.
+            evidence.setdefault("_versions", {}).update(dict.fromkeys(values, object()))
+            # A withdrawn preview stays withdrawn for this decision, even
+            # if the provider restores the previous value before the write.
+            for recheck in tuple(evidence.get("_guards", ())):
+                recheck()
+            await self.emit_tool_update(update)
         elif kind == "plan":
             entries = update.get("entries", [])
             if entries != self.last_plan:
@@ -1708,12 +2084,79 @@ class Session:
             )
             await self.emit({"type": "usage", **self.usage})
 
+    async def emit_tool_update(self, update):
+        from .browser_evidence import tool_images
+        # A retry can reuse an ID in one run. Keep its terminal transcript,
+        # Activity entry and saved check separate from the previous command.
+        prompt = getattr(self.conn, "prompt_number", 0)
+        late = isinstance(update, LateToolStatus)
+        if late:
+            key = (prompt - 1, update.activity_key)
+            if key not in self.activity_ids:
+                return
+        else:
+            key = (prompt, getattr(update, "approval_key", update["toolCallId"]))
+        if key not in self.activity_ids:
+            display = update["toolCallId"]
+            number = len(self.tool_activity) + 1
+            while display in self.tool_activity:
+                display = f"tool-{number}"
+                number += 1
+            self.activity_ids[key] = display
+            if update["sessionUpdate"] == "tool_call":
+                self.after_progress = True
+        update = {**update, "toolCallId": self.activity_ids[key]}
+        event, evidence = observe_tool(update, self.id, self.terminals, credentials=getattr(self.conn, "credentials", ()))
+        # Identical status notifications and quota counters can continue on an idle connection.
+        call_id = event["id"]
+        last = self.tool_activity.setdefault(call_id, {})
+        if update.get("status") is not None:
+            last["outcome"] = update["status"]
+        changes = {key: hash(event[key]) for key in ("input", "result", "status") if key in event}
+        terminal = event.get("terminal", {})
+        appended = terminal.get("output_delta")
+        if "output" in terminal:
+            # The plain result is only a preview. A redacted append can
+            # replace the displayed transcript, even with an identical tail
+            # once the output window is full.
+            changes["output"] = hash(terminal["output"])
+            # A growing snapshot may have the same clipped tail.
+            if terminal.get("truncated") and update.get("rawOutput") is not None:
+                changes["snapshot"] = hash(text_result(update["rawOutput"]))
+            meta = update.get("_meta")
+            if isinstance(meta, dict):
+                _, delta = terminal_output_field(meta)
+                appended = isinstance(delta.get("data"), str) and delta["data"]
+        elif appended:
+            last.pop("output", None)
+        if not late and (not last or appended or any(last.get(key) != value for key, value in changes.items())):
+            self.record_progress()
+        action = self.prompt_actions.get(key)
+        if action is None or update["sessionUpdate"] == "tool_call":
+            action = self.prompt_actions[key] = action_markers(update)
+        elif (("arguments" not in action and update.get("rawInput") is not None)
+              or ("patch" not in action and complete_patch(update.get("content")))):
+            for field, value in action_markers(update).items():
+                action.setdefault(field, value)
+        if "id" in terminal:
+            action["id"] = terminal["id"]
+        last.update(changes, seen=True)
+        for image in tool_images(update):
+            await self.emit(image)
+        await self.emit(event)
+        if evidence:
+            await self.emit(evidence)
+
     async def handle(self, method, params):
         outcome = await self.handle_request(method, params)
         if (method == "session/request_permission" and self.background and self.emit and self.id
                 and params.get("sessionId") == self.id and outcome.get("outcome", {}).get("outcome") == "cancelled"):
-            call = params.get("toolCall") or {}
-            kind = call.get("kind") or self.tool_calls.get(call.get("toolCallId"), {}).get("kind")
+            call = params.get("toolCall")
+            if not isinstance(call, dict):
+                call = {}
+            tool_id = call.get("toolCallId")
+            prior = self.tool_calls.get(tool_id, {}) if isinstance(tool_id, str) else {}
+            kind = call.get("kind") or prior.get("kind")
             # Use host-authored labels only. Permission payloads can contain commands, credentials and private paths.
             name = {"edit": "File edit", "delete": "File deletion", "execute": "Command",
                     "read": "File read", "search": "Search", "fetch": "Network request"}.get(
@@ -1751,31 +2194,177 @@ class Session:
         denied = {"outcome": {"outcome": "cancelled"}}
         if not self.id or not self.emit or params.get("sessionId") != self.id or self.permissions_widened:
             return denied
-        options = params.get("options") or []
-        if not isinstance(options, list) or any(not isinstance(o, dict) or not isinstance(o.get("optionId"), str) for o in options):
+        call = params.get("toolCall")
+        if not isinstance(call, dict):
             return denied
-        if len({o["optionId"] for o in options}) != len(options):
+        tool_id = call.get("toolCallId")
+        # A later tool update must be able to withdraw even an interactive approval.
+        if not isinstance(tool_id, str) or not tool_id.strip():
             return denied
+        tool_id = getattr(params, "approval_key", tool_id)
+        prior = self.tool_calls.get(tool_id, {})
+
+        # notify() replaces these fields as complete JSON values. Ignore
+        # progress-only updates, but never approve changed permission evidence.
+        fields = ("title", "kind", "name", "rawInput", "content", "locations", "server", "mcp")
+
+        def snapshot(value):
+            # JSON distinguishes booleans from numbers even when Python's == does not.
+            return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+        tracked = self.permission_evidence.setdefault(tool_id, {})
+        versions = tracked.get("_versions", {}).copy()
+        before = {key: snapshot(tracked.get(key, prior.get(key))) for key in fields}
+
+        def reject_conflict():
+            # A second request can contradict a still-open first dialog.
+            self.tool_calls.setdefault(tool_id, {})["redacted"] = True
+            for recheck in tuple(tracked.get("_guards", ())):
+                recheck()
+            return denied
+
+        options = params.get("options")
+        if tracked.get("_reused_id") or tracked.get("_terminal") or call.get("status") in ("completed", "failed"):
+            return reject_conflict()
+        if (not isinstance(options, list) or not options
+                or any(not isinstance(o, dict) or not isinstance(o.get("optionId"), str)
+                       or not o["optionId"].strip() for o in options)
+                or len({o["optionId"] for o in options}) != len(options)):
+            return reject_conflict()
         once = next((o["optionId"] for o in options if o.get("kind") == "allow_once"), None)
-        grant_once = {"outcome": {"outcome": "selected", "optionId": once}} if once else denied
+        requested = permission_fields(call)
+        if (requested.get("conflicting_identity")
+                or self.provider == "claude" and not bind_claude_identity(tracked, requested, request=True)):
+            return reject_conflict()
+        # Never turn a cached remote call into a native one by omitting
+        # its marker on the permission request. Require explicit authority.
+        claude = ((call.get("_meta") or {}).get("claudeCode") or {}).copy()
+        if claude.get("mcpServer") is None:
+            claude.pop("mcpServer", None)
+        server = tracked.get("server", prior.get("server"))
+        if server and server != requested.get("server"):
+            return reject_conflict()
+        known_tool = tracked.get("name", prior.get("name"))
+        if server and known_tool and known_tool != requested.get("name"):
+            return reject_conflict()
+        if isinstance(params, RedactedTool) or prior.get("redacted"):
+            return reject_conflict()
+        # Normalize the optional metadata envelope once, before applying
+        # provider policies. A supplied permission marker must be boolean.
+        if "_meta" in params and params["_meta"] is None:
+            params = {**params, "_meta": {}}
+        meta = params.get("_meta", {})
+        if not isinstance(meta, dict) or not isinstance(meta.get("is_mcp_tool_approval", False), bool):
+            return reject_conflict()
+        mcp = meta.get("is_mcp_tool_approval", False)
+        if self.provider == "codex":
+            if "mcp" in requested and requested["mcp"] is not mcp:
+                return reject_conflict()
+            requested["mcp"] = mcp
+            if not bind_codex_identity(tracked, requested):
+                return reject_conflict()
+        for key in ("title", "kind", "name"):
+            if not requested.get(key):
+                requested.pop(key, None)
+        # An empty or non-diff request falls back to the cached preview.
+        # Only a supplied patch can also authorize a matching late update.
+        inline = call.get("content")
+        if isinstance(inline, list) and any(isinstance(c, dict) and c.get("type") == "diff" for c in inline):
+            requested["content"] = inline
+        # An unmatched update can revoke a grant but cannot supply omitted
+        # fields to a replacement request, even if it echoed the inline input.
+        expected = {key: snapshot(requested.get(key, prior.get(key))) for key in fields}
+        # Reordering options is harmless. Changing their authority is not.
+        expected["_options"] = {o["optionId"]: snapshot(o.get("kind")) for o in options}
+        # A new request can supersede the action without an intervening tool
+        # update. Withdraw the previous dialog or queued grant before asking.
+        # The private patch policy treats explicit empty or non-diff content
+        # as a withdrawal. Only an omitted field can reuse the previous patch.
+        # A replacement also invalidates implicit reuse on subsequent requests.
+        # The owner preview can still fall back on empty or non-diff content
+        # unless an inline patch superseded it.
+        if "content" in call and snapshot(inline) != snapshot(prior.get("content")):
+            tracked["_patch_withdrawn"] = True
+        cached_patch = None if tracked.get("_patch_withdrawn") else prior.get("content")
+        patch_content = snapshot(call.get("content", cached_patch))
+        automatic_patch = False
+        for recheck in tuple(tracked.get("_guards", ())):
+            recheck(expected, patch_content)
+        # Once a request replaces a cached input, an omitted field cannot
+        # silently revert to the old action. Only a tool update refreshes it.
+        stale = tracked.setdefault("_superseded", set())
+        for key in ("rawInput", "title", "kind", "name", "locations", "content"):
+            if key in requested and key in prior and snapshot(requested[key]) != snapshot(prior[key]):
+                stale.add(key)
+        locations = requested.get("locations", prior.get("locations", []))
+        if "edit" in (call.get("kind"), prior.get("kind")):
+            # A retry cannot hide paths disclosed in an earlier request or
+            # notification. Only a tool update can narrow the affected files.
+            paths = edit_paths(locations)
+            known = tracked.get("_edit_paths", set())
+            if paths is None or known is None or not known <= paths:
+                # A conflicting request may itself disclose another file.
+                # Wait for a fresh locations update before trusting this ID.
+                tracked["_edit_paths"] = None
+                return denied
+            tracked["_edit_paths"] = paths
+        if stale.difference(requested):
+            return denied
+        if self.reused_tool_id(tool_id):
+            if not complete_reused_action(self.provider, requested, tracked):
+                return denied
+            # A request may precede its first Activity event. These markers
+            # route completions only and must never supply approval inputs.
+            tracked["_request_markers"] = action_markers(requested)
+        owner = self.ask
+
+        def matches_evidence():
+            current = {**self.tool_calls.get(tool_id, {}), **self.permission_evidence.get(tool_id, {})}
+            if (self.emit is None or self.id != params.get("sessionId") or self.ask is not owner
+                    or self.permissions_widened or current.get("redacted") or tracked.get("_terminal")
+                    or tracked.get("_reused_id")):
+                return False
+            for key in fields:
+                unchanged = current.get("_versions", {}).get(key) is versions.get(key)
+                if snapshot(current.get(key)) != (before if unchanged else expected)[key]:
+                    return False
+            return True
+
+        withdrawn = False
+        dialog = None
+
+        def still_allowed(replacement=None, replacement_patch=None, *, uncertain=None):
+            nonlocal withdrawn
+            changed = replacement is not None and (
+                replacement != expected or (automatic_patch and replacement_patch != patch_content)
+            )
+            if uncertain is not None:
+                changed = uncertain.get("_withdrawn") or uncertain.get("conflicting_identity") or any(
+                    k in uncertain and snapshot(uncertain[k]) != expected[k] for k in fields
+                )
+            if not withdrawn and (changed or not matches_evidence()):
+                withdrawn = True
+                if dialog is not None and dialog is not asyncio.current_task():
+                    dialog.cancel(PERMISSION_WITHDRAWN)
+            return not withdrawn
+
+        # The handler and then the outbound grant own this check. Drop it
+        # automatically after the reply is written or the request is denied.
+        tracked.setdefault("_guards", weakref.WeakSet()).add(still_allowed)
+        grant_once = PermissionGrant(once, still_allowed) if once else denied
         if self.worker:
             return grant_once
-        call = params.get("toolCall", {})
-        tool_id = call.get("toolCallId")
-        prior = self.tool_calls.get(tool_id, {})
         if self.review or self.background:
             for server in self.extensions.get("mcp_servers", []):
                 for tool in server.get("enabled_tools", []):
                     name = server["name"]
-                    meta = call.get("_meta", {}).get("claudeCode", {})
-                    if (self.provider == "claude" and meta.get("mcpServer", {}).get("name") == name
-                            and meta.get("toolName") in {tool, f"mcp__{name}__{tool}"}):
+                    if (self.provider == "claude" and claude.get("mcpServer", {}).get("name") == name
+                            and claude.get("toolName") in {tool, f"mcp__{name}__{tool}"}):
                         return grant_once
-                    if (self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+                    if (self.provider == "codex" and mcp
                             and call.get("title") == f"mcp.{name}.{tool}"):
                         return grant_once
         names = {server["name"] for server in self.extensions.get("mcp_servers", [])}
-        claude = call.get("_meta", {}).get("claudeCode", {})
         title = call.get("title") or prior.get("title") or ""
         raw = call.get("rawInput", prior.get("rawInput"))
         kind = call.get("kind") or prior.get("kind")
@@ -1787,14 +2376,14 @@ class Session:
                 and self.work.resolve(strict=True) == self.work and (self.background or self.review)):
             private = True
         if (self.provider == "codex" and self.review and self.extensions.get("frozen_review") and tool_id
-                and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+                and mcp
                 and (title == "mcp.chaathans-workspace.read_review_file" or
                      self.extensions.get("verified_pr_source") and self.extensions.get("pr_tests")
                      and title in {"mcp.chaathans-workspace.read_pr_file", "mcp.chaathans-workspace.run_pr_tests"})):
             return grant_once
         if (kind == "read" and tool_id and isinstance(raw, dict)
                 and not raw.keys() - {"file_path", "path", "offset", "limit", "view_range"}
-                and not claude.get("mcpServer") and not params.get("_meta", {}).get("is_mcp_tool_approval")):
+                and not claude.get("mcpServer") and not mcp):
             filename = raw.get("file_path") or raw.get("path")
             if isinstance(filename, str) and self.work is not None:
                 path = self.work / filename
@@ -1829,7 +2418,7 @@ class Session:
                     and any(title == "mcp.chaathans-workspace." + name for name in pr_tools)):
                 return grant_once
         if self.extensions.get("task_workspace") and not (self.review or self.planning) and tool_id and (
-            self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            self.provider == "codex" and mcp
             and title == "mcp.chaathans-workspace.task_workspace" or self.provider == "claude"
             and claude.get("mcpServer", {}).get("name") == "chaathans-workspace"
             and claude.get("toolName") in {"task_workspace", "mcp__chaathans-workspace__task_workspace"}
@@ -1849,7 +2438,7 @@ class Session:
             elif self.provider == "claude" and claude.get("mcpServer", {}).get("name") == "chaathans-workspace":
                 if claude.get("toolName") in ("run_experiment_command","mcp__chaathans-workspace__run_experiment_command"):
                     command = raw
-            elif (self.provider == "codex" and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            elif (self.provider == "codex" and mcp
                   and title == "mcp.chaathans-workspace.run_experiment_command"):
                 command = raw
             return grant_once if private and tool_id and self.valid_command(self.command_arguments(command)) else denied
@@ -1874,13 +2463,30 @@ class Session:
         auto_copy = self.maintainer_experiment or self.scheduled_workspace or (not self.background and self.extensions.get("review_edits")
                                                    and self.extensions.get("permission_mode", "auto") == "auto")
         if (auto_copy and private and tool_id and not claude.get("mcpServer")
-                and not params.get("_meta", {}).get("is_mcp_tool_approval")):
+                and not mcp):
             if native_tool in {"Write", "Edit", "Read", "Grep", "Glob"}:
-                allowed = experiment_workspace.allowed_claude_tool(self.work, kind, native_tool, raw, call.get("locations", []))
+                allowed = experiment_workspace.allowed_claude_tool(self.work, kind, native_tool, raw, locations)
             elif self.provider == "copilot" and kind == "edit" and isinstance(raw, dict):
                 allowed = copilot_adapter.private_edit(self.work, raw)
             elif kind == "edit" and raw is None and native_tool is None:
-                allowed = experiment_workspace.allowed_patch(self.work, call, prior.get("content"))
+                # Only inherit the file list paired with this exact Codex
+                # patch. A replacement must supply its own complete list.
+                cached_locations = None
+                if (self.provider == "codex" and "locations" not in requested
+                        and prior.get("kind") == "edit" and not stale
+                        and "content" in versions and versions["content"] is versions.get("locations")
+                        and cached_patch is not None and patch_content == snapshot(cached_patch)):
+                    cached_locations = locations
+                allowed = experiment_workspace.allowed_patch(self.work, call, cached_patch,
+                                                             cached_locations=cached_locations)
+                if allowed and self.provider != "codex":
+                    # The first inline patch may follow empty progress. Once
+                    # updated, a retry must repeat the latest patch exactly.
+                    version = versions.get("content")
+                    if (tracked.setdefault("_first_patch_version", version) is not version
+                            and patch_content != before["content"]):
+                        return denied
+                automatic_patch = allowed
             else:
                 allowed = False
             if allowed:
@@ -1891,7 +2497,7 @@ class Session:
             if (self.provider == "copilot" and self.extensions.get("scheduled_research") is True and private
                     and not self.maintainer_experiment and kind == "fetch" and tool_id
                     and await asyncio.to_thread(copilot_adapter.public_fetch, raw)):
-                return grant_once
+                return grant_once if still_allowed() else denied
             scheduled_search = (self.extensions.get("scheduled_research") is True
                                 and bool(self.extensions.get("scheduled_serpapi"))
                                 and not self.planning and not self.maintainer_experiment
@@ -1906,7 +2512,7 @@ class Session:
             self.provider == "claude"
             and claude.get("mcpServer", {}).get("name") in names
             or self.provider == "codex"
-            and params.get("_meta", {}).get("is_mcp_tool_approval") is True
+            and mcp
             and any(title.startswith(f"mcp.{name}.") for name in names)
         )
         if (self.provider == "copilot" and private and self.extensions.get("review_edits")
@@ -1918,7 +2524,7 @@ class Session:
                 # Some Codex versions carry only an opaque tool ID for an MCP approval.
                 return denied
             question = f"Allow {title} once?"
-        elif params.get("_meta", {}).get("is_mcp_tool_approval") or claude.get("mcpServer"):
+        elif mcp or claude.get("mcpServer"):
             return denied
         elif self.profile == "registered_readonly" and call.get("kind") in ("read","search","think","other"):
             question = f"Allow {safe_message(title) or 'this native operation'} once inside the read-only sandbox?"
@@ -1941,7 +2547,7 @@ class Session:
                 return denied
             question = "Run this command once in the project?"
         elif codex_approval and kind == "edit":
-            raw = acp_codex.edit_preview(self.work, call, prior.get("diffs"))
+            raw = acp_codex.edit_preview(self.work, {**call, "locations": locations}, prior.get("diffs"))
             if not raw:
                 return denied
             question = "Allow these file changes once?"
@@ -2002,6 +2608,7 @@ class Session:
             "title": safe_message(title),
             "input": content,
         }
+        labels = {"allow_once": "Allow once", "reject_once": "Reject once"}
         ids = [o["optionId"] for o in options]
         form = {
             "kind": "permission",
@@ -2018,7 +2625,7 @@ class Session:
                         "oneOf": [
                             {
                                 "const": o["optionId"],
-                                "title": o.get("name") or o["kind"],
+                                "title": o.get("name") or labels.get(o["kind"], "Decision"),
                             }
                             for o in options
                         ],
@@ -2028,11 +2635,21 @@ class Session:
             },
         }
         async with self.question_lock:
-            answer = await self.ask_owner(form)
+            if not still_allowed():
+                return denied
+            dialog = asyncio.current_task()
+            try:
+                answer = await self.ask_owner(form)
+            except asyncio.CancelledError as exc:
+                if withdrawn and exc.args == (PERMISSION_WITHDRAWN,):
+                    return denied
+                raise
+            finally:
+                dialog = None
         choice = answer.get("option") if isinstance(answer, dict) else None
         return (
-            {"outcome": {"outcome": "selected", "optionId": choice}}
-            if choice in ids
+            PermissionGrant(choice, still_allowed, self.emit)
+            if choice in ids and still_allowed()
             else denied
         )
 
@@ -2286,6 +2903,24 @@ class Session:
             raise AgentError("The agent changed its permission mode. Reconnect the chat before sending this command.")
         return [{"type": "text", "text": text}]
 
+    def public_permission(self):
+        if self.provider == "codex" and not self.native_owner_tools:
+            return {}
+        if not self.expected_permission or self.reported_permission != self.expected_permission:
+            return {}
+        value = self.reported_permission
+        for secret in getattr(self.conn, "credentials", ()):
+            value = redact_credential(value, secret)
+        return {"native_permission": value, "native_manual": self.provider == "claude" and self.reported_permission == "default"}
+
+    def public_options(self):
+        # The transport preserves selectors for permission and model checks.
+        # Scrub the copy that goes into events and persisted run history.
+        options = self.options
+        for secret in getattr(self.conn, "credentials", ()):
+            options = redact_credential(options, secret, options=options, public=True)
+        return options
+
     def session_options(self, config, models=None, *, previous=(), modes=None):
         options = config_options(config, models, previous=previous)
         if self.provider == "claude":
@@ -2443,15 +3078,14 @@ class Session:
                 "session_id": self.id,
                 "provider": self.provider,
                 "steering": self.steering,
-                "options": self.options,
+                "options": self.public_options(),
                 **({"execution_environment": "isolated_linux"} if self.worker else {}),
                 **({"worker_directory": str(self.directory)} if self.work == self.directory / "workspace" else {}),
                 **({"requested_effort": effort, "applied_effort": applied_effort} if effort_changed else {}),
                 "agent": self.hello.get("agentInfo", {}),
                 "continuation": continuation,
                 "workspace_tools": self.profile,
-                **({"native_permission": self.reported_permission}
-                   if self.expected_permission and self.reported_permission == self.expected_permission else {}),
+                **self.public_permission(),
                 "credential_source": self.credential_source,
             }
         )
@@ -2466,9 +3100,9 @@ class Session:
             await emit({"type": "available_commands", "commands": self.commands})
         self.reset_response_text()
         self.usage = {}
-        self.tool_calls.clear()
         self.refused_operations.clear()
         self.tool_activity.clear()
+        self.activity_ids.clear()
         self.last_plan = None
         self.terminals.clear()
         copy_root = review_sources.source_root(self.directory) if self.work == self.directory / "workspace" else self.work
@@ -2749,13 +3383,42 @@ async def discover_options(provider, model="", review=False):
         await probe.close()
 
 
+@contextlib.asynccontextmanager
+async def connection_directory():
+    temp = tempfile.TemporaryDirectory(prefix="chaathans-connection-")
+    cancelled = None
+    try:
+        yield Path(temp.name).resolve()
+    except asyncio.CancelledError as exc:
+        cancelled = exc
+    finally:
+        # On Windows an exiting CLI child can briefly hold the working directory.
+        # Retry only cleanup, without opening another session or repeating sign-in.
+        for delay in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                temp.cleanup()
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) != 32:
+                    if cancelled is not None:
+                        raise cancelled from exc
+                    raise
+                try:
+                    await asyncio.sleep(delay)
+                except asyncio.CancelledError as exc:
+                    # TemporaryDirectory may already have detached its finalizer.
+                    # Finish the bounded retry before propagating cancellation.
+                    cancelled = exc
+        if cancelled is not None:
+            raise cancelled
+
+
 async def inspect_connection(provider, registered=None, *, registry_agent=None, auth_method=None):
     """Open a new ACP session without sending a turn or loading project content."""
     async def discard(_event):
         pass
 
-    with tempfile.TemporaryDirectory(prefix="chaathans-connection-") as temp:
-        scratch = Path(temp).resolve()
+    async with connection_directory() as scratch:
         project = scratch / "empty"
         project.mkdir(mode=0o700)
         session = Session(provider, project, scratch, False, False, {"command_preview": True})
@@ -3041,14 +3704,15 @@ async def run_agent(
                             and bool(session.extensions.get("dynamic_chat_ui")) != visual):
                         caps = session.capabilities()
                         if caps["resume_session"] or caps["load_session"]:
-                            previous_id = session.id
+                            previous = session
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
                                 async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
-                                    continuation = await session.open(previous_id, emit, require_existing=True, **reconnect)
+                                    continuation = await session.open(previous.id, emit, require_existing=True,
+                                                                      _reopen_from=previous, **reconnect)
                             except TimeoutError as exc:
                                 raise AgentError("The agent timed out updating chat visuals. Retry this turn.") from exc
                             SESSIONS[directory] = session
@@ -3067,15 +3731,16 @@ async def run_agent(
                         has_history = continuation not in ("new", "handoff")
                         caps = session.capabilities()
                         if not has_history or caps["resume_session"] or caps["load_session"]:
-                            previous_id = session.id
+                            previous = session
                             await session.close()
                             SESSIONS.pop(directory, None)
                             session = new_session()
                             reconnect = {"registry_agent": registry_agent} if registry_agent else {}
                             try:
                                 async with asyncio.timeout(SESSION_REOPEN_TIMEOUT):
-                                    refreshed = await session.open(previous_id if has_history else None, emit,
-                                                                   require_existing=has_history, **reconnect)
+                                    refreshed = await session.open(previous.id if has_history else None, emit,
+                                                                   require_existing=has_history, _reopen_from=previous,
+                                                                   **reconnect)
                             except TimeoutError as exc:
                                 raise AgentError(f"The agent timed out refreshing the available models for '{model}'. Retry this turn.") from exc
                             if has_history:

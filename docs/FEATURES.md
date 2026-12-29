@@ -14,6 +14,10 @@ Look for the installer for your system on [GitHub Releases](https://github.com/a
 | Windows (x64, alpha) | Run the unsigned Setup executable, then open **Chaathans** from Start. The separate MSIX is available for package testing and Store submissions. |
 | Linux (alpha) | Install the Debian package or make the AppImage executable and open it. On Debian, if the AppImage reports that `fusermount` is missing, run `sudo apt install fuse3` and open it again. |
 
+To use Codex on Windows, turn on **Developer Mode** in Windows Settings. Chaathans needs it to share your Codex sign-in with each session.
+
+If Chaathans reports a hard link after an upgrade, close other Codex sessions, sign out of Codex and sign in again. Older sessions can keep a hard link to the account file, which prevents Codex from saving a refreshed sign-in. Chaathans leaves those files in place and checks the account again when you retry.
+
 Open **Settings → Updates** to compare your desktop version with the latest stable GitHub release. When **Update and restart** is available, Chaathans waits for work to finish and backs up your workspace before restarting. Close any open terminals to let it continue. Other builds offer a verified installer or a link to the release. Microsoft Store installations update through the Store.
 
 Launch the desktop app with `--background` to start its watches without opening the workspace window. On macOS, use `open -gj -a Chaathans --args --background`. Open Chaathans normally when you want to see the results.
@@ -123,6 +127,8 @@ Chaathans learns recurring preferences from your feedback and keeps them in the 
 ### Chat permissions
 
 Select the shield beside Attach to change access for your next turn. In a chat you start, permissions depend on the connector. Codex Auto uses its workspace sandbox and native approval reviewer. Claude Code uses native Auto when the selected model and your account support it. The chat tells you when Claude uses Manual instead. Copilot uses Assisted when its CLI offers it. Antigravity uses its native default. For an agent connected through the ACP registry, the shield shows the modes the agent advertises. Choose **Agent default** to let that agent select its mode.
+
+Every ACP permission request needs a tool call ID (`toolCallId`) so Chaathans can match later changes to the action you approve. If the ID is missing, blank or not a string, Chaathans cancels the request without showing an approval prompt. Update the agent or its ACP adapter and retry the action.
 
 ### Permission prompts
 

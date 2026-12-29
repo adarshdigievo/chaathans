@@ -254,11 +254,14 @@ class NativeHistory:
 
     async def account(self, row, *, refresh=False):
         provider = row["id"]
-        current = row.get("allowance_account")
+        # Windows Codex and Claude imports predate usage support. Their native
+        # transcripts are local to this profile, independent of the quota cache.
+        local_history = os.name == "nt" and provider in ("codex", "claude") and not row.get("custom")
+        current = None if local_history else row.get("allowance_account")
         previous = self.accounts.get(provider)
         if not refresh and previous and current and previous[0] == current:
             return previous[1]
-        identity = getattr(self.host.runtime, "allowance_identity", None)
+        identity = None if local_history else getattr(self.host.runtime, "allowance_identity", None)
         raw = await asyncio.to_thread(identity, provider) if identity and not row.get("custom") else None
         salt = self.host.store.setting("native-import-salt", "")
         if not salt:

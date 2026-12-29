@@ -65,7 +65,7 @@
 .markdown .response-code-block pre {min-width:0;margin:0;background:transparent;}
 .response-code-block .copy-code {margin:4px;}
 .response-code-block .clipboard-error {grid-column:1 / -1;padding:0 10px 6px;}
-@media (pointer:coarse) {
+@media (pointer:coarse), (hover:none), (any-pointer:coarse) {
   .chat-action {min-height:44px;min-width:44px;}
 }
 
