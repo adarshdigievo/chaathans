@@ -399,7 +399,7 @@ def bootstrap(host, device, *, summary=False, github_retry=None):
     return {
         "device": public_device(device),
         "host": {"version": __version__, "availability": prefs.get("availability")},
-        "preferences": {key: prefs[key] for key in ("theme", "custom_theme", "typography")},
+        "preferences": {key: prefs[key] for key in ("theme", "custom_theme", "color_palette", "typography")},
         "projects": projects,
         "chats": chats,
         "approvals": [

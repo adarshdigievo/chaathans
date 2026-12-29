@@ -1,10 +1,10 @@
 import { Suggestions, SuggestionSources, chatSuggestions } from "./Suggestions";
-import { Pencil as ChatPencil, Folder as ChatFolder } from "lucide-react";
+import { Pencil as ChatPencil, Folder as ChatFolder, Trash2 } from "lucide-react";
 import { actionableApproval, attentionItems, chatRoute, chatSignals } from "./attention";
 import { ChatSignal, FoldedProjectSignal, foldedProjectSignals } from "./ChatSignal";
 import { folderPreferences, folderQualifiers } from "./projectTree";
 import { ChatTime } from "./ChatTime";
-import { ArchivedChats, ArchiveAction } from "./ChatArchive";
+import { ArchivedChats, ArchiveAction, ChatActionDialog, type ChatAction } from "./ChatArchive";
 import { AttentionSidebar, AttentionInbox, DigestEntries } from "./AttentionInbox";
 import { AgentSignIn } from "./AgentSignIn";
 import { EvidenceDraftContext, VisualReminderNotice } from "./EvidenceDraft";
@@ -24,7 +24,7 @@ import { TonightDialog, TonightHistory } from "./Tonight";
 import { AgentUpdateBanner, AgentUpdateHost } from "./AgentUpdates";
 import { OpenProjectTabs } from "./OpenProjectTabs";
 import { HeaderActions, WorkspaceHeader } from "./WorkspaceHeader";
-import { SidebarPins, SidebarPinMenu, ItemContextRow, type PinMenuTarget } from "./SidebarPins";
+import { ContextMenu, type MenuAnchor, SidebarPins, SidebarPinMenu, ItemContextRow, type PinMenuTarget } from "./SidebarPins";
 import { ProjectNavigation } from "./ProjectNavigation";
 import { ChatPullRequestIcon, PullRequestLink, usePullRequests } from "./PullRequestLink";
 import { HiddenProjectsDialog } from "./SidebarProjects";
@@ -55,6 +55,7 @@ History,
 Kanban,
 NotebookPen,
 LoaderCircle,
+Ellipsis,
 Lightbulb,
 MessageSquare,
 Menu,
@@ -183,9 +184,11 @@ export function App() {
       onlyIfEmpty?: boolean;
     } | null>(null),
     [sending, setSending] = useState(false);
+  const [manageChat,setManageChat] = useState<{chat:Chat;action:ChatAction} | null>(null);
   const [chatAction, setChatAction] = useState<"title"|"project"|null>(null);
   const [commandDraft, setCommandDraft] = useState<CommandDraft>();
   const [sideChatRequest, setSideChatRequest] = useState<SideChatRequest>();
+  const [toolsMenu, setToolsMenu] = useState<MenuAnchor | null>(null);
   const [pinMenu,setPinMenu] = useState<PinMenuTarget | null>(null);
   const workspaceHeading = useRef<HTMLElement>(null);
   const [selectedTabId, setSelectedTabId] = useState<string>();
@@ -835,13 +838,34 @@ export function App() {
         )}
       </div>
     );
+  const compact = prefs?.interface_density === "compact";
+  const workspaceTools = [
+    {label:"Archived chats", icon:Archive, view:"archive", visible:data.chats.some(c => c.archived)},
+    {label:"Suggestions", icon:Lightbulb, view:"suggestions", visible:true},
+    {label:"Morning digest", icon:Sun, view:"digest", visible:prefs?.morning_digest_enabled && !!data.digest?.count},
+    {label:"Watches", icon:Bell, view:"watches", visible:true},
+  ] as const;
+  const toolLinks = workspaceTools.map(({label,icon:Icon,view,visible}) => visible && (
+    <button key={view} className={compact ? undefined : "side-row"} role={compact ? "menuitem" : undefined}
+      aria-current={route.view === view && !route.project && !route.chat && !route.id ? "page" : undefined}
+      onClick={() => { setToolsMenu(null); go({view}); }}>
+      <Icon aria-hidden="true"/>{label}
+      {view === "suggestions" && suggestionCount > 0 && <span className="suggestion-nav-count">{suggestionCount}</span>}
+    </button>
+  ));
   const reviewableRuns = (detail && detail.id === chat?.id ? detail.runs : chatRuns)
     .filter(run => canRequestReview(run,data)).sort((a,b) => b.created_at.localeCompare(a.created_at));
   const newProject = (event?: { currentTarget: HTMLButtonElement }) => openDialog("project", event?.currentTarget);
   const questionItem = chatSignal?.pending.find(item => item.kind === "question");
+  function chooseChatAction(action: ChatAction) {
+    const target = data?.chats.find(c => c.id === pinMenu?.item.id);
+    setPinMenu(null);
+    pinMenu?.trigger.focus({preventScroll:true});
+    if (target) setManageChat({chat:target,action});
+  }
   const archiveBusy = chat && data.runs.some(r => r.chat_id === chat.id && activeRun(r));
   const approvalBlocksArchive = chat && !archiveBusy && data.approvals.some(a =>
-    a.chat_id === chat.id && ["pending","unconfirmed","checking","applying","sending"].includes(a.status));
+    a.chat_id === chat.id && ["preparing","pending","unconfirmed","checking","applying","sending"].includes(a.status));
   const blockingApproval = approvalBlocksArchive && chatSignal?.pending.find(item => item.kind === "approval" || item.kind === "experiment");
   const archiveBlock = chat && (
     archiveBusy ? "Finish or stop this chat’s active work before archiving." :
@@ -1110,31 +1134,25 @@ export function App() {
           trigger.focus();
           void api("/"+(item.kind==="chat" ? "chats" : "projects")+"/"+encodeURIComponent(item.id),"PATCH",{[field]:!item[field]})
             .then(sync).catch(err=>setToast(asText(err)));
-        }}/>}
+        }}>
+          {pinMenu.item.kind === "chat" && <>
+            <button role="menuitem" onClick={()=>chooseChatAction("rename")}><ChatPencil/>Rename chat…</button>
+            <button role="menuitem" onClick={()=>chooseChatAction("archive")}><Archive/>Archive chat…</button>
+            <button role="menuitem" className="chat-delete" onClick={()=>chooseChatAction("delete")}><Trash2/>Delete chat…</button>
+          </>}
+        </SidebarPinMenu>}
         <div className="side-footer">
-          {data.chats.some(c => c.archived) && <button className="side-row" aria-current={route.view === "archive" ? "page" : undefined}
-            onClick={() => go({view: "archive"})}><Archive/>Archived chats</button>}
-          <button className="side-row" aria-current={route.view === "suggestions" && !route.id && !route.project ? "page" : undefined}
-            onClick={() => go({view:"suggestions"})}><Lightbulb aria-hidden="true"/>Suggestions
-            {suggestionCount > 0 && <span className="suggestion-nav-count">{suggestionCount}</span>}</button>
-          {prefs?.morning_digest_enabled && Boolean(data.digest?.count) && (
-            <button
-              className="side-row"
-              aria-current={route.view === "digest" ? "page" : undefined}
-              onClick={() => go({ view: "digest" })}
-            >
-              <Sun />
-              Morning digest
+          {compact ? <>
+            <button className="side-row" aria-haspopup="menu" aria-expanded={!!toolsMenu} onClick={e => {
+              const trigger = e.currentTarget, box = trigger.getBoundingClientRect();
+              setToolsMenu({trigger, x:box.left, y:box.top - 148});
+            }}>
+              <Ellipsis/>More{suggestionCount > 0 && <span className="suggestion-nav-count">{suggestionCount}</span>}
             </button>
-          )}
-          <button
-            className="side-row"
-            aria-current={route.view === "watches" && !route.project && !route.chat ? "page" : undefined}
-            onClick={() => go({ view: "watches" })}
-          >
-            <Bell />
-            Watches
-          </button>
+            {toolsMenu && <ContextMenu label="More workspace tools" target={toolsMenu} close={() => setToolsMenu(null)}>
+              {toolLinks}
+            </ContextMenu>}
+          </> : toolLinks}
           <button
             className="side-row"
             aria-current={route.view === "settings" ? "page" : undefined}
@@ -1186,7 +1204,7 @@ export function App() {
               <span className={chatSignal.working ? "working-text status-label" : "status-label"}>
               {chatSignal.working && chatSignal.label === "In progress" ? "Working" : chatSignal.label}</span></span>}
           <div className="right">
-            <HeaderActions routeKey={JSON.stringify(route)} recent={<RecentResponses data={data} go={go}/>}>
+            <HeaderActions collapsed={compact} routeKey={JSON.stringify(route)} recent={<RecentResponses data={data} go={go}/>}>
             {project && route.view !== "project" && <button className="header-project-action" type="button"
               onClick={() => go({view:"project", project:project.id})}><Folder aria-hidden="true"/>Open {project.name}</button>}
             <ExtensionLaunchers extensions={data.extensions} projects={data.projects} placement="toolbar" project={project?.id}/>
@@ -1506,6 +1524,13 @@ export function App() {
         <CommandPalette githubWatcherEnabled={!!data.github_watcher_enabled} digestEnabled={prefs?.morning_digest_enabled === true} projects={data.projects} chats={visibleChats} go={go}
           openProject={newProject} openSettings={() => settings()} close={() => setDialog("")} />
       )}
+      {manageChat && <ChatActionDialog {...manageChat} close={()=>setManageChat(null)} complete={async()=>{
+        const current = routeFromHash();
+        if (manageChat.action !== "rename" && current.view === "chat" && current.id === manageChat.chat.id)
+          go(manageChat.action === "archive" ? {view:"archive"} : {view:"new",project:manageChat.chat.project_id ?? undefined});
+        await sync();
+        setToast({rename:"Chat renamed",archive:"Chat archived",delete:"Chat deleted"}[manageChat.action]);
+      }}/>}
       {dialog === "chat" && chat && (
         <Dialog title="Chat settings" onClose={() => setDialog("")}>
           {!chatAction && <div className="chat-action-list">
@@ -1514,6 +1539,9 @@ export function App() {
             {!chat.archived && <button type="button" onClick={()=>openDialog("watch")}><CalendarClock size={16}/>Schedule a task…</button>}
             {!chat.archived && (!chatGoal || ["completed","cancelled"].includes(chatGoal.status)) &&
               <button type="button" onClick={()=>openDialog("goal")}><Flag size={16}/>Start a goal…</button>}
+            <button type="button" className="chat-delete" onClick={()=>{
+              setDialog(""); setManageChat({chat,action:"delete"});
+            }}><Trash2 size={16}/>Delete chat…</button>
           </div>}
           <form
             onSubmit={async (e) => {

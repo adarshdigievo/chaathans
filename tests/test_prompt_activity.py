@@ -13,6 +13,7 @@ ADAPTER = r"""
 import sys,json,time
 def send(**values):
  print(json.dumps(dict(jsonrpc="2.0",**values)),flush=True)
+print("ready",flush=True)
 msg=json.loads(sys.stdin.readline())
 sid=msg["params"]["sessionId"]; mode=msg["params"]["prompt"][0]["text"]
 def update(kind,session=sid,**fields):
@@ -32,6 +33,17 @@ elif mode=="tool":
  for i in range(7):
   time.sleep(.06)
   update("tool_call_update",toolCallId="real",status="in_progress",content=[{"type":"content","content":{"type":"text","text":str(i)}}])
+elif mode in ("terminal", "saturated", "snapshot", "unchanged", "growing", "clipped"):
+ start="fixture-private"*3200 if mode=="saturated" else "x"*(32001 if mode in ("growing","clipped") else 1100)
+ update("tool_call",toolCallId="term",rawInput={"command":"fixture"},rawOutput={"stdout":start})
+ for i in range(7):
+  time.sleep(.06)
+  if mode in ("terminal", "saturated"):
+   update("tool_call_update",toolCallId="term",_meta={"terminal_output_delta":{"terminal_id":"term","data":"fixture-private"}})
+  elif mode in ("growing","clipped"):
+   update("tool_call_update",toolCallId="term",rawOutput={"stdout":start+("x"*(i+1) if mode=="growing" else "")})
+  else:
+   update("tool_call_update",toolCallId="term",rawOutput={"stdout":"x"*1100+(str(i) if mode=="snapshot" else "")})
 elif mode=="owner":
  send(id="question",method="elicitation/create",params={"sessionId":sid,"mode":"form","message":"Which room?","requestedSchema":{"type":"object"}})
  answer=json.loads(sys.stdin.readline());assert answer["id"]=="question"
@@ -46,7 +58,8 @@ time.sleep(.05)
 
 
 @pytest.mark.parametrize(
-    "mode", ["progress", "tool", "idle", "owner", "disconnect", "stop"]
+    "mode", ["progress", "tool", "idle", "owner", "disconnect", "stop", "terminal", "saturated", "snapshot",
+             "unchanged", "growing", "clipped"]
 )
 def test_real_transport_uses_activity_and_waits_for_owner(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(agent_runtime, "PROMPT_IDLE_SECONDS", 0.24)
@@ -75,7 +88,16 @@ def test_real_transport_uses_activity_and_waits_for_owner(tmp_path, monkeypatch,
             stdout=asyncio.subprocess.PIPE,
             **process_group(),
         )
-        conn = session.conn = Connection(child, session.notify, session.handle)
+        # Interpreter startup on a busy host can exceed the prompt's idle budget.
+        try:
+            assert (await asyncio.wait_for(child.stdout.readline(), 10)).strip() == b"ready"
+        except BaseException:
+            if child.returncode is None:
+                child.kill()
+            await child.wait()
+            raise
+        credential = "fixture-private" if mode in ("terminal", "saturated") else None
+        conn = session.conn = Connection(child, session.notify, session.handle, credential=credential)
         try:
             task = asyncio.create_task(
                 session.request_prompt([{"type": "text", "text": mode}])
@@ -85,7 +107,7 @@ def test_real_transport_uses_activity_and_waits_for_owner(tmp_path, monkeypatch,
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
-            elif mode == "idle":
+            elif mode in ("idle", "unchanged", "clipped"):
                 with pytest.raises(AgentError, match="stopped reporting activity"):
                     await task
             elif mode == "disconnect":

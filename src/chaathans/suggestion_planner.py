@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from . import memory, release_research
+from .account_usage import windows_balance
 from .acp_observation import codex_setup_notice
 from .acp_workspace import SECRET
 from .initiative import current_windows, exhausted
@@ -600,10 +601,13 @@ class Planner:
                 or prefs.get("provider")
                 or head.get("provider")
             )
-            if provider not in SUPPORTED or exhausted(
-                current_windows(store, provider, instant)
-            ):
+            if provider not in SUPPORTED:
                 continue
+            if exhausted(current_windows(store, provider, instant)):
+                # Let discovery reconcile a possible Windows login switch.
+                # The second scan must still honor any remaining exhaustion.
+                if providers is not None or not windows_balance(store.setting("allowances", {}).get(provider, {})):
+                    continue
             research_enabled = (
                 rate == CADENCE["high"] and prefs.get("research_releases", True)
                 and provider in release_research.PRODUCTS

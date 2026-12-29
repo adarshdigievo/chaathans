@@ -4,12 +4,12 @@ import { ContextMenu, type MenuAnchor } from "./SidebarPins";
 
 type HeaderMenu = MenuAnchor & { tabsVisible:boolean };
 
-export function HeaderActions({children, recent, routeKey}: {children: ReactNode; recent: ReactNode; routeKey: string}) {
+export function HeaderActions({children, recent, routeKey, collapsed}: {children: ReactNode; recent: ReactNode; routeKey: string; collapsed?:boolean}) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<"wide"|"compact"|"small">("wide");
-  const compact = size !== "wide";
+  const compact = collapsed || size !== "wide";
   const [open, setOpen] = useState(false);
   const restoreFocus = useRef(false);
 

@@ -18,6 +18,15 @@ from .acp_transport import AgentError
 RETRY_NOTICE = "Info: Request failed due to a transient API error. Retrying..."
 INTERRUPTED_NOTICE = "Info: Response was interrupted due to a server error."
 RECONNECTING = "Info: Reconnecting · attempt "
+EXECUTION_HEADER = "Error: Execution failed:"
+
+
+def has_execution_header(text):
+    # The wrapper can end at the colon or put its detail on the next
+    # line. An adjacent word, as in "failed:example", is ordinary prose.
+    return text.startswith(EXECUTION_HEADER) and (
+        len(text) == len(EXECUTION_HEADER) or text[len(EXECUTION_HEADER)].isspace()
+    )
 
 
 def retry_notice_prefix(part):
@@ -148,7 +157,7 @@ def bundled_notices(text, *, first_line=False):
     # Keep the retry state for any subsequent terminal diagnostic.
     if ((first_line and is_skill_warning(notices[0])) or any(is_retry_notice(line) for line in notices)
             or not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
-            or response_failure(rest) or tail.startswith("Error: Execution failed: ")):
+            or response_failure(rest) or has_execution_header(tail)):
         return notices, rest
     return None
 
@@ -229,12 +238,25 @@ class StreamingFence:
             return False
         header = prefix + text
         return is_retry_notice(header) or header in (
-            "Error: Execution failed: ", "Error: Failed to get response from the AI model",
+            EXECUTION_HEADER, "Error: Failed to get response from the AI model",
         )
 
     def closing_offset(self, text):
         # Advance the real tracker only when the answer is published.
         return copy(self).feed(text, stop_at_close=True)
+
+    def completes_opening(self, text):
+        # A frame can finish a split opener and include the whole example.
+        # Validate the first line before looking for a matching closer.
+        if (self.invalid or self.tail or self.width not in (1, 2)
+                or not text.startswith(self.marker * (3 - self.width))):
+            return False
+        line = re.match(r"[^\r\n]*[\r\n]", text)
+        if not line:
+            return False
+        fence = copy(self)
+        fence.feed(line[0])
+        return fence.opening is not None
 
     def separate_diagnostic(self, text):
         """A partial header inside an embedded example may just be text like EACCES."""
@@ -242,7 +264,7 @@ class StreamingFence:
         for part in (text.lstrip(), previous + text if previous else ""):
             if not part or not fenced_diagnostic(part):
                 continue
-            if (part.startswith("Error: Execution failed: ") or truncated_retry_failure(part)
+            if (has_execution_header(part) or truncated_retry_failure(part)
                     or is_retry_notice(part.splitlines()[0]) or bundled_notices(part)):
                 return True
             if len(part) <= 256:
@@ -323,7 +345,7 @@ def fenced_diagnostic(text):
     if retry_notice_prefix(part) or is_retry_notice(part.partition("\n")[0]) or bundled_notices(part):
         return True
     return part.startswith("E") and (
-        part.startswith("Error: Execution failed: ") or retry_failure_prefix(part)
+        has_execution_header(part) or retry_failure_prefix(part)
         or truncated_retry_failure(part) or response_failure(part) is not None
     )
 
@@ -372,8 +394,7 @@ def embedded_retry_failure(text, *, retrying):
     # new headers or fragments in the provider's private error detail.
     if "E" not in text or ("\n" not in text and "\r" not in text):
         return None
-    wrapper = "Error: Execution failed: "
-    if text.lstrip("\r\n").startswith(wrapper) or (retrying and response_failure(text)):
+    if has_execution_header(text.lstrip("\r\n")) or (retrying and response_failure(text)):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
@@ -390,7 +411,7 @@ def embedded_retry_failure(text, *, retrying):
             continue
         tail = text[start:]
         # Explicit execution errors do not require a preceding retry notice.
-        if (tail.startswith(wrapper) or wrapper.startswith(tail)
+        if (has_execution_header(tail) or EXECUTION_HEADER.startswith(tail)
                 or (retrying and (response_failure(tail) or retry_failure_prefix(tail)))):
             return text[:match.start()], match[1], tail
     return None
@@ -416,7 +437,7 @@ def diagnostic_start(text, retrying):
     return bool(part) and (
         retry_notice_prefix(part) or is_notice(text) or bundled_notices(text) is not None
         or skill_warning_prefix(part) or is_skill_warning(part)
-        or "Error: Execution failed: ".startswith(text) or text.startswith("Error: Execution failed: ")
+        or EXECUTION_HEADER.startswith(text) or has_execution_header(text)
         or (retrying and (retry_failure_prefix(text) or response_failure(text) is not None))
     )
 
@@ -446,6 +467,7 @@ class ResponseFailure:
     def __init__(self, retries=None):
         self.retries = retries
         self.code = ""
+        self.http_prefix = ""
         self.reading_code = retries is not None
         self.awaiting_detail = self.reading_code
         self.followup = ""
@@ -455,7 +477,7 @@ class ResponseFailure:
         # Whitespace can arrive in the same frame as the wrapper or on
         # its own. In either case the private detail is still to come.
         error = cls()
-        error.awaiting_detail = not text.lstrip().removeprefix("Error: Execution failed: ").strip()
+        error.awaiting_detail = not text.lstrip().removeprefix(EXECUTION_HEADER).strip()
         return error
 
     def consume_followup(self, text):
@@ -479,18 +501,25 @@ class ResponseFailure:
                 self.followup = header
                 self.awaiting_detail = True
                 return self
-            if header.startswith("Error: Execution failed: "):
+            if has_execution_header(header):
                 return ResponseFailure.execution(header)
         self.consume(text)
         return self
 
     def consume(self, text):
         if not self.reading_code:
-            if text.strip() not in ("", ":"):
+            if text.strip() not in ("", ":", "-"):
                 self.awaiting_detail = False
             return
         if not self.code:
-            text = text.lstrip()
+            # The optional HTTP prefix can itself span frames. Retain only
+            # its matching characters, never any provider detail.
+            text, self.http_prefix = (self.http_prefix + text).lstrip(), ""
+            if len(text) <= 4 and "HTTP".startswith(text.upper()):
+                self.http_prefix = text
+                return
+            if text[:4].upper() == "HTTP" and text[4:5].isspace():
+                text = text[4:].lstrip()
             if not text:
                 return
         # A bare status, even with a trailing space, can precede a separate
@@ -505,7 +534,7 @@ class ResponseFailure:
             match = re.match(r"([45][0-9xX]{2})\b", prefix)
             self.code = match[1] if match else ""
             self.reading_code = False
-            self.awaiting_detail = bool(match) and text[remaining:].strip() in ("", ":")
+            self.awaiting_detail = bool(match) and text[remaining:].strip() in ("", ":", "-")
 
     def __str__(self):
         if self.retries is None:

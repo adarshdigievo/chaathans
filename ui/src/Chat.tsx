@@ -17,7 +17,7 @@ import { FollowupQueue, queuedMessages } from "./FollowupQueue";
 import { GitPushSummary } from "./GitPushSummary";
 import { GitHubCommentPreview } from "./GitHubCommentPreview";
 import { ExperimentChecks, ExperimentResult } from "./ExperimentResult";
-import { appearancePreview } from "./AppearanceProposal";
+import { appearancePreview, PalettePreview } from "./AppearanceProposal";
 import { sidebarProjectPreview } from "./SidebarProjects";
 import { actionableApproval, issueFileGroups, issueFilesTitle } from "./attention";
 import { DiffCounts, exactProposal, hasPermissionDetails, IssueFileList, permissionLabel, permissionOnly } from "./IssueFileList";
@@ -44,6 +44,7 @@ import { agentActions } from "./agentObservations";
 import { InspectorTabs, PatchFiles, PreviewLink, useInspectorSource, type InspectorTab } from "./Inspector";
 import { reviewerProfiles } from "./types";
 import { ChatTime } from "./ChatTime";
+import { HistoryDots } from "./HistoryDots";
 import { useImportedHistory } from "./useImportedHistory";
 import { interleaveNotices, placeDispatchedMessages } from "./transcriptNotices";
 import {
@@ -379,19 +380,7 @@ function ProposalCard({
         {palette ? <Palette /> : <ClipboardList />}
         <strong>{p.title}</strong>
       </div>
-      {palette && (
-        <div
-          className="palette-preview"
-          style={{
-            backgroundColor: palette.background,
-            color: palette.mode === "dark" ? "#fff" : "#151515",
-          }}
-        >
-          <BrandMark />
-          <b>Chaathans</b>
-          <span style={{ backgroundColor: palette.accent }} />
-        </div>
-      )}
+      {palette && !approval && <PalettePreview palette={palette}/>}
       {approval ? appearancePreview(approval) : <p>{p.description}</p>}
       {legacy && <p className="meta">Refresh this older preview to compare it with your current settings.</p>}
       {waiting && <button className="secondary" disabled={busy} onClick={() => apply(true)}>Decline</button>}
@@ -1327,6 +1316,8 @@ export function Transcript({
     });
     return interleaveNotices(parts, detail.timeline);
   }, [detail.messages, detail.timeline, boundaries, runsById]);
+  const prompts = useMemo(() => messages.filter(m => m.role === "user" && m.mode !== "model_change" &&
+    m.mode !== "permission" && !(m.run_id && queued.get(m.run_id)?.message.id === m.id)), [messages,queued]);
   const {messagesByRun, lastReplyByRun, summariesInReplies, finalByRun} = useMemo(() => {
     const messagesByRun = new Map<string, Message[]>();
     const lastReplyByRun = new Map<string, string>();
@@ -1467,6 +1458,10 @@ export function Transcript({
       }}
       onScroll={e => trackPosition(e.currentTarget, false)}
     >
+      <div className="history-anchor">
+        <HistoryDots viewport={viewport} prompts={prompts} transcriptId={transcriptId}
+          start={history.start} end={history.end} reveal={history.reveal}/>
+      </div>
       <div className={"transcript" + (empty ? " empty-chat-transcript" : "")} ref={content}>
         {empty && <div className="empty-chat-intro">
           <span className="empty-chat-scope">{project ? <Folder aria-hidden="true" /> : <MessageSquare aria-hidden="true" />}
@@ -2220,7 +2215,8 @@ export function Composer({
             autoDescription={provider === "copilot" ? "Copilot reviews tool requests when its CLI supports assisted approvals. Requests that still need your decision appear in the chat."
               : provider === "claude" ? "Claude Code reviews tool calls when native Auto is available for the selected model and account. Otherwise Claude uses its default permissions and can ask you."
               : provider === "codex" ? "Codex reviews requests for additional access. Routine work can proceed within the chat’s workspace permissions." : undefined}
-            activeDescription={provider === "claude" && running?.provider === provider && running.permission_mode !== "ask" && running?.native_permission === "default"
+            activeDescription={provider === "claude" && running?.provider === provider && running.permission_mode !== "ask" &&
+              (running.native_manual ?? running.native_permission === "default")
               ? "Claude Code’s default permissions" : undefined}
             disabled={!selectedAgent || busy || posting} reviewEdits={reviewEdits && advertised.includes("full")}
             activeMode={running ? running.permission_mode ?? "auto" : undefined} apply={changePermission}/>}

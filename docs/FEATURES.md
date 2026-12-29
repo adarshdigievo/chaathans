@@ -114,6 +114,8 @@ Chaathans learns recurring preferences from your feedback and keeps them in the 
 
 Select the shield beside Attach to change access for your next turn. In a chat you start, permissions depend on the connector. Codex Auto uses its workspace sandbox and native approval reviewer. Claude Code uses native Auto when the selected model and your account support it. The chat tells you when Claude uses Manual instead. Copilot uses Assisted when its CLI offers it. Antigravity uses its native default. For an agent connected through the ACP registry, the shield shows the modes the agent advertises. Choose **Agent default** to let that agent select its mode.
 
+Every ACP permission request needs a tool call ID (`toolCallId`) so Chaathans can match later changes to the action you approve. If the ID is missing, blank or not a string, Chaathans cancels the request without showing an approval prompt. Update the agent or its ACP adapter and retry the action.
+
 ### Permission prompts
 
 Claude and Codex offer Ask. Copilot starts with Auto and adds Ask and Full access when its CLI confirms support for each mode. When Copilot asks to read a path, you can allow it once or remember it for this chat’s Copilot session. A remembered folder includes its contents. Running a command has its own permission. The open lock means Full access for your turns in this chat. A native shell in Full access can write directly with your account credentials. Switching agents or moving the chat clears the grant. Watches, reviewers and experiments have separate permissions.

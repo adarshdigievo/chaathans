@@ -1,0 +1,10 @@
+.archive-rules { overflow-wrap: anywhere; }
+.archive-rule { border: 0; border-bottom: 1px solid var(--border); padding: 0 0 18px; margin: 20px 0; min-width: 0; }
+.archive-rule legend { display: flex; align-items: center; gap: 8px; padding: 0; font-weight: 600; }
+.archive-rule legend svg { width: 16px; color: var(--muted); }
+.archive-rule .settings-row { border: 0; font-size: var(--text-small); color: var(--muted); }
+.archive-period { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.archive-period label { margin-right: 8px; }
+.archive-period input[type=number] { width: 78px; }
+.archive-period button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); background: var(--accent-wash); }
+.archive-rules details { margin-top: 12px; }

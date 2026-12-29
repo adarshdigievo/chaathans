@@ -117,10 +117,10 @@ def allowed_edit(work, raw):
         return False
 
 
-def allowed_patch(work, call, prior_content):
+def allowed_patch(work, call, prior_content, *, cached_locations=None):
     """A Codex file-change request lists every touched path, including the source of a move."""
     content = call.get("content", prior_content)
-    locations = call.get("locations")
+    locations = call.get("locations") if call.get("locations") is not None else cached_locations
     if not isinstance(content, list) or not content or not isinstance(locations, list) or not locations:
         return False
     paths = set()
@@ -139,6 +139,9 @@ def allowed_patch(work, call, prior_content):
     # Older adapters can omit the diff for an unreadable or oversized change.
     # An incomplete preview cannot authorize the batch, even if some files are in scope.
     if any(not isinstance(loc, dict) or not isinstance(loc.get("path"), str) for loc in locations):
+        return False
+    # Inherited paths must match the patch one-to-one, even after normalizing aliases.
+    if cached_locations is not None and not len(paths) == len(content) == len(locations):
         return False
     return paths == {system_path(work) / system_path(loc["path"]) for loc in locations}
 

@@ -1398,7 +1398,7 @@ test("Recent chats combines project and one-off activity, then restores the side
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
 
   const recent = nav.getByRole("region", {name:"Recent chats", exact:true});
-  const rows = recent.getByRole("button");
+  const rows = recent.locator("button.chat-tree-row");
   await expect(rows).toHaveCount(3);
   const state = async () => (await (await page.request.get(endpoint("state"))).json()).preferences;
   await expect.poll(state).toMatchObject({...preferences, sidebar_recent_chats: true});
@@ -1421,7 +1421,7 @@ test("Recent chats combines project and one-off activity, then restores the side
   await expect(recent).toHaveCount(0);
   await expect(sdkFolder).toHaveAttribute("aria-expanded", "false");
   await expect(nav.getByRole("heading", {name:"Contributor", exact:true})).toBeVisible();
-  await expect(nav.getByRole("group", {name:"One-off chats", exact:true}).getByRole("button", {name:"Plan upgrade"})).toBeVisible();
+  await expect(nav.getByRole("group", {name:"One-off chats", exact:true}).getByRole("button", {name:"Plan upgrade", exact:true})).toBeVisible();
   await expect.poll(state).toMatchObject({...preferences, sidebar_recent_chats:false});
   await toggle.click();
   const orderButton = nav.getByRole("button", {name:"Group and sort projects and chats"});
@@ -1537,9 +1537,9 @@ test("Recent chats folds automatic updates per project and PR while each convers
   await expect(group).toHaveAccessibleDescription(/Failed/);
   await expect(group.locator('[data-state="waiting"]')).toBeVisible();
   await expect(group.locator('[data-state="unread"]')).toBeVisible();
-  await expect(recent.getByRole("button", {name:/sam .*other\/sdk/})).toBeVisible();
+  await expect(recent.getByRole("button", {name:/^Comment .*sam .*other\/sdk/})).toBeVisible();
   await recent.getByRole("button", {name:"Show more chats (3)"}).click();
-  await expect(recent.getByRole("button", {name:/lee .*Other checkout/})).toBeVisible();
+  await expect(recent.getByRole("button", {name:/^Comment .*lee .*Other checkout/})).toBeVisible();
   await expect(recent.getByRole("button", {name:"My notes · Search SDK"})).toBeVisible();
   await recent.getByRole("button", {name:"Show more chats (1)"}).click();
   const trial = recent.getByRole("button", {name:"Experiment · Search SDK", exact:true});
@@ -1547,7 +1547,7 @@ test("Recent chats folds automatic updates per project and PR while each convers
   await expect(trial.getByText("Search SDK", {exact:true})).toBeVisible();
   await group.press("Enter");
   const updates = recent.getByRole("group", {name:/Improve search results/});
-  const rows = updates.getByRole("button");
+  const rows = updates.locator("button.chat-tree-row");
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText("reviewer");
   await expect(rows.nth(1)).toContainText("alex");
@@ -1671,7 +1671,7 @@ test("imported chats show conversation activity, keep later replies and omit una
   await expect(list.getByRole("heading").last()).toHaveText("Date unknown");
   const recentToggle = page.getByRole("button", {name:"Recent chats", exact:true});
   await recentToggle.click();
-  const recentRows = page.getByRole("region", {name:"Recent chats", exact:true}).getByRole("button");
+  const recentRows = page.getByRole("region", {name:"Recent chats", exact:true}).locator("button.chat-tree-row");
   await expect(recentRows).toHaveCount(3);
   await expect(recentRows.nth(0)).toHaveAccessibleName("Continued conversation");
   await expect(recentRows.nth(1)).toHaveAccessibleName("Historical conversation");
@@ -3471,6 +3471,96 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
 
 test.describe("Message search", () => {
   test.use({fixtureAgent: true});
+  test("message results show the search term on a phone even after a long identifier", async ({page,workspace}) => {
+    await page.setViewportSize({width: 375, height: 740});
+    await page.goto(workspace.url);
+    const api = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(api, {data: {title: "Cafe\u0301 notes"}})).json();
+    const other = await (await page.request.post(api, {data: {title: "Preflight"}})).json();
+    const short = await page.request.post(api + "/" + other.id + "/messages",
+      {data:{content:"The full prefix should be visible before flightcheck."}});
+    expect(short.ok()).toBeTruthy();
+    const content = "x".repeat(400) + " deployment passed. Check the résumé.";
+    const response = await page.request.post(api + "/" + chat.id + "/messages", {data: {content}});
+    expect(response.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByRole("button",{name:"Show navigation"}).click();
+    await page.getByRole("button",{name:/^Search/}).first().click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const input = dialog.getByRole("combobox");
+    await input.fill("Cafe\u0301");
+    await expect(dialog.getByRole("group",{name:"Chats"}).locator("mark")).toHaveText("Café");
+    await input.fill("resume");
+    const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option");
+    await expect(option.locator("mark")).toHaveText("résumé");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("re\u0301sume\u0301");
+    await expect(option.locator("mark")).toHaveText("résumé");
+    await page.setViewportSize({width:1180, height:800});
+    await input.fill("flightcheck");
+    await expect(option.locator("mark")).toHaveText("flightcheck");
+    const context = option.locator(".match-context");
+    expect(await context.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await page.setViewportSize({width:375, height:740});
+    await input.fill("deployment");
+    const match = option.locator("mark").first();
+    await expect(match).toHaveText("deployment");
+    await expect(match).toBeInViewport({ratio: 1});
+    await input.press("Enter");
+    await expect(page.locator("[data-message-id]").filter({hasText: "deployment"}).first()).toBeFocused();
+  });
+
+  test("message highlighting uses word starts and nonadjacent query prefixes", async ({page,workspace}) => {
+    await page.setViewportSize({width:375, height:740});
+    await page.goto(workspace.url);
+    const api = new URL("/api/chats", page.url()).href;
+    const chat = await (await page.request.post(api, {data:{title:"Release checklist"}})).json();
+    const content = "predeployment " + "x".repeat(150) + " deployment passed. alpha beta";
+    const response = await page.request.post(api + "/" + chat.id + "/messages", {data:{content}});
+    expect(response.ok()).toBeTruthy();
+    await page.reload();
+    await page.getByRole("button",{name:"Show navigation"}).click();
+    await page.getByRole("button",{name:/^Search/}).first().click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const input = dialog.getByRole("combobox");
+    const option = dialog.getByRole("group",{name:"Messages"}).getByRole("option").first();
+    await input.fill("deployment");
+    await expect(option.locator("mark")).toHaveText(["deployment"]);
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("bet alp");
+    await expect(option.locator("mark")).toHaveText(["alp","bet"]);
+    await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
+    await expect(option.locator("mark").last()).toBeInViewport({ratio:1});
+    // A portable index can return folded matches the platform FTS tokenizer cannot.
+    await page.route("**/api/search/messages*", route => route.fulfill({json:[{
+      message_id:"unicode",chat_id:chat.id,chat_title:"Release checklist",role:"user",
+      snippet:"x".repeat(150)+" Straße test\u0332ing beta",
+    }]}));
+    await input.fill("strasse");
+    await expect(option.locator("mark")).toHaveText("Straße");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    await input.fill("testing");
+    await expect(option.locator("mark")).toHaveText("test\u0332ing");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    // SQLite unicode61 can start a token after a combining mark. A long
+    // excerpt can also arrive with the kana already normalized to NFC.
+    await input.fill("ing");
+    await expect(option.locator("mark")).toHaveText("ing");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+    for (const query of ["ing beta", "beta ing"]) {
+      await input.fill(query);
+      await expect(option.locator("mark")).toHaveText(["ing", "beta"]);
+      await expect(option.locator("mark").first()).toBeInViewport({ratio:1});
+    }
+    await page.route("**/api/search/messages*", route => route.fulfill({json:[{
+      message_id:"kana",chat_id:chat.id,chat_title:"Release checklist",role:"user",
+      snippet:"x".repeat(150)+" ガイド.txt",
+    }]}));
+    await input.fill("イト");
+    await expect(option.locator("mark")).toHaveText("イド");
+    await expect(option.locator("mark")).toBeInViewport({ratio:1});
+  });
+
   test("message search drops stale results and keyboard selection focuses the matching passage", async ({page,workspace}) => {
     await page.goto(workspace.url);
     const endpoint = (path:string) => new URL("/api/" + path, page.url()).href;
@@ -6718,4 +6808,322 @@ test("Settings search focuses the limit editor and switching sections preserves 
   await page.reload();
   await find("agent personality");
   await expect(draft).toHaveValue("Show test results.");
+});
+
+test("built-in palettes follow system mode and custom theme chat previews match applied colors", async ({page,workspace},info) => {
+  test.setTimeout(90000);
+  await page.goto(workspace.url);
+  const root = page.locator("html");
+  await page.getByRole("button",{name:/^Settings/}).click();
+  const palettes = page.getByRole("group",{name:"Color palette",exact:true});
+  async function checkContrast() {
+    const failures = await root.evaluate(node => {
+      const style = getComputedStyle(node);
+      function luminance(key:string) {
+        const value = style.getPropertyValue("--"+key).trim();
+        const rgb = [1,3,5].map(i => parseInt(value.slice(i,i+2),16)/255);
+        return rgb.reduce((l,c,i)=>l+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4),0);
+      }
+      const errors:string[] = [];
+      function check(a:string,b:string,min=4.5) {
+        const x = luminance(a), y = luminance(b);
+        if (!((Math.max(x,y)+.05)/(Math.min(x,y)+.05) >= min)) errors.push(a+" on "+b);
+      }
+      for (const bg of ["bg","sidebar","surface","select","bubble"]) {
+        for (const ink of ["text","muted","accent","ok","danger","warning","decline","merged","unread","active"])
+          check(ink,bg,["select","bubble"].includes(bg) && !["text","muted"].includes(ink) ? 3 : 4.5);
+      }
+      check("plus","plusbg"); check("minus","minusbg"); check("accent","hunk"); check("on-accent","accent");
+      if (node.getAttribute("data-palette") === "custom") {
+        check("bubble","bg",1.08);
+        check("select","sidebar",1.16);
+      }
+      return errors;
+    });
+    expect(failures).toEqual([]);
+  }
+  for (const name of ["Iris","Tide","Slate"]) {
+    await palettes.getByRole("button",{name,exact:true}).click();
+    await expect(root).toHaveAttribute("data-palette",name.toLowerCase());
+    for (const mode of ["dark","light"] as const) {
+      await page.emulateMedia({colorScheme:mode});
+      await expect(root).toHaveAttribute("data-theme",mode);
+      await expect(root).toHaveCSS("--warning",mode === "dark" ? "#edbd79" : "#925207");
+      await checkContrast();
+      await page.screenshot({path:info.outputPath(name+"-"+mode+".png")});
+    }
+  }
+  await page.reload();
+  await expect(root).toHaveAttribute("data-palette","slate");
+  await page.getByRole("button",{name:"Create in chat"}).click();
+  const prompts = [
+    "Give Chaathans a graphite theme with a mint accent.",
+    "Use a light theme with a white background and a white accent",
+    "Make a theme with background #00ff00 and accent #ffff00",
+    "Give Chaathans a theme with background #ff00ff and accent #ff00ff",
+    "Make a forest theme with a navy accent",
+  ];
+  for (const [i,prompt] of prompts.entries()) {
+    const input = page.getByLabel("Message",{exact:true});
+    await input.fill(prompt);
+    await page.getByRole("button",{name:"Send message"}).click();
+    const apply = page.getByRole("button",{name:"Apply to workspace",exact:true});
+    await expect(apply).toBeVisible();
+    const preview = page.locator(".action-card").filter({has:apply}).locator(".palette-preview");
+    // The optimistic chat row can be replaced by the host response between
+    // locating the card and reading it. Sample all colors in one DOM pass.
+    let expected: string[] = [];
+    await expect.poll(async () => {
+      expected = await preview.evaluateAll(cards => cards.flatMap(el => [
+        getComputedStyle(el).backgroundColor, getComputedStyle(el.querySelector("strong")!).color,
+        ...Array.from(el.querySelectorAll(".palette-selection, .palette-message"), sample => getComputedStyle(sample).backgroundColor),
+      ]));
+      return expected;
+    }).toEqual(Array(4).fill(expect.stringMatching(/^rgb\(/)));
+    await apply.click();
+    await expect(apply).toHaveCount(0);
+    await expect(root).toHaveAttribute("data-palette","custom");
+    await expect(root).toHaveCSS("background-color",expected[0]);
+    await expect.poll(()=>root.evaluate(el=>{
+      const probe = document.createElement("span");
+      probe.style.color="var(--accent)";
+      el.appendChild(probe);
+      const color=getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    })).toEqual(expected[1]);
+    await expect(page.locator('.sidebar .side-row[aria-current="page"]').first()).toHaveCSS("background-color",expected[2]);
+    await expect(page.locator(".message.user").last()).toHaveCSS("background-color",expected[3]);
+    await checkContrast();
+    await page.screenshot({path:info.outputPath("custom-"+i+".png")});
+  }
+  await page.getByRole("button",{name:/^Settings/}).click();
+  await palettes.getByRole("button",{name:"Classic"}).click();
+  await expect(root).toHaveAttribute("data-palette","classic");
+  await expect(root).toHaveCSS("background-color","rgb(0, 0, 0)");
+  await page.getByRole("button",{name:"Restore theme"}).click();
+  await expect(root).toHaveAttribute("data-palette","custom");
+  await checkContrast();
+});
+
+scrollTest("history dots follow a 210-turn chat when the older messages arrive late",async({page,workspace},info)=>{
+  await page.goto(workspace.url);
+  const api = new URL("/api/",page.url()).href;
+  const chat = await (await page.request.post(api+"chats",{data:{title:"Release checks"}})).json();
+  const messages = Array.from({length:420},(_,i)=>({
+    id:"local-"+i,role:i%2 ? "assistant":"user",created_at:new Date(1700000000000+i*1000).toISOString(),
+    content:i%2 ? "Reviewed the changes and ran the checks." : "Review item "+(i/2+1),
+  }));
+  let fullHistory = false;
+  await page.route("**/api/chats/"+chat.id, async route=>{
+    if (fullHistory) await new Promise(resolve=>setTimeout(resolve,650));
+    await route.fulfill({json:{...chat,messages:fullHistory ? messages : messages.slice(-12),runs:[]}});
+  });
+  await page.goto(new URL("#/chat?id="+chat.id,page.url()).href);
+  const nav = page.getByRole("navigation",{name:"Chat history"});
+  await expect(nav.getByRole("button",{name:/Turn 6 of 6/})).toBeVisible();
+  fullHistory = true;
+  const first = nav.getByRole("button",{name:/Turn 1 of 210/});
+  await expect(first).toBeVisible({timeout:15000});
+  const idleDot = nav.locator(".history-dot:not([aria-current])").first();
+  await expect.poll(()=>idleDot.evaluate(el=>getComputedStyle(el,"::after").backgroundColor)).toMatch(/^rgb\(/);
+  if (await page.evaluate(()=>matchMedia("(pointer:coarse), (hover:none), (any-pointer:coarse)").matches)) {
+    const box = await first.boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  await first.click();
+  const earliest = page.locator('[data-message-id="local-0"]');
+  await expect(earliest).toBeInViewport();
+  await expect(earliest).toBeFocused();
+  await expect(nav.locator("[aria-current]")).toHaveCount(1);
+  await page.getByRole("button",{name:"Jump to latest"}).click();
+  await expect(page.locator('[data-message-id="local-419"]')).toBeInViewport();
+  await expect(nav.getByRole("button",{name:/Turn 210 of 210/})).toHaveAttribute("aria-current","location");
+  await page.screenshot({path:info.outputPath("live-thread.png")});
+});
+
+test.describe("sidebar chat actions on touch screens",()=>{
+  test.use({hasTouch:true});
+  test("the action target clears chat text and opens with a tap",async({page,workspace})=>{
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.post(host+"/api/chats",{data:{title:"Touch meeting notes"}});
+    await page.reload();
+    const row = page.locator(".sidebar-pin-row").filter({hasText:"Touch meeting notes"});
+    const actions = row.getByRole("button",{name:"Chat actions for Touch meeting notes"});
+    await expect(actions).toBeVisible();
+    const hit = await actions.boundingBox();
+    expect(hit!.width).toBeGreaterThanOrEqual(44);
+    expect(hit!.height).toBeGreaterThanOrEqual(44);
+    const padding = await row.locator(".chat-tree-row").evaluate(el=>parseFloat(getComputedStyle(el).paddingInlineEnd));
+    expect(padding).toBeGreaterThanOrEqual(hit!.width+2);
+    await actions.tap();
+    await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+  });
+
+  test("Compact mode keeps the touchscreen's actions and history dots tappable with a primary mouse",async({page,workspace})=>{
+    // Playwright's touch emulation makes touch primary. Simulate a laptop's
+    // mouse as primary while keeping the real emulated any-pointer and taps.
+    await page.addInitScript(()=>{
+      const hybrid = (query:string)=>query
+        .replace(/\((pointer:\s*fine|hover:\s*hover)\)/g,"(min-width:0px)")
+        .replace(/\((pointer:\s*coarse|hover:\s*none)\)/g,"(width:0px)");
+      const media = window.matchMedia.bind(window);
+      window.matchMedia = query=>media(hybrid(query));
+      function simulateMouse(rules:CSSRuleList) {
+        for (const rule of rules) {
+          if (rule instanceof CSSMediaRule) rule.media.mediaText = hybrid(rule.media.mediaText);
+          if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList) simulateMouse(rule.cssRules);
+        }
+      }
+      window.addEventListener("load",()=>{
+        for (const sheet of document.styleSheets) simulateMouse(sheet.cssRules);
+      });
+    });
+    await page.goto(workspace.url);
+    const host = new URL(page.url()).origin;
+    await page.request.patch(host+"/api/preferences",{data:{interface_density:"compact"}});
+    const path = join(workspace.dir,"Hybrid project");
+    await mkdir(path);
+    const project = await (await page.request.post(host+"/api/projects",{data:{path}})).json();
+    const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Hybrid history",project_id:project.id}})).json();
+    const messages = Array.from({length:150},(_,i)=>({
+      id:"hybrid-"+i, role:i===149 ? "assistant" : "user",
+      created_at:new Date(1700000000000+i*1000).toISOString(), content:"Review item "+i,
+    }));
+    await page.route("**/api/chats/"+chat.id,route=>route.fulfill({json:{...chat,messages,runs:[]}}));
+    await page.goto(host+"/#/chat?id="+chat.id);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-density","compact");
+    const add = page.getByRole("button",{name:"New chat in Hybrid project"});
+    const close = page.getByRole("button",{name:"Close tab for Hybrid project"});
+    const actions = page.getByRole("button",{name:"Chat actions for Hybrid history",exact:true});
+    const copy = page.locator('[data-message-id="hybrid-148"]').getByRole("button",{name:"Copy message"});
+    const response = page.getByRole("group",{name:"Response actions"});
+    const quote = response.getByRole("button",{name:"Quote in reply"});
+    await response.scrollIntoViewIfNeeded();
+    await expect(response).toBeInViewport();
+    for (const target of [add,close,actions,copy,response]) {
+      const label = await target.getAttribute("aria-label");
+      expect.soft(await target.evaluate(el=>getComputedStyle(el).opacity),label!).toBe("1");
+      expect.soft(await target.evaluate(el=>getComputedStyle(el).pointerEvents),label!).toBe("auto");
+    }
+    for (const button of [add,close,actions,copy,quote]) {
+      const box = (await button.boundingBox())!;
+      expect.soft(Math.min(box.width,box.height),(await button.getAttribute("aria-label"))!).toBeGreaterThanOrEqual(44);
+    }
+    await quote.tap({timeout:5000});
+    await expect(page.getByRole("textbox",{name:"Message",exact:true})).toHaveValue(/> Review item 149/);
+    await actions.tap();
+    await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
+    await page.keyboard.press("Escape");
+    const nav = page.getByRole("navigation",{name:"Chat history"});
+    const dots = nav.locator(".history-dot");
+    await expect(dots.first()).toBeVisible();
+    expect((await dots.first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await dots.count()) * 44 + 16).toBeLessThanOrEqual((await nav.boundingBox())!.height);
+    await dots.first().tap();
+    await expect(page.locator('[data-message-id="hybrid-0"]')).toBeInViewport();
+    await close.tap();
+    await expect(close).toHaveCount(0);
+    await add.tap();
+    await expect(page).toHaveURL(/#\/new\?project=/);
+  });
+});
+
+test("sidebar chat actions target the chosen conversation and ask before deletion",async({page,workspace})=>{
+  await page.goto(workspace.url);
+  const host = new URL(page.url()).origin;
+  const chat = await (await page.request.post(host+"/api/chats",{data:{title:"Release reminders"}})).json();
+  const kept = await (await page.request.post(host+"/api/chats",{data:{title:"Notes"}})).json();
+  await page.goto(host+"/#/chat?id="+kept.id);
+  await page.reload();
+  const sidebar = page.locator(".sidebar");
+  const row = sidebar.getByRole("button",{name:"Release reminders",exact:true});
+  await row.hover();
+  await sidebar.locator(".sidebar-pin-row").filter({hasText:"Release reminders"}).getByRole("button",{name:"Chat actions for Release reminders"}).click();
+  await page.getByRole("menuitem",{name:/Rename chat/}).click();
+  const title = page.getByRole("textbox",{name:"Chat title"});
+  await title.fill("SDK milestones");
+  await title.press("Enter");
+  const renamed = sidebar.getByRole("button",{name:"SDK milestones",exact:true});
+  await renamed.click({button:"right"});
+  await page.getByRole("menuitem",{name:/Archive chat/}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Archive chat",exact:true}).click();
+  await expect(renamed).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(kept.id));
+  await sidebar.getByRole("button",{name:"Archived chats"}).click();
+  await page.getByRole("button",{name:/Restore SDK milestones/}).click();
+  await renamed.press("Shift+F10");
+  await page.getByRole("menuitem",{name:/Delete chat/}).click();
+  await expect(page.getByRole("button",{name:"Keep chat"})).toBeFocused();
+  await page.keyboard.press("Escape");
+  expect((await page.request.get(host+"/api/chats/"+chat.id)).ok()).toBeTruthy();
+  await renamed.click();
+  await expect(page).toHaveURL(new RegExp(chat.id));
+  await renamed.click({button:"right"});
+  await page.getByRole("menuitem",{name:/Delete chat/}).click();
+  let finish!:()=>void;
+  const response = new Promise<void>(resolve=>{finish=resolve;});
+  let started!:()=>void;
+  const deleting = new Promise<void>(resolve=>{started=resolve;});
+  await page.route("**/api/chats/"+chat.id+"?confirm=*",async route=>{
+    if (route.request().method()==="DELETE") {
+      started();
+      await response;
+    }
+    await route.continue();
+  });
+  await page.getByRole("button",{name:"Archive and delete"}).click();
+  await deleting;
+  await page.goto(host+"/#/chat?id="+kept.id);
+  finish();
+  await expect(renamed).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(kept.id));
+  expect((await page.request.get(host+"/api/chats/"+chat.id)).status()).toBe(404);
+  expect((await page.request.get(host+"/api/chats/"+kept.id)).status()).toBe(200);
+});
+
+test("auto-archive timers are opt-in and can be customized independently",async({page,workspace},info)=>{
+  await page.goto(workspace.url);
+  await page.getByRole("button",{name:/^Settings/}).click();
+  await page.getByRole("button",{name:"Auto-archive",exact:true}).click();
+  const idle = page.getByRole("switch",{name:"Auto-archive inactive chats"});
+  const merged = page.getByRole("switch",{name:"Auto-archive merged pull requests"});
+  await expect(idle).not.toBeChecked();
+  await expect(merged).not.toBeChecked();
+  const days = page.getByRole("spinbutton",{name:"Inactive chats days"});
+  await expect(days).toHaveValue("14");
+  await idle.check();
+  await days.fill("0");
+  await expect(page.getByRole("alert")).toContainText("whole number");
+  await days.fill("23");
+  await page.getByRole("button",{name:"Save days"}).click();
+  await merged.check();
+  await expect(page.getByText("0 chats match")).toBeVisible();
+  await page.route("**/api/auto-archive?details=true",route=>route.fulfill({json:{matches:[],incomplete:true}}));
+  await page.screenshot({path:info.outputPath("archive-settings.png")});
+  await page.reload();
+  await page.getByRole("button",{name:"Auto-archive",exact:true}).click();
+  await expect(idle).toBeChecked();
+  await expect(merged).toBeChecked();
+  await expect(days).toHaveValue("23");
+  await expect(page.getByRole("spinbutton",{name:"Merged pull requests days"})).toHaveValue("14");
+  await expect(page.getByRole("alert")).toContainText("Preview incomplete");
+  await expect(page.getByText("0 chats match")).toHaveCount(0);
+  await page.route("**/api/auto-archive?details=true",route=>route.fulfill({status:503,json:{detail:"Offline"}}),{times:1});
+  await page.getByRole("button",{name:"Check again",exact:true}).click();
+  await expect(page.getByText("Preview unavailable",{exact:true})).toBeVisible();
+  await page.route("**/api/auto-archive?details=true",route=>route.fulfill({json:
+    route.request().method()==="POST" ? {archived:0,incomplete:true} :
+      {matches:[{id:"sample",title:"Waiting for GitHub",reason:"PR merged"}],incomplete:false}
+  }));
+  const recheck = page.getByRole("button",{name:"Check again",exact:true});
+  await recheck.click();
+  await page.getByRole("button",{name:/Archive now/}).click();
+  await page.getByRole("button",{name:"Archive 1 chat",exact:true}).click();
+  await expect(page.getByRole("alert")).toContainText("stayed in place");
+  await recheck.click();
+  await expect(page.getByText("1 chat matches")).toBeVisible();
 });
