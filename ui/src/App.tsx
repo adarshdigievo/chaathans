@@ -877,6 +877,7 @@ export function App() {
       // The explicit draft action supersedes the original navigation opener.
       openingFocus.current = document.activeElement;
       restoredFocus.current = id;
+      if (route.view === "changes" && checkoutId === id) go({view:"chat", id});
     } catch {
       setToast("Could not add this selection to the saved draft. Try again when the chat opens.");
     }
@@ -1243,7 +1244,7 @@ export function App() {
         <div className="workspace-content" id="project-workspace-content" role={showTopTabs && selectedTabId ? "tabpanel" : undefined}
           aria-labelledby={showTopTabs ? selectedTabId : undefined}
           aria-label={chat?.title || project?.name}>
-        <ProjectNavigation project={project} view={route.view} go={go} />
+        <ProjectNavigation project={project} checkoutId={checkoutId} view={route.view} go={go} />
         <AgentUpdateBanner notice={data.agent_update_notice} sleeping={prefs?.availability==="sleeping"} providers={data.providers}
           onOpen={()=>go({view:"settings",id:"agent-updates"})}/>
         <AgentUpdateHost>

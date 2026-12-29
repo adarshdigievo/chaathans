@@ -747,7 +747,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         creating_chats[request.project_id] += 1
         try:
             await host().configure_permissions({}, values)
-            setup = chat_worktrees.create(db().directory, entry) if entry else contextlib.nullcontext()
+            setup = chat_worktrees.create(db(), entry) if entry else contextlib.nullcontext()
             async with setup as binding:
                 if entry:
                     current = db().get("project", entry["id"])

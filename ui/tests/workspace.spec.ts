@@ -4438,6 +4438,27 @@ test("file links and image previews stay in the chat checkout", async ({page, wo
   const response = await image;
   expect(new URL(response.url()).searchParams.get("chat_id")).toBe(chat.id);
   expect(response.ok()).toBeTruthy();
+
+  await page.reload();
+  const nav = page.getByRole("navigation",{name:"Project navigation"});
+  const tabs = (name:string) => nav.getByRole("link",{name, exact:true});
+  for (const label of ["Overview","Watches","Activity"]) {
+    await expect(tabs(label)).not.toHaveAttribute("href",/chat=/);
+  }
+  const checkoutChanges = "#/changes?project="+project.id+"&chat="+chat.id;
+  const checkoutFiles = "#/files?project="+project.id+"&chat="+chat.id;
+  await expect(tabs("Changes")).toHaveAttribute("href",checkoutChanges);
+  await tabs("Changes").click();
+  await expect(page).toHaveURL(url => url.hash === checkoutChanges);
+  await expect(tabs("Files")).toHaveAttribute("href",checkoutFiles);
+  await tabs("Files").click();
+  await expect(page).toHaveURL(url => url.hash === checkoutFiles);
+  await tabs("Changes").click();
+  const main = page.getByRole("main");
+  await main.getByRole("region",{name:"Untracked",exact:true}).getByRole("button",{name:/README.md/}).click();
+  await main.getByRole("button",{name:"Discuss change"}).click();
+  await expect(page).toHaveURL(url => url.hash === "#/chat?id="+chat.id);
+  await expect(page.getByLabel("Message",{exact:true})).toHaveValue(/^Review README\.md \(untracked\)[\s\S]+See figure/);
 });
 
 test("large source previews keep line links bounded and open the cited page", async ({page,workspace}) => {

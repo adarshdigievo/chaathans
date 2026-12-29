@@ -131,7 +131,7 @@ def prepare(project, repository, number, target, directory, pinned, *, managed=F
     return check(root, candidate, target), True
 
 
-def add_worktree(root, candidate, revision, *options):
+def worktree_config(root):
     # Repository attributes can select checkout filters installed in local Git config.
     # Materialize source bytes without invoking those programs or updating submodules.
     filters = git_actions.git(root, "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(process|smudge|clean|required)$",
@@ -143,5 +143,9 @@ def add_worktree(root, candidate, revision, *options):
         if raw:
             name = os.fsdecode(raw)
             config += ["-c", name + ("=false" if name.endswith(".required") else "=")]
-    git_actions.git(root, *config, "worktree", "add", *options, "--", str(candidate), revision,
+    return config
+
+
+def add_worktree(root, candidate, revision, *options):
+    git_actions.git(root, *worktree_config(root), "worktree", "add", *options, "--", str(candidate), revision,
                     env=project_inspect.LOCAL_GIT_ENV, timeout=120)

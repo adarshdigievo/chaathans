@@ -1,10 +1,14 @@
 """Exercise chat routing via the HTTP API with real linked Git worktrees."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from chaathans import drafts
 from chaathans.native_extensions import record_proposal
 from chaathans.paths import digest
+from chaathans.store import Store
 from test_core_api import Runtime, client, eventually, post
 from test_git_actions import repo, run as git
 from test_github_followup_worktrees import completed
@@ -14,6 +18,55 @@ def turn(http, chat, text="Read the checkout"):
     return completed(http, post(http, f"/chats/{chat['id']}/messages", {
         "content": text, "provider": "test",
     })["run"])
+
+
+def workspace_version(store):
+    return store.db.execute("PRAGMA user_version").fetchone()[0]
+
+
+@pytest.mark.parametrize("kind,field", [
+    ("chat", "worktree"), ("run", "worktree"), ("approval", "worktree"),
+    ("preview", "worktree"), ("preview", "pr_followup"),
+])
+def test_saved_checkout_requires_compatible_host_even_for_earlier_workspaces(tmp_path, kind, field):
+    binding = {"branch": "chaathans/chat-123456789abcdef0", "path": str(tmp_path / "work"), "project_id": "p"}
+    with closing(Store(tmp_path)) as store:
+        assert workspace_version(store) == 1
+        item = store.add(kind, **{field: binding})
+        assert workspace_version(store) == 2
+        assert store.backup().name.startswith("workspace-v2-")
+        # Earlier worktree builds wrote these objects without guarding downgrades.
+        store.db.execute("PRAGMA user_version=1")
+    with closing(Store(tmp_path)) as store:
+        assert workspace_version(store) == 2
+        assert store.get(kind, item["id"])[field] == binding
+    with closing(Store(tmp_path)) as store:
+        assert workspace_version(store) == 2
+
+
+def test_shared_workspace_stays_compatible_until_checkout_binding_commits(tmp_path):
+    binding = {"branch": "chaathans/chat-123456789abcdef0", "path": str(tmp_path / "work"), "project_id": "p"}
+    with closing(Store(tmp_path)) as store:
+        store.add("project", chat_worktrees=True)
+        chat = store.add("chat", worktree=None)
+        store.add("run", pr_followup={"path": "already supported"})
+        store.add("preview", worktree=None, pr_followup=None)
+        store.add("approval", kind="file_edit")
+        assert workspace_version(store) == 1
+    with closing(Store(tmp_path)) as store:
+        assert workspace_version(store) == 1
+        with pytest.raises(ValueError, match="abort"):
+            with store.transaction():
+                store.update("chat", chat["id"], worktree=binding)
+                assert workspace_version(store) == 2
+                raise ValueError("abort")
+        assert workspace_version(store) == 1
+        assert store.get("chat", chat["id"])["worktree"] is None
+        store.update("chat", chat["id"], worktree=binding)
+        assert workspace_version(store) == 2
+        store.db.execute("PRAGMA user_version=3")
+    with pytest.raises(RuntimeError, match="newer Chaathans host"):
+        Store(tmp_path)
 
 
 def test_new_chats_keep_their_own_branches_and_indexes_across_restart(repo, tmp_path):
@@ -152,6 +205,147 @@ def test_approved_file_edit_targets_only_the_chat_checkout(repo, tmp_path):
         assert (repo / "a.py").read_text().strip() == "original"
 
 
+def test_checkout_mismatch_keeps_draft_retryable_until_content_changes(repo, tmp_path, monkeypatch):
+    with client(tmp_path / "store") as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        http.patch("/api/projects/" + project["id"], json={"file_edits": "review"}).raise_for_status()
+        chat = post(http, "/chats", {"project_id": project["id"]})
+        store = http.app.state.host.store
+        writer = store.get("run", turn(http, chat)["id"])
+        work = Path(chat["worktree"]["path"])
+        target = work / "a.py"
+        for changed in (False, True):
+            proposal = drafts.create_draft(store, writer, {
+                "path": "a.py", "content": "new text\n", "base_sha256": digest(target.read_bytes()),
+            })
+            endpoint = "/api/approvals/" + proposal["id"] + "/approve"
+            git(work, "switch", "--detach")
+            assert http.post(endpoint).status_code == 409
+            assert store.get("approval", proposal["id"])["status"] == "pending"
+            git(work, "switch", chat["worktree"]["branch"])
+            if changed:
+                target.write_text("another change\n")
+                assert http.post(endpoint).status_code == 409
+                assert store.get("approval", proposal["id"])["status"] == "stale"
+                assert target.read_text() == "another change\n"
+            else:
+                verify = drafts.verify_destination
+
+                def detach_before_publish(*args):
+                    git(work, "switch", "--detach")
+                    verify(*args)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(drafts, "verify_destination", detach_before_publish)
+                    assert http.post(endpoint).status_code == 409
+                pending = store.get("approval", proposal["id"])
+                assert pending["status"] == "pending" and not pending["applying"]
+                assert target.read_text() == "original\n"
+                git(work, "switch", chat["worktree"]["branch"])
+                http.post(endpoint).raise_for_status()
+                assert target.read_text() == "new text\n"
+        assert (repo / "a.py").read_text() == "original\n"
+
+
+def test_chat_setup_validation_and_insert_failure_release_only_new_allocation(repo, tmp_path, monkeypatch):
+    from chaathans import permission_modes
+    from chaathans.store import Problem
+    from test_chat_permission_modes import Agents
+
+    with client(tmp_path / "store", Agents()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        http.patch("/api/projects/" + project["id"], json={"file_edits": "native"}).raise_for_status()
+        request = {"project_id": project["id"], "provider": "claude", "permission_mode": "full"}
+        store = http.app.state.host.store
+        baseline = git(repo, "worktree", "list", "--porcelain")
+        original_validate = permission_modes.validate
+        original_add = store.add
+
+        def reject(mode, provider, current, preferences, *args, **kwargs):
+            if current and current.get("path") != str(repo):
+                raise Problem(409, "Policy changed")
+            return original_validate(mode, provider, current, preferences, *args, **kwargs)
+
+        def fail(kind, **kwargs):
+            if kind == "chat":
+                raise Problem(409, "Chat insert failed")
+            return original_add(kind, **kwargs)
+
+        for obj, name, func in [(permission_modes, "validate", reject), (store, "add", fail)]:
+            with monkeypatch.context() as patch:
+                patch.setattr(obj, name, func)
+                assert http.post("/api/chats", json=request).status_code == 409
+            assert git(repo, "worktree", "list", "--porcelain") == baseline
+            assert not git(repo, "branch", "--list", "chaathans/chat-*")
+            assert workspace_version(store) == 1
+        created = post(http, "/chats", request)
+        assert Path(created["worktree"]["path"]).is_dir()
+        assert workspace_version(store) == 2
+
+
+def test_interrupted_setup_recovers_only_the_intended_untouched_checkout(repo, tmp_path):
+    from chaathans import chat_worktrees
+
+    data = tmp_path / "store"
+    with client(data, Runtime()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        store = http.app.state.host.store
+        key = "pending-chat-checkout:" + project["id"]
+        # Simulate a stop between the Git command and recording the chat.
+        binding, revision = chat_worktrees._plan(store.directory, project, None)
+        store.set_setting(key, {"binding": binding, "revision": revision})
+        chat_worktrees._create(store.directory, project, binding, revision, False)
+    with client(data, Runtime()) as http:
+        values = {"project_id": project["id"]}
+        chat = post(http, "/chats", values)
+        assert chat["worktree"] == binding
+        store = http.app.state.host.store
+        assert store.setting(key, None) is None
+        assert post(http, "/chats", values)["worktree"] != binding
+        # A stop before Git runs, or after just the branch was created,
+        # cannot authorize deleting or repurposing an existing branch.
+        for branch_only in (False, True):
+            pending, revision = chat_worktrees._plan(store.directory, project, None)
+            store.set_setting(key, {"binding": pending, "revision": revision})
+            if branch_only:
+                git(repo, "branch", pending["branch"], revision)
+            created = post(http, "/chats", values)
+            assert created["worktree"] != pending
+            assert store.setting(key, None) is None
+            if branch_only:
+                assert git(repo, "rev-parse", pending["branch"]) == revision
+
+
+def test_failed_insert_cannot_remove_changes_or_commit_an_unbound_chat(repo, tmp_path, monkeypatch):
+    from chaathans.store import Problem
+
+    with client(tmp_path / "store", Runtime()) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        store = http.app.state.host.store
+        original_add = store.add
+        values = {"project_id": project["id"]}
+        kept = []
+
+        def fail(kind, **kwargs):
+            result = original_add(kind, **kwargs)
+            if kind == "chat":
+                work = Path(kwargs["worktree"]["path"])
+                target = work / "notes.txt"
+                target.write_text("keep me")
+                kept.append(target)
+                raise Problem(409, "Interrupted insert")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "add", fail)
+            assert http.post("/api/chats", json=values).status_code == 409
+        assert workspace_version(store) == 1
+        assert not store.items("chat", project_id=project["id"])
+        assert http.post("/api/chats", json=values).status_code == 409
+        assert kept[0].read_text() == "keep me"
+        assert not store.items("chat", project_id=project["id"])
+
+
 def test_plain_and_unborn_repositories_and_failed_creation(tmp_path, monkeypatch):
     from chaathans import github_worktrees
     from chaathans.store import Problem
@@ -228,12 +422,11 @@ def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_p
     import asyncio
     from chaathans import chat_worktrees
     from chaathans.preview_services import PreviewServices
-    from chaathans.store import Store
 
     async def check():
         store = Store(tmp_path / "store")
         project = store.add("project", path=str(repo), is_git=True)
-        async with chat_worktrees.create(store.directory, project) as binding:
+        async with chat_worktrees.create(store, project) as binding:
             chat = store.add("chat", project_id=project["id"], worktree=binding)
         run = {"chat_id": chat["id"], "project_id": project["id"], "worktree": binding}
         preview = PreviewServices(store)
@@ -278,6 +471,11 @@ def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_p
             await preview.workers[short["id"]].task
             assert not attempted
             assert store.get("preview", short["id"])["status"] == "expired"
+
+            valid = preview.ensure(run, work, ["node", "dev.js"], {"name": "Until stopped"})
+            await preview.workers[valid["id"]].task
+            assert len(attempted) == 1
+            assert str(work) in attempted[0]
         finally:
             await preview.close()
             store.close()
@@ -391,7 +589,6 @@ def test_cancelled_setup_keeps_project_busy_until_checkout_is_bound(repo, tmp_pa
     import asyncio
     from threading import Event
 
-    import pytest
     from chaathans import chat_worktrees
     from chaathans.models import ChatCreate
     from chaathans.store import Problem

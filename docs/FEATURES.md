@@ -86,6 +86,8 @@ In **Project settings → Agents**, set **New chat checkout** to **Shared projec
 
 Git worktrees share repository metadata. A new chat creates a local branch without pushing it. Archiving or deleting a chat retains the branch and files. Use `git worktree list` to find them. After saving your work and finishing any side chats, you can remove a clean worktree with `git worktree remove <path>`. A missing worktree or a changed branch blocks further runs in that chat.
 
+After a workspace saves a chat, run, approval or preview tied to a worktree, it requires a host that understands these bindings. This includes previews tied to a GitHub PR checkout. Older hosts refuse to open that workspace because they could otherwise run a command or apply an edit in the wrong checkout. Choosing **Shared project folder** later does not undo this requirement. Workspaces that never save a binding keep their existing compatibility.
+
 ### Chats
 
 On desktop, Enter sends or steers and Cmd/Ctrl+Enter queues a turn. On a touch screen, Return starts a new line. Choose **+ → Attach files** or drop up to eight files into the composer. Claude accepts text, code, images and PDFs. Codex and native Copilot sessions accept images when the adapter advertises image support.
