@@ -877,13 +877,17 @@ export function App() {
       // The explicit draft action supersedes the original navigation opener.
       openingFocus.current = document.activeElement;
       restoredFocus.current = id;
-      if (route.view === "changes" && checkoutId === id) go({view:"chat", id});
+      if (checkoutId === id) go({view:"chat", id});
     } catch {
       setToast("Could not add this selection to the saved draft. Try again when the chat opens.");
     }
   }
   function appendProjectDraft(text: string) {
     if (!project) return;
+    if (toolChat?.archived && toolChat.worktree) {
+      setToast("Restore this chat before adding a draft.");
+      return;
+    }
     const existing = toolChat?.project_id === project.id && !toolChat.archived ? toolChat : undefined;
     if (existing) return appendChatDraft(existing.id, text);
     if (route.view !== "new") go({ view: "new", project: project.id });

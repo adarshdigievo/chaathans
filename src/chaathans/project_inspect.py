@@ -15,6 +15,7 @@ from . import windows_source
 MAX_ENTRIES = 1000
 SAFE_DOT_FILES = {".gitignore", ".gitattributes", ".editorconfig", ".dockerignore"}
 LOCAL_GIT_ENV = {"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+CHAT_WORKTREES = "chat-worktrees"
 PRIVATE_SUFFIXES = {".pem", ".p12", ".pfx", ".key", ".jks", ".kdbx", ".sqlite", ".sqlite3", ".db", ".env"}
 
 
@@ -167,6 +168,11 @@ def _git(repo, *args, limit=4_000_000):
             raise ValueError("Git could not inspect this project in time.") from exc
 
     if os.name == "nt":
+        # The chat checkout prefix can push files beyond MAX_PATH. Match the
+        # option used by worktree add without changing the project's Git config.
+        path = Path(repo)
+        if path.parent.name == CHAT_WORKTREES and (path / ".git").is_file():
+            command.extend(["-c", "core.longpaths=true"])
         # Keep Windows checkout line endings consistent with Git for Windows.
         # Import only this scalar setting, never the user's external diff or filters.
         config_env = {k: v for k, v in env.items() if k not in {"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"}}

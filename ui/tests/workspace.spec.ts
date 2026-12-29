@@ -4389,6 +4389,7 @@ test("file links and image previews stay in the chat checkout", async ({page, wo
   const checkout = chat.worktree.path;
   await writeFile(join(checkout,"rows.txt"),Array.from({length:1001},(_,i)=>"chat line "+(i+1)).join("\n"));
   await writeFile(join(checkout,"README.md"),"[See figure](figure.png)");
+  await writeFile(join(checkout,"notes.txt"),"Checkout notes");
   const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
   await writeFile(join(checkout,"figure.png"),Buffer.from(png,"base64"));
   await writeFile(join(checkout,"linked.png"),Buffer.from(png,"base64"));
@@ -4429,6 +4430,12 @@ test("file links and image previews stay in the chat checkout", async ({page, wo
   const fromHeader = changes();
   await page.getByRole("button",{name:"Open project diff",exact:true}).click();
   expect(new URL((await fromHeader).url()).searchParams.get("chat_id")).toBe(chat.id);
+  const inspector = page.getByRole("region",{name:"Project changes"});
+  await inspector.getByRole("region",{name:"Untracked",exact:true}).getByRole("button",{name:/notes\.txt/}).click();
+  await inspector.getByRole("button",{name:"Discuss change"}).click();
+  await expect(page).toHaveURL(url => url.hash === "#/chat?id="+chat.id);
+  const composer = page.getByLabel("Message",{exact:true});
+  await expect(composer).toHaveValue(/^Review notes\.txt \(untracked\)[\s\S]+Checkout notes/);
   const fromRoute = changes();
   await page.goto(workspace.url+"#/changes?project="+project.id+"&chat="+chat.id);
   expect(new URL((await fromRoute).url()).searchParams.get("chat_id")).toBe(chat.id);
@@ -4458,7 +4465,15 @@ test("file links and image previews stay in the chat checkout", async ({page, wo
   await main.getByRole("region",{name:"Untracked",exact:true}).getByRole("button",{name:/README.md/}).click();
   await main.getByRole("button",{name:"Discuss change"}).click();
   await expect(page).toHaveURL(url => url.hash === "#/chat?id="+chat.id);
-  await expect(page.getByLabel("Message",{exact:true})).toHaveValue(/^Review README\.md \(untracked\)[\s\S]+See figure/);
+  await expect(composer).toHaveValue(/^Review notes\.txt [\s\S]+Checkout notes[\s\S]+Review README\.md \(untracked\)[\s\S]+See figure/);
+
+  expect((await page.request.patch(api+"chats/"+chat.id,{data:{archived:true}})).ok()).toBeTruthy();
+  await page.goto(workspace.url+checkoutChanges);
+  await page.reload();
+  await main.getByRole("region",{name:"Untracked",exact:true}).getByRole("button",{name:/README\.md/}).click();
+  await main.getByRole("button",{name:"Discuss change"}).click();
+  await expect(page.getByText("Restore this chat before adding a draft.",{exact:true})).toBeVisible();
+  await expect(page).toHaveURL(url => url.hash === checkoutChanges);
 });
 
 test("large source previews keep line links bounded and open the cited page", async ({page,workspace}) => {

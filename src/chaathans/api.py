@@ -211,7 +211,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
 
     @app.get("/api/health")
     async def health():
-        return {"status": "ok", "version": __version__, "api_version": 1, "storage_version": 1}
+        return {"status": "ok", "version": __version__, "api_version": 1, "storage_version": db().storage_version}
 
     def from_desktop(request):
         return bool(desktop_proof) and secrets.compare_digest(
@@ -418,7 +418,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         if not host().draining or host().drain_activity()["active_tasks"]:
             raise Problem(409, "Drain the service and wait for active work before backing up.")
         path = db().backup()
-        return {"path": str(path), "storage_version": 1, "created_at": now()}
+        return {"path": str(path), "storage_version": db().storage_version, "created_at": now()}
 
     @app.get("/api/agents/updates")
     async def agent_updates():
@@ -757,6 +757,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                     # HEAD or edit policy may have changed during setup.
                     if values.get("permission_mode") == "full":
                         permission_modes.validate("full", values["permission_provider"], current, host().preferences())
+                    if values.get("registry_mode"):
+                        host().check_registry_mode(current["id"])
                 return db().add("chat", **values, archived=False, origin="user", author="You")
         finally:
             creating_chats[request.project_id] -= 1

@@ -66,6 +66,11 @@ def backup_database(db, directory):
 
 
 class Store:
+    @property
+    def storage_version(self):
+        # The first saved worktree binding can change this during a session.
+        return self.db.execute("PRAGMA user_version").fetchone()[0]
+
     def __init__(self, directory, *, wait_for_desktop_shutdown=False):
         self.file_leases = Counter()
         self.directory = Path(directory).expanduser().resolve()
@@ -91,7 +96,7 @@ class Store:
             self.directory / "workspace.sqlite3", isolation_level=None,
             check_same_thread=False, cached_statements=0,
         )
-        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        version = self.storage_version
         if version not in (0, 1, 2):
             self.close()
             raise RuntimeError("This workspace requires a newer Chaathans host.")
@@ -271,7 +276,7 @@ class Store:
         # together, including when the caller already owns the transaction.
         bound = (collection in {"chat", "run", "approval", "preview"} and changes.get("worktree")
                  or collection == "preview" and changes.get("pr_followup"))
-        if not bound or self.db.execute("PRAGMA user_version").fetchone()[0] == 2:
+        if not bound or self.storage_version == 2:
             self.db.execute(sql, params)
             return
         with nullcontext() if self.db.in_transaction else self.transaction():

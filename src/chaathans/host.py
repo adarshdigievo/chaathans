@@ -357,6 +357,12 @@ class Host:
             label = "Full access" if mode == "full" else "Ask"
             raise Problem(409, f"This Copilot CLI has not confirmed {label}. Check sign-in or update Copilot.")
 
+    def check_registry_mode(self, project_id):
+        if project_id:
+            project = self.store.get("project", project_id)
+            if (project.get("file_edits") or self.preferences().get("file_edits")) == "review":
+                raise Problem(409, registry_runtime.REVIEW_EDITS_MESSAGE)
+
     async def configure_permissions(self, current, changes):
         """A grant ends when the conversation moves to another project or agent."""
         changed_scope = any(k in changes and changes[k] != current.get(k) for k in ("provider", "project_id"))
@@ -398,8 +404,7 @@ class Host:
         if native_mode:
             if not provider or not provider.startswith("registry-") or changes.get("permission_provider") != provider:
                 raise Problem(409, "Choose a session mode from this agent’s chat permissions.")
-            if project and (project.get("file_edits") or self.preferences().get("file_edits")) == "review":
-                raise Problem(409, registry_runtime.REVIEW_EDITS_MESSAGE)
+            self.check_registry_mode(chat.get("project_id"))
             revision = registry_runtime.revision(self.store.get("registry_agent", provider))
             options = await self.provider_options(provider, selection.get("model") or "", False, False)
             if revision != registry_runtime.revision(self.store.get("registry_agent", provider)):
@@ -2075,6 +2080,9 @@ class Host:
             review_edits = bool(project and not authority and (registry_agent or run["provider"] in agent_runtime.ADAPTERS)
                                 and file_edits == "review")
             if review_edits:
+                if registry_agent and run.get("registry_mode"):
+                    self.finish(run, "blocked", registry_runtime.REVIEW_EDITS_MESSAGE)
+                    return
                 # Separate native histories and tools for a writer restricted to a disposable copy.
                 extensions = {k:v for k,v in extensions.items() if k == "native_options"} | {"review_edits": True}
             elif file_edits == "native" and run["provider"] == "claude" and run["origin"] == "user" and not authority:
@@ -2689,6 +2697,14 @@ class Host:
                     )
             dispatch = custom_adapters.execute if registered else self.runtime.run_agent
             if registry_agent:
+                # Checkout validation and the source snapshot can yield to a
+                # change in project policy after the turn was queued.
+                if run.get("registry_mode"):
+                    try:
+                        self.check_registry_mode(run.get("project_id"))
+                    except Problem as exc:
+                        self.finish(run, "blocked", str(exc))
+                        return
                 from .agent_runtime import run_agent as dispatch
             previous_signin = provider_signin.reconnect_state(store, run["provider"])
             check_window()

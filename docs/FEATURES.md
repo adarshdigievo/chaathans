@@ -82,6 +82,8 @@ New project chats started in the composer get a separate Git worktree and a loca
 
 The chat’s Files, Diff and Project shell use its worktree. The project overview still shows the original folder. A side chat shares its parent's worktree. Return to the same chat to continue after restarting Chaathans. Review before applying sends approved edits to the chat’s worktree.
 
+Switching to a different checkout closes the embedded project shell and can stop commands running there. Use **Open in Terminal** for a shell that stays open when you switch checkouts.
+
 In **Project settings → Agents**, set **New chat checkout** to **Shared project folder** to work with local changes. This affects future chats. Existing and imported chats keep their locations. Plain folders and repositories without a first commit use the project folder. GitHub watch follow-ups retain their verified PR checkouts.
 
 Git worktrees share repository metadata. A new chat creates a local branch without pushing it. Archiving or deleting a chat retains the branch and files. Use `git worktree list` to find them. After saving your work and finishing any side chats, you can remove a clean worktree with `git worktree remove <path>`. A missing worktree or a changed branch blocks further runs in that chat.
