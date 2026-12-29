@@ -554,9 +554,18 @@ class Connection:
                         output = redact_terminal_output(original, session, self.credentials, self._terminal_prefixes)
                         if output is not None:
                             name, data = output
-                            # The final status can have null or absent metadata.
-                            meta = shown.get("_meta") or {}
-                            shown["_meta"] = {**meta, name: {**(meta.get(name) or {}), "data": data}}
+                            if name == "rawOutput":
+                                # Keep the exit metadata and the same plain text
+                                # projection as the terminal observer.
+                                raw = shown.get(name)
+                                if isinstance(raw, dict):
+                                    codes = {k: raw[k] for k in ("exitCode", "exit_code") if k in raw}
+                                    shown[name] = {**codes, "stdout": data}
+                                else:
+                                    shown[name] = data
+                            else:
+                                meta = shown.get("_meta") or {}
+                                shown["_meta"] = {**meta, name: {**(meta.get(name) or {}), "data": data}}
                     if (isinstance(raw_id, str) and isinstance(shown, dict)
                             and shown.get("toolCallId") != raw_id):
                         target = RedactedTool(shown if update else msg["params"])

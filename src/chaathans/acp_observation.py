@@ -30,17 +30,19 @@ def text_result(value):
         if value.get("type") == "text" and isinstance(value.get("text"), str):
             return value["text"]
         parts = [value[k] for k in ("stdout", "stderr") if isinstance(value.get(k), str)]
+        if len(parts) == 1:
+            return parts[0]
         if parts:
             return "\n".join(parts)
     return None
 
 
 class TerminalChunk(str):
-    """An append frame already processed by the transport's stream redactor."""
+    """Terminal text already processed by the transport's stream redactor."""
 
 
 def redact_terminal_output(original, session_id, credentials, prefixes):
-    """Scrub append-only terminal data before the first observable frame."""
+    """Scrub appends and replacement snapshots before the first observable frame."""
     if not isinstance(original.get("toolCallId"), str):
         return
     call = (session_id if isinstance(session_id, str) else None, original["toolCallId"])
@@ -49,18 +51,26 @@ def redact_terminal_output(original, session_id, credentials, prefixes):
         return
     field = "terminal_output_delta" if meta.get("terminal_output_delta") else "terminal_output"
     delta = meta.get(field) or {}
-    final = bool(meta.get("terminal_exit")) or original.get("status") in ("completed", "failed")
     chunk = delta.get("data") if isinstance(delta, dict) else None
+    raw = original.get("rawOutput")
+    inputs = original.get("rawInput")
+    # A tool can send its only terminal marker before a plain rawOutput.
+    if (original.get("kind") == "execute" or isinstance(inputs, dict) and inputs.get("command")
+            or meta.get("terminal_info") or meta.get("terminal_exit") or isinstance(chunk, str)
+            or isinstance(raw, dict) and ("exitCode" in raw or "exit_code" in raw)):
+        prefixes.setdefault(call, ("", 0))
     if not isinstance(chunk, str):
-        if call in prefixes and text_result(original.get("rawOutput")):
-            # A complete snapshot replaces the stream.
-            prefixes.pop(call, None)
-        if not final or call not in prefixes:
+        chunk = text_result(raw) if call in prefixes else None
+        if not chunk:
+            # Even after status or exit, the adapter may append more output.
+            # An ambiguous suffix stays private until a later frame decides it.
             return
-        chunk = ""
+        field = "rawOutput"
+        prefixes[call] = ("", 0)
     # Work from wire text. A shorter credential already replaced by the
     # per-frame scrubber could otherwise hide a longer, split match.
-    prefix, covered = prefixes.pop(call, ("", 0))
+    prefix, covered = prefixes[call]
+    prefixes[call] = ("", 0)
     text = prefix + chunk
     parts = []
     for start, char in enumerate(text):
@@ -71,7 +81,7 @@ def redact_terminal_output(original, session_id, credentials, prefixes):
                 continue
             if text.startswith(secret, start):
                 end = max(end, start + len(secret))
-            elif not final and start + len(secret) > len(text) and secret.startswith(text[start:]):
+            elif start + len(secret) > len(text) and secret.startswith(text[start:]):
                 hold = True
         if end > start:
             if start >= covered:
@@ -149,9 +159,13 @@ def observe_tool(update, session_id, terminals, *, credentials=()):
     # Both adapters append chunks. Standalone observers may receive
     # unfiltered frames, but never match against inserted markers again.
     chunk = delta.get("data")
-    if credentials and not isinstance(chunk, TerminalChunk):
+    if credentials and not isinstance(chunk, TerminalChunk) and not isinstance(output, TerminalChunk):
         cleaned = redact_terminal_output(update, session_id, credentials, terminal.setdefault("prefixes", {}))
-        chunk = cleaned[1] if cleaned else None
+        if cleaned and cleaned[0] == "rawOutput":
+            output = cleaned[1]
+            event["result"] = safe_message(output)
+        elif cleaned:
+            chunk = cleaned[1]
     if isinstance(chunk, str):
         prior = terminal["raw"]
         raw_text = prior + chunk
@@ -166,7 +180,7 @@ def observe_tool(update, session_id, terminals, *, credentials=()):
         event["result"] = safe_message(redacted)
         if len(raw_text) > OUTPUT_LIMIT:
             fields["truncated"] = True
-    elif output is not None and (output or not terminal["raw"]):
+    elif output is not None and (output or isinstance(output, TerminalChunk) or not terminal["raw"]):
         terminal["raw"] = output[-OUTPUT_LIMIT:]
         fields["output"] = SECRET.sub("[redacted]", output)[-OUTPUT_LIMIT:]
         fields["truncated"] = len(output) > OUTPUT_LIMIT

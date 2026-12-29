@@ -1967,7 +1967,7 @@ def test_terminal_events_never_publish_credential_prefixes(tmp_path, parts, expe
         events = [call.args[0] for call in session.emit.await_args_list]
         tools = [event for event in events if event["type"] == "tool"]
         assert len(tools) == len(parts) + 1
-        final = parts[0] if len(parts) == 1 else expected[-1]
+        final = expected[-1]
         shown = ""
         for event, visible in zip(tools, [*expected, final]):
             terminal = event["terminal"]
@@ -1976,6 +1976,45 @@ def test_terminal_events_never_publish_credential_prefixes(tmp_path, parts, expe
             assert event.get("result", shown) == visible
         if parts[0] not in ("null fix", "data fix"):
             assert events[-1]["content"] == "Exit code 0.\n" + final
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["terminal_output", "terminal_output_delta", "rawOutput", "snapshot"])
+@pytest.mark.parametrize("tail, expected", [("private!", "[redacted]!"), ("plain", "fixture-plain")])
+def test_late_terminal_output_after_completion(tmp_path, source, tail, expected):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {})
+        session.id = "s"
+        session.emit = AsyncMock()
+        stream = asyncio.StreamReader()
+        conn = session.conn = Connection(SimpleNamespace(stdout=stream), session.notify, None,
+                                          credential=("fixture-private", "redacted"))
+        conn._prompt_response = asyncio.get_running_loop().create_future()
+
+        def send(**fields):
+            update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", **fields}
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                                         "params": {"sessionId": "s", "update": update}}).encode() + b"\n")
+
+        send(sessionUpdate="tool_call", kind="execute")
+        if source in {"rawOutput", "snapshot"}:
+            send(rawOutput={"stdout": "sample fixture-", "exitCode": 0} if source == "rawOutput" else "sample fixture-")
+            send(status="completed", _meta={"terminal_exit": {"exit_code": 0}})
+        else:
+            send(status="completed", _meta={source: {"terminal_id": "term", "data": "sample fixture-"},
+                                              "terminal_exit": {"exit_code": 0}})
+        send(_meta={"terminal_output_delta": {"terminal_id": "term", "data": tail}})
+        stream.feed_eof()
+        await conn.reader
+        events = [call.args[0] for call in session.emit.await_args_list]
+        tools = [event for event in events if event["type"] == "tool"]
+        assert "fixture-" not in str(tools[:-1])
+        assert tools[-1]["result"] == "sample " + expected
+        assert [event["content"] for event in events if event["type"] == "evidence"] == [
+            "Exit code 0.\nsample ", "Exit code 0.\nsample " + expected,
+        ]
+        assert "fixture-private" not in str(events)
 
     asyncio.run(run())
 

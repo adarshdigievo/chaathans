@@ -1869,7 +1869,20 @@ class Session:
         if update.get("status") is not None:
             last["outcome"] = update["status"]
         changes = {key: hash(event[key]) for key in ("input", "result", "status") if key in event}
-        if not last or any(last.get(key) != value for key, value in changes.items()) or (event.get("terminal") or {}).get("output_delta"):
+        terminal = event.get("terminal", {})
+        appended = terminal.get("output_delta")
+        if "output" in terminal:
+            # The plain result is only a preview. A redacted append can
+            # replace the displayed transcript, even with an identical tail
+            # once the output window is full.
+            changes["output"] = hash(terminal["output"])
+            meta = update.get("_meta")
+            if isinstance(meta, dict):
+                delta = meta.get("terminal_output_delta") or meta.get("terminal_output") or {}
+                appended = isinstance(delta.get("data"), str) and delta["data"]
+        elif appended:
+            last.pop("output", None)
+        if not last or appended or any(last.get(key) != value for key, value in changes.items()):
             self.record_progress()
         last.update(changes, seen=True)
         for image in tool_images(update):

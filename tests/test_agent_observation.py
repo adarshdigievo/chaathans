@@ -93,15 +93,41 @@ def test_standalone_terminal_scrubs_overlapping_credentials_and_flushes_each_cal
         meta = {"terminal_output": {"terminal_id": identifier, "data": text}} if text is not None else None
         event, _ = observe_tool({"toolCallId": identifier, "_meta": meta, **kwargs}, "s", state,
                                 credentials=("left-mid", "mid-right", "redacted"))
-        return event["result"]
+        return event.get("result")
 
     assert record("one", "A left-") == "A "
     assert record("two", "B left-") == "B "
     assert record("one", "mid") == "A [redacted]"
-    assert record("two", status="completed") == "B left-"
+    assert record("two", status="completed") is None
+    assert record("two", "ok") == "B left-ok"
     assert record("one", "-right!") == "A [redacted]!"
     assert record("one", " ok") == "A [redacted]! ok"
     assert record("three", "C left-") == "C "
-    assert record("three", status="failed", rawOutput={"exitCode": 1}) == "C left-"
+    assert record("three", status="failed", rawOutput={"exitCode": 1}) is None
+    assert record("three", "safe") == "C left-safe"
     assert record("four", "D left-") == "D "
     assert record("four", status="completed", rawOutput={"stdout": "snapshot"}) == "snapshot"
+
+
+def test_late_terminal_data_can_complete_a_credential_even_after_exit():
+    secret = "fixture-private"
+    for snapshot in (False, True):
+        for split in range(1, len(secret)):
+            terms = {}
+            def send(**fields):
+                return observe_tool({"toolCallId": "x", **fields}, "s", terms, credentials=(secret, "redacted"))
+
+            meta = {"terminal_exit": {"terminal_id": "x", "exit_code": 0}}
+            first = "ok " + secret[:split]
+            if snapshot:
+                source = {"rawOutput": {"stdout": first, "exitCode": 0}}
+            else:
+                meta["terminal_output"] = {"terminal_id": "x", "data": first}
+                source = {}
+            initial, proof = send(kind="execute", status="completed", _meta=meta, **source)
+            assert initial["result"] == "ok "
+            assert proof["content"] == "Exit code 0.\nok "
+            late, proof = send(_meta={"terminal_output_delta": {"terminal_id": "x", "data": secret[split:] + "!"}})
+            assert late["result"] == "ok [redacted]!"
+            assert proof["content"] == "Exit code 0.\nok [redacted]!"
+            assert secret not in str((initial, late, proof))
