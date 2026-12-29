@@ -250,6 +250,9 @@ class Connection:
         self._wire_session = self._local_session = None
         self._private_calls = {}
         self._terminal_prefixes = {}
+        self._previous_private_calls = {}
+        self._previous_prefixes = {}
+        self.output_target = None
         self.prompt_number = 0
         self._prompt_response = None
         self.serving = set()
@@ -510,8 +513,8 @@ class Connection:
                 # Buffered completions still need the preceding prompt's
                 # opaque IDs. Rotate them before the first new frame.
                 if self._frames_read == self._before_prompt + 1:
-                    self._private_calls.clear()
-                    self._terminal_prefixes.clear()
+                    self._previous_private_calls, self._private_calls = self._private_calls, {}
+                    self._previous_prefixes, self._terminal_prefixes = self._terminal_prefixes, {}
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or (self.versioned and msg.get("jsonrpc") != "2.0"):
                     raise AgentError("The provider returned an invalid ACP message.")
@@ -548,13 +551,35 @@ class Connection:
                     original = params.get(field)
                     shown = msg["params"].get(field)
                     raw_id = original.get("toolCallId") if isinstance(original, dict) else None
+                    if (isinstance(raw_id, str) and isinstance(shown, dict)
+                            and shown.get("toolCallId") != raw_id):
+                        target = RedactedTool(shown if update else msg["params"])
+                        target.approval_key = self._private_calls.setdefault(
+                            raw_id, self._previous_private_calls.get(raw_id, object())
+                        )
+                        if update:
+                            msg["params"]["update"] = shown = target
+                        else:
+                            msg["params"] = target
                     if (update and self.credentials and isinstance(shown, dict)
                             and shown.get("sessionUpdate") in ("tool_call", "tool_call_update")):
                         from .acp_observation import redact_terminal_output
                         # Before session/new replies, notifications for several
                         # sessions can share a connection and a tool ID.
                         session = self._wire_session if routing else params.get("sessionId")
-                        output = redact_terminal_output(original, session, self.credentials, self._terminal_prefixes)
+                        prefixes = self._terminal_prefixes
+                        if (self.output_target and self._frames_read > self._before_prompt
+                                and shown.get("sessionUpdate") == "tool_call_update"):
+                            # Route before changing either command's held
+                            # credential prefix. Ambiguous output affects neither.
+                            target = self.output_target(shown)
+                            if target is None:
+                                # The session must still check for an explicit
+                                # change to a pending permission on this frame.
+                                prefixes = {}
+                            elif target == "previous":
+                                prefixes = self._previous_prefixes
+                        output = redact_terminal_output(original, session, self.credentials, prefixes)
                         if output is not None:
                             name, data = output
                             if name == "rawOutput":
@@ -569,14 +594,6 @@ class Connection:
                             else:
                                 meta = shown.get("_meta") or {}
                                 shown["_meta"] = {**meta, name: {**(meta.get(name) or {}), "data": data}}
-                    if (isinstance(raw_id, str) and isinstance(shown, dict)
-                            and shown.get("toolCallId") != raw_id):
-                        target = RedactedTool(shown if update else msg["params"])
-                        target.approval_key = self._private_calls.setdefault(raw_id, object())
-                        if update:
-                            msg["params"]["update"] = target
-                        else:
-                            msg["params"] = target
                 if routing:
                     msg["params"]["sessionId"] = self._local_session if matches else None
                 if (isinstance(created, dict) and isinstance(created.get("sessionId"), str)

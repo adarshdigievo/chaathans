@@ -2112,6 +2112,57 @@ def test_reused_id_cannot_inherit_a_delayed_update(tmp_path, provider, previous)
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("worker", [True, False], ids=["worker", "owner"])
+@pytest.mark.parametrize("fresh", [False, True], ids=["request_only", "with_notification"])
+@pytest.mark.parametrize("kind, valid, invalid", [
+    ("read", {"path": "notes"}, [{"path": " "}, {"path": False}]),
+    ("execute", {"command": "echo local"}, [{"command": " "}, {"command": False}]),
+    ("edit", {"fileName": "notes", "diff": "+blue"}, [
+        {"fileName": "notes"}, {"diff": "+blue"}, {"fileName": "notes", "diff": False},
+    ]),
+    ("fetch", {"url": "https://example.invalid/"}, [{"url": ""}, {"url": False}]),
+])
+def test_copilot_reused_id_needs_the_native_action_input(tmp_path, worker, fresh, kind, valid, invalid):
+    async def run():
+        session = Session("copilot", tmp_path, tmp_path, False, worker, {"native_owner_tools": not worker})
+        session.id, session.work = "s", tmp_path
+        session.worker = object() if worker else None
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"toolCallId": "t", "kind": kind, "title": "Inspect"}
+
+        async def approve(raw):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {**call, "rawInput": raw},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        async def request(method, params, *, timeout):
+            session.conn.prompt_number += 1
+            if session.conn.prompt_number == 1 or fresh:
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call", **call, "rawInput": valid,
+                }})
+            if session.conn.prompt_number == 2:
+                for raw in ({"unrelated": "value"}, "text", ["value"], *invalid):
+                    assert (await approve(raw))["outcome"]["outcome"] == "cancelled"
+                session.ask.assert_not_awaited()
+                grant = await approve(valid)
+                assert grant.still_allowed()
+                if not worker:
+                    assert json.loads(session.ask.await_args.args[0]["tool"]["input"]) == valid
+                assert (await approve(invalid[0]))["outcome"]["outcome"] == "cancelled"
+                assert not grant.still_allowed()
+                assert session.ask.await_count == (0 if worker else 1)
+            return {"stopReason": "end_turn"}
+
+        session.conn = SimpleNamespace(request=request, prompt_open=True, prompt_number=0)
+        await session.request_prompt([])
+        await session.request_prompt([])
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("delivery", ["normal", "buffered", "statusless"])
 @pytest.mark.parametrize("call_id", ["t", "fixture-private"])
 def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, delivery, call_id):
@@ -2205,6 +2256,138 @@ def test_reused_tool_id_keeps_activity_and_command_results_separate(tmp_path, de
             assert "fixture-private" not in str(events)
         finally:
             retry.set()
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("output", ["snapshot", "split", "private_id"])
+@pytest.mark.parametrize("delivery", ["before", "terminal", "command", "ambiguous", "conflict"])
+def test_retry_output_belongs_to_the_command_that_started_it(tmp_path, delivery, output):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work = "s", tmp_path
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        stream = asyncio.StreamReader()
+        outcomes = []
+        call_id = "fixture-private" if output == "private_id" else "t"
+
+        def tool(event_type, **fields):
+            return {"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": event_type, "toolCallId": call_id, **fields,
+            }}}
+
+        def start(name):
+            meta = {"terminal_info": {"terminal_id": name}}
+            if output != "snapshot":
+                meta["terminal_output"] = {"data": name + " fixture-"}
+            return tool("tool_call", kind="execute", name="Bash", status="in_progress",
+                        rawInput={"command": name}, _meta=meta)
+
+        def finish(code, terminal=None, command=None):
+            fields = {"rawInput": {"command": command}} if command else {}
+            meta = {}
+            if output != "snapshot":
+                meta.update(terminal_output_delta={"data": "private!"}, terminal_exit={"exit_code": code})
+            else:
+                fields["rawOutput"] = {"stdout": "first" if code else "second", "exitCode": code}
+            if terminal:
+                meta["terminal_info"] = {"terminal_id": terminal}
+            return tool("tool_call_update", status="failed" if code else "completed", _meta=meta, **fields)
+
+        def write(data):
+            msg = json.loads(data)
+            if msg["id"] == 1:
+                frames = [start("first"), {"id": 1, "result": {}}]
+            elif msg["id"] == 2:
+                late = finish(7, "first" if delivery in ("terminal", "conflict") else None,
+                              "first" if delivery == "command" else "second" if delivery == "conflict" else None)
+                frames = [late, start("second")] if delivery == "before" else [start("second"), late]
+                frames.append({"method": "session/request_permission", "id": 91, "params": {
+                    "sessionId": "s", "toolCall": {"toolCallId": call_id, "kind": "execute",
+                                                   "name": "Bash", "rawInput": {"command": "second"}},
+                    "options": [{"kind": "allow_once", "optionId": "ok"}],
+                }})
+            else:
+                assert msg["id"] == 91
+                outcomes.append(msg["result"]["outcome"]["outcome"])
+                frames = [finish(0, "second"), {"id": 2, "result": {}}]
+            stream.feed_data(b"".join(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n" for frame in frames))
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        credential = "fixture-private" if output != "snapshot" else None
+        conn = session.conn = Connection(proc, session.notify, session.handle, credential=credential)
+        try:
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            assert outcomes == ["cancelled" if output == "private_id" else "selected"]
+            events = [call.args[0] for call in session.emit.await_args_list]
+            starts = {e["terminal"]["command"]: e["id"] for e in events if e.get("status") == "in_progress"}
+            checks = [(e["tool_call_id"], e["content"]) for e in events if e["type"] == "evidence"]
+            suffix = " [redacted]!" if output != "snapshot" else ""
+            expected = [(starts["second"], "Exit code 0.\nsecond" + suffix)]
+            if delivery not in ("ambiguous", "conflict"):
+                expected.insert(0, (starts["first"], "Exit code 7.\nfirst" + suffix))
+            assert checks == expected
+            assert [e.get("status") for e in events if e.get("id") == starts["second"]] == ["in_progress", "completed"]
+            assert "fixture-" not in str(events) and "private!" not in str(events)
+        finally:
+            stream.feed_eof()
+            await conn.reader
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["current", "previous", "ambiguous", "changed"])
+def test_retry_output_cannot_hide_a_changed_pending_command(tmp_path, source):
+    async def run():
+        session = Session("claude", tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.id, session.work = "s", tmp_path
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        stream = asyncio.StreamReader()
+        call = {"toolCallId": "t", "kind": "execute", "name": "Bash"}
+        grants = []
+
+        async def emit(event):
+            if event.get("terminal", {}).get("command") == "new" and not grants:
+                grant = await session.handle_request("session/request_permission", {
+                    "sessionId": "s", "toolCall": {**call, "rawInput": {"command": "new"}},
+                    "options": [{"kind": "allow_once", "optionId": "ok"}],
+                })
+                assert grant.still_allowed()
+                grants.append(grant)
+
+        def send(**frame):
+            stream.feed_data(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n")
+
+        def write(data):
+            number = json.loads(data)["id"]
+            command = "old" if number == 1 else "new"
+            send(method="session/update", params={"sessionId": "s", "update": {
+                "sessionUpdate": "tool_call", **call, "rawInput": {"command": command},
+                "_meta": {"terminal_info": {"terminal_id": command}},
+            }})
+            if number == 2:
+                update = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
+                          "rawOutput": {"stdout": "done", "exitCode": 0}}
+                if source != "ambiguous":
+                    update["_meta"] = {"terminal_info": {"terminal_id": "old" if source == "previous" else "new"}}
+                if source == "changed":
+                    update["rawInput"] = {"command": "different"}
+                send(method="session/update", params={"sessionId": "s", "update": update})
+            send(id=number, result={})
+
+        session.emit = emit
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        conn = session.conn = Connection(proc, session.notify, session.handle, credential="fixture-private")
+        try:
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            await asyncio.wait_for(session.request_prompt([]), 2)
+            grant, = grants
+            assert grant.still_allowed() == (source in ("ambiguous", "previous"))
+        finally:
             stream.feed_eof()
             await conn.reader
 

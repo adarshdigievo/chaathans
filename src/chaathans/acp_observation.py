@@ -63,6 +63,38 @@ def _terminal_reference(content):
                     return identifier
 
 
+def retry_output_target(update, previous, current):
+    """Match late output without relying on a tool ID shared by two commands."""
+    meta = _record(update.get("_meta"))
+    fields = ("terminal_info", "terminal_output", "terminal_output_delta", "terminal_exit")
+    if (update.get("status") not in ("completed", "failed") and update.get("rawOutput") is None
+            and not any(_record(meta.get(key)) for key in fields[1:])):
+        return "current"
+    commands = {"previous": previous}
+    if current is not None:
+        commands["current"] = current
+    # A command or terminal ID must identify the same call as every other
+    # supplied marker. An unmarked completion cannot choose between two
+    # running commands, even if one of them started more recently.
+    markers = [("id", _record(meta.get(key)).get("terminal_id")) for key in fields]
+    markers.append(("id", _terminal_reference(update.get("content"))))
+    command = _record(update.get("rawInput")).get("command")
+    markers.append(("command", json.dumps(command, ensure_ascii=False) if isinstance(command, list) else command))
+    possible = set(commands)
+    for field, value in markers:
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value or "[redacted]" in value:
+            return None
+        matches = {name for name, state in commands.items() if state.get(field) == value}
+        possible &= matches or {name for name, state in commands.items() if not state.get(field)}
+    if len(possible) == 1:
+        return possible.pop()
+    if "current" in possible and previous.get("exited"):
+        return "current"
+    return None
+
+
 def redact_terminal_output(original, session_id, credentials, prefixes):
     """Scrub appends and replacement snapshots before the first observable frame."""
     if not isinstance(original.get("toolCallId"), str):
@@ -165,7 +197,7 @@ def observe_tool(update, session_id, terminals, *, credentials=()):
         terminal["execution"] = True
     fields = {}
     if identity:
-        fields["id"] = safe_message(identity)
+        terminal["id"] = fields["id"] = safe_message(identity)
     if info or reference or exit_info or command or update.get("kind") == "execute":
         fields["display"] = True
     if isinstance(command, (str, list)) and command:

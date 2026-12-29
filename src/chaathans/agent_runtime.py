@@ -24,7 +24,7 @@ from .browser_evidence import prompt_blocks
 from .chat_files import blocks as file_blocks
 from .codex_catalog import codex_catalog_preview as codex_catalog_preview
 from .native_sessions import claude_history, list_native_sessions as list_native_sessions, load_native_session as load_native_session
-from .acp_observation import codex_setup_notice, observe_tool, terminal_output_field
+from .acp_observation import codex_setup_notice, observe_tool, retry_output_target, terminal_output_field
 from .acp_transport import (
     AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
     PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool,
@@ -1066,19 +1066,28 @@ def permission_fields(call, known_server=None, *, initial=False):
     return values
 
 
-def complete_reused_action(requested, tracked):
+def complete_reused_action(provider, requested, tracked):
     """A reused ID needs a self-contained permission request, even for a worker."""
     kind = requested.get("kind")
     if not isinstance(kind, str) or not kind.strip():
         return False
     patch = requested.get("content")
+    raw = requested.get("rawInput")
+    # A request can be the first frame for this ID in the new prompt.
+    # In that case there are no observed input keys to check. Require the
+    # actual native arguments before an isolated worker or owner can grant it.
+    if provider == "copilot" and not (kind == "edit" and patch and raw is None):
+        fields = {"read": ("path",), "execute": ("command",), "edit": ("fileName", "diff"), "fetch": ("url",)}
+        for field in fields.get(kind, ()):
+            value = raw.get(field) if isinstance(raw, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                return False
     if kind == "edit" and (patch or tracked.get("_needs_diff")):
         return bool(patch) and all(
             isinstance(item, dict) and item.get("type") == "diff"
             and isinstance(item.get("path"), str) and item["path"].strip()
             and isinstance(item.get("newText"), str) for item in patch
         )
-    raw = requested.get("rawInput")
     if isinstance(raw, dict):
         return bool(raw) and all(raw.get(key) is not None for key in tracked.get("_input_keys", ()))
     if tracked.get("_input_keys"):
@@ -1635,6 +1644,8 @@ class Session:
         self.previous_tool_ids.update(key for key in self.permission_evidence if isinstance(key, str))
         self.tool_calls.clear()
         self.permission_evidence.clear()
+        if isinstance(self.conn, Connection):
+            self.conn.output_target = self.output_target
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
@@ -1650,6 +1661,15 @@ class Session:
 
     def reused_tool_id(self, key):
         return key in self.previous_tool_ids or key in getattr(self.conn, "buffered_tool_ids", ())
+
+    def output_target(self, update):
+        prompt = getattr(self.conn, "prompt_number", 0)
+        key = getattr(update, "approval_key", update.get("toolCallId"))
+        previous = self.terminals.get(self.activity_ids.get((prompt - 1, key)))
+        if previous is None:
+            return "current"
+        current = self.terminals.get(self.activity_ids.get((prompt, key)))
+        return retry_output_target(update, previous, current)
 
     async def notify(self, method, params):
         if method != "session/update":
@@ -1679,6 +1699,26 @@ class Session:
             return
         if not self.id or incoming != self.id:
             return
+        if kind == "tool_call_update" and not isinstance(update, LateToolStatus):
+            target = self.output_target(update)
+            if target is None:
+                # The result cannot be attributed to either command. Explicit
+                # changes may still withdraw a pending choice, but must never
+                # populate the retry's permission cache or Activity.
+                key = getattr(update, "approval_key", update.get("toolCallId"))
+                pending = self.permission_evidence.get(key, {}).get("_guards")
+                if pending:
+                    changes = permission_fields({k: v for k, v in update.items()
+                                                 if v is not None or k not in ("title", "kind", "name")})
+                    if isinstance(update.get("content"), list) and any(
+                        isinstance(c, dict) and c.get("type") == "diff" for c in update["content"]
+                    ):
+                        changes["content"] = update["content"]
+                    for recheck in tuple(pending):
+                        recheck(uncertain=changes)
+                return
+            if target == "previous":
+                update = LateToolStatus(update)
         if kind in ("tool_call", "tool_call_update") and (
             isinstance(update, LateToolStatus) or self.conn is not None and not self.conn.prompt_open
         ):
@@ -2104,7 +2144,7 @@ class Session:
             tracked["_edit_paths"] = paths
         if stale.difference(requested):
             return denied
-        if self.reused_tool_id(tool_id) and not complete_reused_action(requested, tracked):
+        if self.reused_tool_id(tool_id) and not complete_reused_action(self.provider, requested, tracked):
             return denied
         owner = self.ask
 
@@ -2123,11 +2163,15 @@ class Session:
         withdrawn = False
         dialog = None
 
-        def still_allowed(replacement=None, replacement_patch=None):
+        def still_allowed(replacement=None, replacement_patch=None, *, uncertain=None):
             nonlocal withdrawn
             changed = replacement is not None and (
                 replacement != expected or (automatic_patch and replacement_patch != patch_content)
             )
+            if uncertain is not None:
+                changed = uncertain.get("conflicting_identity") or any(
+                    k in uncertain and snapshot(uncertain[k]) != expected[k] for k in fields
+                )
             if not withdrawn and (changed or not matches_evidence()):
                 withdrawn = True
                 if dialog is not None and dialog is not asyncio.current_task():
