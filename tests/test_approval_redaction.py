@@ -626,7 +626,7 @@ def test_permission_preserves_identity_and_withdraws_pending_dialog(tmp_path, ca
         if provider == "codex":
             preview = [{"type": "diff", "path": "notes", "newText": "shown"}]
             call.update(kind="edit")
-            await notify(content=preview)
+            await notify(sessionUpdate="tool_call", kind="edit", title="Inspect", content=preview)
         if case in {"cached_mcp_codex", "cached_mcp_codex_reset"}:
             await notify(_meta={"is_mcp_tool_call": True})
             if case == "cached_mcp_codex_reset":
@@ -842,9 +842,9 @@ def test_codex_mcp_title_is_bound_to_the_call(tmp_path, background, change):
         session.emit = AsyncMock()
         session.ask = AsyncMock(return_value={"option": "ok"})
 
-        async def notify(title):
+        async def notify(title, event="tool_call_update"):
             await session.notify("session/update", {"sessionId": "s", "update": {
-                "sessionUpdate": "tool_call_update", "toolCallId": "t", "title": title,
+                "sessionUpdate": event, "toolCallId": "t", "title": title,
                 "rawInput": {"path": "notes"}, "_meta": {"is_mcp_tool_call": True},
             }})
 
@@ -857,7 +857,7 @@ def test_codex_mcp_title_is_bound_to_the_call(tmp_path, background, change):
             earlier = await session.handle_request("session/request_permission", first)
             session.ask.reset_mock()
         else:
-            await notify(write if change in {"request", "update"} else read)
+            await notify(write if change in {"request", "update"} else read, "tool_call")
             if change == "restored":
                 await notify(write)
             if change in {"update", "restored"}:
@@ -1572,6 +1572,13 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
                     await session.notify("session/update", {"sessionId": "s", "update": {
                         "sessionUpdate": "tool_call", "toolCallId": "reused", "kind": "read",
                     }})
+            else:
+                # The retry is already open when a progress update from the
+                # previous prompt arrives. It must not restore cached inputs.
+                await session.notify("session/update", {"sessionId": "s", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "cached", "kind": "read",
+                    "rawInput": {"path": "."}, "status": "in_progress",
+                }})
             replies.append((await read("cached"), await read("finished", rawInput={"path": "."}),
                             await read("reused", rawInput={"path": "."})))
             return {"stopReason": "end_turn"}
@@ -1579,6 +1586,52 @@ def test_followup_prompt_requires_fresh_permission_evidence(tmp_path, review):
         session.conn = SimpleNamespace(request=request, prompt_open=True)
         await session.turn("Report", None, None, AsyncMock(), None, None, False, scheduled_report=not review)
         assert replies == [("selected", "cancelled", "cancelled"), ("cancelled", "selected", "selected")]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["inline", "later_call"])
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_unmatched_tool_update_can_withdraw_but_not_supply_an_approval(tmp_path, provider, fresh):
+    async def run():
+        session = Session(provider, tmp_path, tmp_path, False, False, {"native_owner_tools": True})
+        session.work = tmp_path
+        session.id = "s"
+        session.emit = AsyncMock()
+        session.ask = AsyncMock(return_value={"option": "ok"})
+        call = {"toolCallId": "t", "title": "Write file", "kind": "edit"}
+
+        def evidence(text):
+            if provider == "claude":
+                return {"rawInput": {"file_path": "notes", "content": text}}
+            return {"content": [{"type": "diff", "path": "notes", "newText": text}]}
+
+        async def notify(event="tool_call_update", **fields):
+            await session.notify("session/update", {"sessionId": "s", "update": {
+                "sessionUpdate": event, "toolCallId": "t", **fields,
+            }})
+
+        async def request(**fields):
+            return await session.handle_request("session/request_permission", {
+                "sessionId": "s", "toolCall": {**call, **fields},
+                "options": [{"kind": "allow_once", "optionId": "ok"}],
+            })
+
+        await notify(**evidence("stale"))
+        assert (await request())["outcome"]["outcome"] == "cancelled"
+        session.ask.assert_not_awaited()
+        if fresh:
+            await notify("tool_call", **call)
+            assert (await request())["outcome"]["outcome"] == "cancelled"
+            await notify(**evidence("current"))
+            grant = await request()
+        else:
+            grant = await request(**evidence("current"))
+        assert grant.still_allowed()
+        shown = session.ask.await_args.args[0]["tool"]["input"]
+        assert "current" in shown and "stale" not in shown
+        await notify(**evidence("different"))
+        assert not grant.still_allowed()
 
     asyncio.run(run())
 

@@ -1761,10 +1761,12 @@ class Session:
             # Scheduled and review sessions can grant permission without owner
             # tools. Revalidate their evidence under the same rules as live chats.
             evidence = self.permission_evidence.setdefault(tool_key, {})
-            # Only tool_call_update may continue a known call. A fresh
-            # tool_call makes its ID ambiguous for the rest of this prompt.
-            if kind == "tool_call" and "_versions" in evidence:
-                evidence["_reused_id"] = True
+            # An update can arrive from a previous prompt. It may veto a
+            # decision, but only tool_call starts a call in this prompt.
+            if kind == "tool_call":
+                if evidence.get("_started"):
+                    evidence["_reused_id"] = True
+                evidence["_started"] = True
             if update.get("status") in ("completed", "failed"):
                 evidence["_terminal"] = True
             # In a progress update, nullable ACP fields can mean unchanged.
@@ -1796,9 +1798,9 @@ class Session:
                 evidence.pop("_patch_withdrawn", None)
             # Observing a field for revocation must never make it available
             # as an implicit input to a previously ineligible permission.
-            if self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
+            if evidence.get("_started") and (self.maintainer_experiment or self.provider in {"antigravity", "copilot"} or any(
                 self.extensions.get(key) for key in ("native_owner_tools", "mcp_servers", "native_shell", "permission_mode", "review_edits")
-            ):
+            )):
                 details = self.tool_calls.setdefault(tool_key, {})
                 details.update(values)
                 if "content" in values:
