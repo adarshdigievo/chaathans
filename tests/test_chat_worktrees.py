@@ -208,6 +208,37 @@ def test_wrong_branch_blocks_run_and_inspection_without_fallback(repo, tmp_path)
         assert http.get(files, params=params).is_success
 
 
+@pytest.mark.parametrize("provider", ["test", "claude"])
+def test_branch_changed_during_snapshot_blocks_dispatch(repo, tmp_path, monkeypatch, provider):
+    from chaathans import acp_workspace
+    from test_chat_permission_modes import Agents
+
+    runtime = Runtime() if provider == "test" else Agents()
+    with client(tmp_path / "store", runtime) as http:
+        project = post(http, "/projects", {"path": str(repo)})
+        chat = post(http, "/chats", {"project_id": project["id"], "provider": provider})
+        work = Path(chat["worktree"]["path"])
+        original = acp_workspace.snapshot
+
+        def snapshot(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            if not kwargs.get("review"):
+                git(work, "switch", "-c", "other-task")
+            return result
+
+        monkeypatch.setattr(acp_workspace, "snapshot", snapshot)
+        run = post(http, f"/chats/{chat['id']}/messages", {"content": "write example"})["run"]
+
+        def finished():
+            current = http.get("/api/runs/" + run["id"]).json()
+            return current if current["status"] in {"completed", "failed", "blocked"} else None
+
+        result = eventually(finished)
+        assert git(work, "branch", "--show-current") == "other-task"
+        assert result["status"] == "blocked" and chat["worktree"]["branch"] in result["summary"]
+        assert not runtime.calls and not (work / "example.py").exists()
+
+
 def test_branch_may_advance_but_cannot_disappear(repo, tmp_path):
     with client(tmp_path / "store", Runtime()) as http:
         project = post(http, "/projects", {"path": str(repo)})
@@ -643,6 +674,59 @@ def test_retained_preview_rechecks_worktree_before_start_and_restore(repo, tmp_p
             store.close()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("phase", ["resolve", "snapshot", "startup"])
+def test_full_access_rechecks_policy_while_preparing_worktree(repo, tmp_path, monkeypatch, phase):
+    import asyncio
+    from chaathans import acp_workspace, chat_worktrees
+    from test_chat_permission_modes import Agents
+
+    runtime = Agents()
+    with client(tmp_path / "store", runtime) as http:
+        store = http.app.state.host.store
+        project = post(http, "/projects", {"path": str(repo)})
+        http.patch("/api/projects/" + project["id"], json={"file_edits": "native"}).raise_for_status()
+        chat = post(http, "/chats", {"project_id": project["id"], "provider": "claude", "permission_mode": "full"})
+        original_checkout = chat_worktrees.for_chat
+        original_worker = asyncio.to_thread
+        original_agent = runtime.run_agent
+
+        def require_review():
+            store.update("project", project["id"], file_edits="review")
+
+        async def resolve(*args):
+            result = await original_checkout(*args)
+            if phase == "resolve":
+                require_review()
+            return result
+
+        async def worker(action, *args, **kwargs):
+            result = await original_worker(action, *args, **kwargs)
+            if phase == "snapshot" and action is acp_workspace.snapshot:
+                require_review()
+            return result
+
+        async def launch(*, before_prompt=None, **kwargs):
+            if phase == "startup":
+                require_review()
+            if before_prompt:
+                before_prompt()
+            return await original_agent(**kwargs)
+
+        monkeypatch.setattr(chat_worktrees, "for_chat", resolve)
+        monkeypatch.setattr(asyncio, "to_thread", worker)
+        monkeypatch.setattr(runtime, "run_agent", launch)
+        run = post(http, f"/chats/{chat['id']}/messages", {"content": "Read fixture"})["run"]
+
+        def finished():
+            result = store.get("run", run["id"])
+            return result if result["status"] in {"completed", "failed", "blocked"} else None
+
+        result = eventually(finished)
+        assert store.get("project", project["id"])["file_edits"] == "review"
+        assert result["status"] == "blocked" and "review" in result["summary"]
+        assert not runtime.calls
 
 
 def test_codex_permissions_follow_the_existing_chat_checkout(repo, tmp_path):

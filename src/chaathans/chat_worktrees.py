@@ -15,6 +15,15 @@ from .store import Problem
 _creation_locks = WeakValueDictionary()
 
 
+class CheckoutPolicyChanged(Exception):
+    """A native turn lost permission before sending its prompt."""
+
+
+def current_project(store, checkout):
+    """Keep the verified checkout path and refresh settings after Git yields."""
+    return {**store.get("project", checkout["id"]), "path": checkout["path"]}
+
+
 def _location(directory, token):
     return directory / project_inspect.CHAT_WORKTREES / token
 

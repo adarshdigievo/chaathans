@@ -397,6 +397,7 @@ class Host:
             from . import chat_worktrees
 
             project = await chat_worktrees.for_chat(self.store, project, chat["id"])
+            project = chat_worktrees.current_project(self.store, project)
         if current:
             permission_modes.validate(mode, provider, project, self.preferences())
         else:
@@ -1655,6 +1656,7 @@ class Host:
             from . import chat_worktrees
 
             permission_project = await chat_worktrees.for_chat(store, project, identifier)
+            permission_project = chat_worktrees.current_project(store, permission_project)
         with store.transaction():
             current = store.get("chat", identifier)
             if current.get("archived") or current.get("project_id") != chat.get("project_id"):
@@ -2039,6 +2041,8 @@ class Host:
                 ):
                     project = await chat_worktrees.for_chat(store, project, chat["id"])
                     run = store.update("run", identifier, worktree=chat["worktree"], touch=False)
+                if run.get("worktree") or run.get("pr_followup"):
+                    project = chat_worktrees.current_project(store, project)
             except Problem as exc:
                 self.finish(run, "blocked", str(exc))
                 return
@@ -2695,6 +2699,17 @@ class Host:
                     store.event(
                         identifier, {"type": "coverage", "text": f"Source snapshot unavailable: {exc}"}
                     )
+            # A branch can be reassigned while the source snapshot or other
+            # preparation runs. Check the saved binding for every provider.
+            if run.get("worktree") and not run.get("pr_followup"):
+                try:
+                    source = store.get("project", run["project_id"])
+                    checked = await chat_worktrees.for_chat(store, source, chat["id"])
+                    if checked["path"] != project["path"] or store.get("chat", chat["id"]).get("worktree") != run["worktree"]:
+                        raise Problem(409, "The chat checkout changed. Reopen the chat before sending.")
+                except Problem as exc:
+                    self.finish(run, "blocked", str(exc))
+                    return
             dispatch = custom_adapters.execute if registered else self.runtime.run_agent
             if registry_agent:
                 # Checkout validation and the source snapshot can yield to a
@@ -2757,14 +2772,25 @@ class Host:
                 if reason:
                     raise review_loop.Superseded(reason)
 
-            if revision:
-                authorize_revision()
+            def authorize_checkout():
+                current = store.get("project", run["project_id"])
+                if (current.get("file_edits") or self.preferences().get("file_edits")) == "review":
+                    raise chat_worktrees.CheckoutPolicyChanged("File edits now require review. Retry with the current settings.")
+
+            # The source snapshot and native agent startup can each yield to
+            # policy changes after this turn selected its checkout and tools.
+            before_prompt = authorize_revision if revision else None
+            if (owner_turn and not revision and not review_edits and (run.get("worktree") or run.get("pr_followup"))
+                    and (registry_agent or run["provider"] in agent_runtime.ADAPTERS)):
+                before_prompt = authorize_checkout
             try:
+                if before_prompt:
+                    before_prompt()
                 # A GitHub poll can complete during any of the preparation awaits.
                 if self.cancel_obsolete_feedback(run):
                     return
                 result = await dispatch(
-                    **({"before_prompt": authorize_revision} if revision else {}),
+                    **({"before_prompt": before_prompt} if before_prompt else {}),
                     **({"scheduled_report": True} if run.get("watch_kind") == "schedule" and not registered else {}),
                     **({"request_chat_title": True} if request_title else {}),
                     **({"defer_chat_title": True} if defer_title else {}),
@@ -2797,6 +2823,9 @@ class Host:
                         store.get("message", run["message_id"])["content"], run["native_command"]
                     )} if run.get("native_command") else {}),
                 )
+            except chat_worktrees.CheckoutPolicyChanged as exc:
+                self.finish(run, "blocked", str(exc))
+                return
             finally:
                 if review_decision:
                     for fragment in review_decision.flush():
