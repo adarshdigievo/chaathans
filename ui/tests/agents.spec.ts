@@ -2619,12 +2619,19 @@ test("GitHub updates offer to open a verified Mac disk image and keep a save opt
 
 test("GitHub updates wait for an explicit restart request and keep wrapped release links aligned", async ({page, workspace}, info) => {
   const url = "https://github.com/adarshdigievo/chaathans/pull/2";
+  await overlay(page, state => {
+    state.runs.push(
+      run({id:"watch", chat_id:"pending", origin:"watch", status:"waiting", question:{kind:"elicitation", message:"Which file?"}}),
+      run({id:"review", chat_id:"pending", origin:"review", status:"running", review_of:"writer", auto_review:true}),
+      run({id:"queued", chat_id:"pending", origin:"watch", status:"queued"}),
+    );
+  });
   await page.addInitScript(({url}) => {
     const state = {
       updateMode:"github", githubReleasePageOnly:false, githubUpdateId:"offer-2", automatic:true,
       version:"0.1.0", availableVersion:"0.2.0", status:"available", lastChecked:null,
       notes:"- Add optional interactive visuals to chat replies by @adarshdigievo in " + url,
-      message:"Chaathans will verify the update, wait for active work and back up your workspace before restarting.",
+      message:"Queued work and automatic reviews resume after restart. Unanswered questions stay saved.",
     };
     Object.assign(window, {chaathansDesktop:{
       platform:"win32",

@@ -430,7 +430,11 @@ for (const [platform, options, name] of [
     assert.deepEqual(f.calls, []);
     f.busy(true);
     assert.equal((await up.updateAndRestart(id)).status, 'waiting');
-    await up.tick({draining:true, drain_tasks:1});
+    await up.tick({draining:true, drain_tasks:1, drain_titles:['Permission needed in current chat']});
+    assert.match(up.state().message, /Permission needed in current chat/);
+    assert.doesNotMatch(up.state().message, /Running job/);
+    await up.tick({draining:true, drain_tasks:0, drain_titles:[]}, true);
+    assert.match(up.state().message, /Close open terminals/);
     assert.deepEqual(f.calls, ['download','drain:true']);
     f.busy(false);
     await up.tick({draining:true, drain_tasks:0});

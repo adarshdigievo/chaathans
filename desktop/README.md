@@ -85,7 +85,9 @@ For local packages with in-place GitHub updates, set `CHAATHANS_SPARKLE_PUBLIC_K
 
 Set `CHAATHANS_GITHUB_UPDATES=0` when running `npm run package --prefix desktop` or `npm run make --prefix desktop` to build without a feed. Development sessions keep checks off. Distributors using `CHAATHANS_PUBLIC_BUILD=1` can opt in with `CHAATHANS_GITHUB_UPDATES=1`. A signed channel takes precedence.
 
-Both channels wait for active work and open terminals before restarting. The service keeps queued jobs and pauses new dispatches. Cancel the pending update to resume dispatching immediately. Before installation, the main process checks the artifact digest again and asks the host for a private SQLite backup. macOS and Windows pass the verified local artifact to their native installers. A user-owned Linux AppImage installs the verified replacement atomically and keeps the previous executable with a `.previous` suffix.
+Both channels save unanswered questions and pause automatic independent reviews. After restart or cancellation, queued jobs and paused reviews can run again. A reviewer may start a fresh session with the same saved inputs. Questions stay open until you answer them. Finish any live permission prompts and close open terminals. Other active work finishes before restart.
+
+Before installation, the main process checks the artifact digest again and asks the host for a private SQLite backup. macOS and Windows pass the verified local artifact to their native installers. A user-owned Linux AppImage installs the verified replacement atomically and keeps the previous executable with a `.previous` suffix.
 
 ### Signed update channel
 

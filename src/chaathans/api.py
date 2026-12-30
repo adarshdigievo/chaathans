@@ -408,8 +408,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             raise Problem(403, "Only this desktop launch can prepare a service update.")
         if type(body.get("enabled")) is not bool:
             raise Problem(422, "Set enabled to true or false.")
-        host().draining = body["enabled"]
-        host().wake.set()
+        host().set_update_drain(body["enabled"])
         return host().drain_activity()
 
     @app.post("/api/desktop/update-backup")
@@ -514,6 +513,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         preferences = host().preferences()
         updates = host().agent_updates
         updates.check()
+        drain = host().drain_activity() if host().draining else None
         notifications = pending(db(), preferences)
         if notifications is not None and (reminder := tonight.evening_notice(db(), preferences, tonight.instant(now()))):
             notifications.append(reminder)
@@ -529,7 +529,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             "terminal_pending": host().desktop_terminal.next_request() is not None,
             "browser_pending": host().desktop_browser.next_request() is not None,
             "draining": host().draining,
-            "drain_tasks": host().drain_activity()["active_tasks"] if host().draining else active,
+            "drain_tasks": drain["active_tasks"] if drain else active,
+            "drain_titles": drain["active_titles"][:3] if drain else [],
         }
 
     @app.get("/api/project-picker/folders")
