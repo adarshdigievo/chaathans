@@ -56,9 +56,10 @@ async def stop_process_group(process):
 
 
 class AgentError(RuntimeError):
-    def __init__(self, message, *, code=None):
+    def __init__(self, message, *, code=None, rpc_rejection=False):
         super().__init__(message)
         self.code = code
+        self.rpc_rejection = rpc_rejection
 
 
 class AgentResponseError(AgentError):
@@ -739,7 +740,7 @@ class Connection:
                     err = msg["error"]
                     detail = err.get("message", "Unknown error")
                     result.set_exception(known_error or
-                                         AgentError(safe_message(detail), code=err.get("code")))
+                                         AgentError(safe_message(detail), code=err.get("code"), rpc_rejection=True))
                 else:
                     if result is self._prompt_response:
                         # Some adapters finish an asynchronous question's turn

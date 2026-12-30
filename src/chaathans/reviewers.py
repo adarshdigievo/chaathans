@@ -179,6 +179,13 @@ def finish_github_proposals(store, writer):
         store.update("approval", item["id"], status=status)
 
 
+def current_review(writer, review):
+    # An in-place schedule retry keeps the run ID but replaces the answer.
+    return not writer.get("owner_retried") or (
+        bool(writer.get("review_digest")) and review.get("review_digest") == writer["review_digest"]
+    )
+
+
 def queue_watch_revision(store, writer, *, requested=False):
     """Called inside the review completion transaction, or from the owner's explicit request."""
     if writer.get("revision_run_id"):
@@ -188,7 +195,8 @@ def queue_watch_revision(store, writer, *, requested=False):
             or any(writer.get(k) for k in ("revision_of", "github_work", "experiment", "goal_id", "tonight_id", "notebook_target"))):
         return None
     peers = [r for r in store.items("run", review_of=writer["id"])
-             if r.get("auto_review") and not r.get("helper_of") and not r.get("review_policy_removed")]
+             if r.get("auto_review") and not r.get("helper_of") and not r.get("review_policy_removed")
+             and current_review(writer, r)]
     if not peers or any(r["status"] in {"queued", "running", "waiting"} for r in peers):
         return None
     if not requested and any(r.get("stop_requested") for r in peers):

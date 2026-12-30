@@ -1821,6 +1821,10 @@ class Session:
                         self.stop_retry_timer(cancelling=isinstance(exc, asyncio.CancelledError))
                         self.retry_prefix = ""
                         await self.replay_retry_chunks()
+                    # A generic RPC rejection can repeat private provider
+                    # detail. Keep typed transport and sign-in errors intact.
+                    if self.pending_retry_error and isinstance(exc, AgentError) and exc.rpc_rejection:
+                        raise AgentResponseError(str(self.pending_retry_error)) from None
                     raise
                 async with self.retry_lock:
                     self.stop_retry_timer()
@@ -2026,10 +2030,13 @@ class Session:
         if (end or len(joined)) > 8192:
             return text
         continuation = text[:end - len(held) if end else None]
-        if continuation.strip(" \t\r\n`~"):
+        if self.retry_fence.possible_diagnostic or continuation.strip(" \t\r\n`~"):
             # A quoted log may continue across lines. A separate provider
             # frame still ends the quotation before any text is published.
-            if self.retry_fence.separate_diagnostic(continuation):
+            # A space in the middle of its header may be a frame of its own.
+            if self.retry_fence.spelled_header(self.retry_fence.possible_diagnostic, continuation):
+                self.retry_fence.possible_diagnostic = ""
+            elif self.retry_fence.separate_diagnostic(continuation):
                 return text
         if not end:
             self.retry_quote = joined
@@ -2326,8 +2333,9 @@ class Session:
                 indented = self.retry_indents.get(None, "").lstrip("\r\n").startswith(("    ", "\t"))
                 if indented and self.retry_fence is None:
                     self.retry_fence = copilot_adapter.StreamingFence()
-                example = (self.retry_fence and not self.after_progress and not self.pending_retry_error
-                           and (indented or self.retry_fence.inline or self.retry_fence.quoted_line))
+                example = self.retry_fence and not self.pending_retry_error and (
+                    indented or (not self.after_progress and (self.retry_fence.inline or self.retry_fence.quoted_line))
+                )
                 if (quoted or example) and not named:
                     # A plan or tool result can be replayed in order without
                     # interrupting character-by-character code examples.

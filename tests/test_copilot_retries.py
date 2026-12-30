@@ -5,11 +5,13 @@ import json
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from test_core_api import Runtime, client, eventually, post
 
-from chaathans import continuity, copilot_history, message_search
+from chaathans import continuity, copilot_history, message_search, orchestration
+from chaathans.acp_transport import AgentAuthenticationRequired, AgentError, AgentResponseError, Connection
 from chaathans.agent_runtime import Session
 from chaathans.store import Store, now
 
@@ -40,10 +42,46 @@ class CopilotRuntime(Runtime):
                 await session.notify("session/update", {"sessionId": session.id, "update": {
                     "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
                 }})
+            if first and self.failure_stop == "rpc":
+                raise AgentError("private-rpc-detail", code=-32603, rpc_rejection=True)
             return {"stopReason": self.failure_stop if first else "end_turn"}
 
         session.conn = SimpleNamespace(request=request, prompt_open=True)
         return await session.turn(prompt, None, None, emit, None, None, "new")
+
+
+@pytest.mark.parametrize("code", [-32603, None, -32000])
+def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_path, code, monkeypatch):
+    monkeypatch.setattr("chaathans.copilot_adapter.github_reachable", AsyncMock(return_value=True))
+
+    async def run():
+        session = Session("copilot", tmp_path, tmp_path, False, False, {})
+        session.id, session.emit = "qa", AsyncMock()
+        stream = asyncio.StreamReader()
+
+        def write(data):
+            for text in (NOTICE, FAILURE):
+                update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+                frame = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "qa", "update": update}}
+                stream.feed_data((json.dumps(frame) + "\n").encode())
+            error = {"message": "private-rpc-detail", "code": code}
+            response = {"jsonrpc": "2.0", "id": json.loads(data)["id"], "error": error}
+            stream.feed_data((json.dumps(response) + "\n").encode())
+
+        proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
+        session.conn = Connection(proc, session.notify, session.handle)
+        try:
+            expected = AgentAuthenticationRequired if code == -32000 else AgentResponseError
+            with pytest.raises(expected) as raised:
+                await asyncio.wait_for(session.request_prompt([]), timeout=3)
+            assert "private" not in str(raised.value)
+            if code != -32000:
+                assert "HTTP 502" in str(raised.value)
+        finally:
+            stream.feed_eof()
+            await session.conn.reader
+
+    asyncio.run(run())
 
 
 def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path):
@@ -535,7 +573,7 @@ def test_only_current_schedule_revision_replaces_original_in_recent_responses(tm
         assert bool(saved.get("proactive_outdated")) == stale
 
 
-@pytest.mark.parametrize("stop", ["end_turn", "refusal", "max_tokens"])
+@pytest.mark.parametrize("stop", ["end_turn", "refusal", "max_tokens", "rpc"])
 def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_path, monkeypatch, stop):
     runtime = CopilotRuntime()
     runtime.failure_stop = stop
@@ -581,13 +619,33 @@ def test_recovered_schedule_context_omits_failure_notices_but_keeps_transcript(t
     with closing(Store(tmp_path)) as store:
         chat = store.add("chat", title="Daily report")["id"]
         report = store.add("run", origin="watch", chat_id=chat, schedule_owner_chat_id=chat,
-                           status="completed", assignment="Daily report")
+                           watch_kind="schedule", owner_retried=True, status="completed", assignment="Daily report")
+        old = store.event(report["id"], {"type": "delta", "text": "Old partial"})
+        partial = store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
+                            first_event_seq=old, content="Old partial")
         failure = store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
                             mode="run_failure", content="Retry this turn.")
-        store.add("message", chat_id=chat, run_id=report["id"], role="assistant", content="Recovered.")
+        store.event(report["id"], {"type": "queued"})
+        fresh = store.event(report["id"], {"type": "delta", "text": "Recovered."})
+        store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
+                  first_event_seq=fresh, content="Recovered.")
         followup = store.add("run", origin="user", chat_id=chat, message_id="question")
         context = continuity.schedule_context(store, chat, None)
         turns = continuity.excerpts(store, followup, None, None)
         assert ([m["content"] for m in context], [m["text"] for m in turns[0]["messages"]]) == (
             ["Recovered."], ["Recovered."])
         assert store.get("message", failure["id"]) == failure
+        assert store.get("message", partial["id"]) == partial
+        attached, = orchestration.selected_chats(store, {"id": "other"}, [chat])
+        assert [m["content"] for m in attached["messages"]] == ["Recovered."]
+
+
+def test_attached_chat_keeps_context_before_repeated_failures(tmp_path):
+    with closing(Store(tmp_path)) as store:
+        chat = store.add("chat", title="Previous")["id"]
+        store.add("message", chat_id=chat, role="assistant", content="Useful context")
+        for _ in range(4):
+            store.add("message", chat_id=chat, role="assistant", mode="run_failure", content="Retry this turn.")
+        attached, = orchestration.selected_chats(store, {"id": "other"}, [chat])
+        assert [m["content"] for m in attached["messages"]] == ["Useful context"]
+        assert len(store.items("message", chat_id=chat)) == 5

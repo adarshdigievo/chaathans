@@ -1248,6 +1248,50 @@ def test_indented_retry_diagnostic_after_prose(tmp_path, indent, separator, spli
         assert "".join(session.text) == start + error
 
 
+def test_ordinary_error_lines_do_not_copy_every_remaining_suffix():
+    from chaathans.copilot_adapter import embedded_retry_failure
+
+    class Frame(str):
+        copied = 0
+
+        def __getitem__(self, key):
+            value = super().__getitem__(key)
+            if isinstance(key, slice):
+                self.copied += len(value)
+            return value
+
+    frame = Frame("Sample log\n" + "Error: file not found\n" * 1000)
+    assert embedded_retry_failure(frame, retrying=True) is None
+    assert frame.copied < 3 * len(frame)
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_embedded_indented_log_is_not_a_provider_failure(tmp_path, indent, newline):
+    from chaathans.copilot_adapter import RETRY_NOTICE
+
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    line = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 example"
+    answer = newline.join(["Example:", "", indent + RETRY_NOTICE, indent + line, "", "Explanation."])
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer},
+        }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    assert "".join(session.text) == answer
+    assert all(event["type"] == "delta" for event in events)
+
+
 @pytest.mark.parametrize("indent", [" ", "  ", "   ", "    ", "\t"])
 @pytest.mark.parametrize("case", ["plain", "crlf", "split", "colon", "detail", "no_space", "tagged", "embedded",
                                   "characters", "no_notice", "prose", "prose_split", "prose_no_notice"])
@@ -1309,7 +1353,8 @@ def test_standalone_indented_execution_error_after_retry(tmp_path, indent, case)
     "Info: Request failed due to a transient API error. Retrying...",
 ])
 @pytest.mark.parametrize("mode", ["characters", "separate", "split"])
-def test_indented_first_line_after_retry(tmp_path, indent, line, mode):
+@pytest.mark.parametrize("thought", [False, True])
+def test_indented_first_line_after_retry(tmp_path, indent, line, mode, thought):
     from chaathans.copilot_adapter import RETRY_NOTICE
 
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
@@ -1321,7 +1366,14 @@ def test_indented_first_line_after_retry(tmp_path, indent, line, mode):
         events.append(event)
 
     async def request(*args, **kwargs):
-        for text in [RETRY_NOTICE, *indent, *parts]:
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": RETRY_NOTICE},
+        }})
+        if thought:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Thinking"},
+            }})
+        for text in [*indent, *parts]:
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})
@@ -1329,16 +1381,17 @@ def test_indented_first_line_after_retry(tmp_path, indent, line, mode):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
+    activity = ["notice", "reasoning"] if thought else ["notice"]
     if mode == "characters":
         asyncio.run(session.request_prompt([]))
         assert "".join(session.text) == indent + line
     elif line == RETRY_NOTICE:
         asyncio.run(session.request_prompt([]))
-        assert [event["type"] for event in events] == ["notice", "notice"]
+        assert [event["type"] for event in events] == [*activity, "notice"]
     else:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
-        assert [event["type"] for event in events] == ["notice"]
+        assert [event["type"] for event in events] == activity
 
 
 @pytest.mark.parametrize("case", ["plain", "generic", "quote", "after", "open", "partial_quote"])
@@ -2703,7 +2756,7 @@ def test_copilot_preserves_quoted_log_and_explanation(tmp_path, activity, case):
                                      "usage_update", "plan", "tool_call_update", "late",
                                      "joined", "joined_tail", "joined_partial", "fresh_error",
                                      "detail", "detail_close", "detail_error", "detail_limit",
-                                     "trace", "trace_before", "trace_split", "trace_error"])
+                                     "trace", "trace_before", "trace_split", "trace_error", "spaced_error", "second_example"])
 def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, opener, split_header, outcome):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -2730,6 +2783,11 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
         close = ["\r\nline one\r", "\nline two\n", "~~~\nExplanation."]
     if outcome == "trace_error":
         close = ["\ntrace\n", "Error: Execution failed: private", "\n~~~"]
+    if outcome == "spaced_error":
+        start[-1] += "\n"
+        close = ["Error:", " ", line.split(" ", 1)[1].replace("example", "private"), "\n~~~"]
+    if outcome == "second_example":
+        close = list("\n" + line + "\n~~~\nExplanation.")
     if outcome.startswith("joined"):
         start[-1] += "\n~~" if outcome == "joined_partial" else "\n~~~"
         if outcome == "joined_tail":
@@ -2796,13 +2854,14 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if outcome in {"open", "mismatch", "another", "after", "fresh_error", "detail_error", "detail_limit", "trace_error"}:
+    if outcome in {"open", "mismatch", "another", "after", "fresh_error", "detail_error", "detail_limit",
+                   "trace_error", "spaced_error"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
     if outcome in {"quote", "split", "end", "joined", "joined_tail", "joined_partial", "detail", "detail_close",
-                 "usage_update", "plan", "tool_call_update", "trace", "trace_before", "trace_split", "late"}:
+                 "usage_update", "plan", "tool_call_update", "trace", "trace_before", "trace_split", "late", "second_example"}:
         assert "".join(session.text) == "".join(start + close)
     elif outcome != "after":
         assert "example" not in str(events)

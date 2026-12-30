@@ -169,14 +169,19 @@ def bundled_notices(text, *, first_line=False):
     return None
 
 
-def closed_code_fences(text):
-    """Use the streamed list and blockquote rules for complete examples too."""
-    if "```" not in text and "~~~" not in text:
+def code_ranges(text):
+    """Protect closed fences and indented examples following a blank line."""
+    if "```" not in text and "~~~" not in text and "    " not in text and "\t" not in text:
         return
     fence = StreamingFence()
     offset = 0
+    blank = indented = False
     for line in text.splitlines(keepends=True):
-        if "```" in line or "~~~" in line:
+        indented = not fence.opening and (blank or indented) and line.startswith(("    ", "\t"))
+        blank = not line.strip()
+        if indented:
+            yield offset, offset + len(line.rstrip("\r\n"))
+        elif "```" in line or "~~~" in line:
             opened = fence.opening
             fence.feed(line if line.endswith(("\r", "\n")) else line + "\n")
             if not opened and fence.opening:
@@ -356,10 +361,10 @@ def fenced_diagnostic(text):
     )
 
 
-def diagnostic_header(line):
+def diagnostic_header(line, start=0):
     # An ordinary error heading can precede a real retry notice. Only a
     # provider diagnostic owns the remainder of a multi-line frame.
-    return line.startswith(("Error: Execution failed:", "Error: Failed to get response from the AI model"))
+    return line.startswith((EXECUTION_HEADER, "Error: Failed to get response from the AI model"), start)
 
 
 def embedded_retry_notice(text):
@@ -371,7 +376,7 @@ def embedded_retry_notice(text):
     first = re.split(r"[\r\n]", text.lstrip(), maxsplit=1)[0].rstrip()
     if diagnostic_header(first) or is_notice(first) or is_skill_warning(first):
         return None
-    fences = closed_code_fences(text)
+    fences = code_ranges(text)
     fence = next(fences, None)
     for match in re.finditer(r"(\r\n?|\n)[^\S\r\n]*(I|Error: )[^\r\n]*", text):
         # Hold the indentation with the tentative notice. Only the line
@@ -402,7 +407,7 @@ def embedded_retry_failure(text, *, retrying):
         return None
     if has_execution_header(execution_candidate(text)) or (retrying and response_failure(text)):
         return None
-    fences = closed_code_fences(text)
+    fences = code_ranges(text)
     fence = next(fences, None)
     for match in re.finditer(r"(\r\n?|\n)[^\S\r\n]*(?=E)", text):
         # Generic failures allow indentation in a standalone frame. Keep
@@ -413,7 +418,7 @@ def embedded_retry_failure(text, *, retrying):
         if fence and start >= fence[0]:
             continue
         # Only a short suffix can still be an incomplete header.
-        if len(text) - start > 256 and not text.startswith("Error: ", match.end()):
+        if len(text) - start > 256 and not diagnostic_header(text, match.end()):
             continue
         tail = text[start:]
         # Explicit execution errors do not require a preceding retry notice.

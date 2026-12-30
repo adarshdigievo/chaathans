@@ -5,15 +5,28 @@ import json
 from .acp_workspace import SECRET
 
 
+# A retried report keeps its run ID and full transcript. Exclude partial
+# answers from earlier attempts before applying any context size limits.
+CONTEXT_MESSAGE = """
+    json_extract(m.data,'$.mode') IS NOT 'run_failure'
+    AND (json_extract(m.data,'$.role') IS NOT 'assistant' OR NOT EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.run_id=json_extract(m.data,'$.run_id')
+          AND e.seq>json_extract(m.data,'$.first_event_seq')
+          AND json_extract(e.data,'$.type')='queued'
+    ))
+"""
+
+
 def schedule_context(store, chat_id, created_after_seq):
     """Keep the discussion that established the schedule alongside recent reports and follow-ups."""
-    statement = """
+    statement = f"""
         SELECT m.seq,m.id,json_extract(m.data,'$.role'),substr(json_extract(m.data,'$.content'),1,1600)
         FROM objects m LEFT JOIN objects r ON r.kind='run' AND r.id=json_extract(m.data,'$.run_id')
         WHERE m.kind='message' AND json_extract(m.data,'$.chat_id')=?
           AND json_extract(m.data,'$.role') IN ('user','assistant')
           AND json_extract(m.data,'$.mode') IS NOT 'answer'
-          AND json_extract(m.data,'$.mode') IS NOT 'run_failure'
+          AND {CONTEXT_MESSAGE}
           AND (r.id IS NULL OR json_extract(r.data,'$.status')='completed')
           AND m.seq <= ? ORDER BY m.seq DESC LIMIT 6
     """
@@ -55,13 +68,18 @@ def excerpts(store, run, binding, resume_id):
         previous = json.loads(row[0])
         if resume_id and previous.get("session_key") == binding and previous.get("session_id") == resume_id:
             break
-        messages = store.items("message", run_id=previous["id"])
+        messages = store.db.execute(f"""
+            SELECT m.data FROM objects m
+            WHERE m.kind='message' AND json_extract(m.data,'$.run_id')=? AND {CONTEXT_MESSAGE}
+            ORDER BY m.seq DESC
+        """, (previous["id"],))
         selected = []
-        for message in reversed(messages):
+        for (raw,) in messages:
+            message = json.loads(raw)
             if (
                 message.get("chat_id") != run["chat_id"]
                 or message["role"] not in ("user", "assistant")
-                or message.get("mode") in ("answer", "run_failure")
+                or message.get("mode") == "answer"
             ):
                 continue
             source = message.get("content") or ""

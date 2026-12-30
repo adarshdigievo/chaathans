@@ -1466,6 +1466,8 @@ class Host:
         for previous in reversed(store.items("run", chat_id=writer["chat_id"])):
             if previous.get("helper_of") or (automatic and previous.get("review_policy_removed")):
                 continue
+            if not reviewers.current_review(writer, previous):
+                continue
             same = previous.get("review_of") == writer["id"] and (
                 previous.get("reviewer_key") == profile_key
                 or not previous.get("reviewer_key")

@@ -1,12 +1,13 @@
 import asyncio
 import json
+from contextlib import closing
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from chaathans import schedules, watch_chats
+from chaathans import copilot_history, reviewers, schedules, watch_chats
 from chaathans.acp_transport import Connection
 from chaathans.agent_runtime import PromptGuard, Session
 from chaathans.store import Store
@@ -291,7 +292,22 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
                                         "cron": "0 9 * * 1"})
         job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
-        host.finish(job, "failed", "Retry this turn")
+        # Older hosts treated the diagnostic as an answer and queued a
+        # named review. Repair must not let it satisfy a later retry.
+        notice = copilot_history.RETRY_NOTICE
+        error = "Error: Failed to get response from the AI model; retried 1 time Last error: 502 private"
+        first = store.event(job["id"], {"type": "delta", "text": notice})
+        store.event(job["id"], {"type": "delta", "text": error})
+        store.event(job["id"], {"type": "status", "status": "completed", "text": notice + error})
+        old = store.add("message", chat_id=chat["id"], run_id=job["id"], role="assistant",
+                        first_event_seq=first, content=notice + error)
+        store.update("run", job["id"], status="completed", provider="copilot", stop_reason="end_turn",
+                     summary=notice + error, final_message_id=old["id"])
+        stale = store.add("run", chat_id=chat["id"], origin="review", review_of=job["id"], auto_review=True,
+                          status="queued", reviewer_key=reviewers.key(profile), review_digest="old", review_format=2)
+        store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
+        copilot_history.repair_retry_failures(store)
+        assert store.get("run", stale["id"])["status"] == "cancelled"
         post(http, f"/runs/{job['id']}/retry")
         active = store.update("run", job["id"], status="running", session_id="fixture",
                               requested_reviewers={"Peer": "Check the report"} if requested else {},
@@ -300,8 +316,30 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
             store.update("watch", watch["id"], last_run_id="next")
         result = store.add("message", chat_id=chat["id"], run_id=job["id"], role="assistant", content="Report")
         host.finish(active, "completed", "Report", final_message_id=result["id"])
-        assert store.get("run", job["id"])["review_digest"]
-        assert len(store.items("run", review_of=job["id"])) == (0 if superseded else 1)
+        current = store.get("run", job["id"])
+        assert current["review_digest"]
+        if not superseded:
+            host.schedule_reviews(current)
+        peers = [p for p in store.items("run", review_of=job["id"]) if p["id"] != stale["id"]]
+        assert len(peers) == (0 if superseded else 1)
+        if peers:
+            assert peers[0]["status"] == "queued" and peers[0]["review_digest"] == current["review_digest"]
+        assert store.get("run", stale["id"])["status"] == "cancelled"
+
+
+def test_old_review_cannot_request_revision_of_recovered_report(tmp_path):
+    with closing(Store(tmp_path)) as store:
+        chat = store.add("chat", title="Daily")
+        watch = store.add("watch", kind="schedule", enabled=True, last_run_id="source")
+        writer = store.add("run", chat_id=chat["id"], watch_id=watch["id"], source_run_id="source",
+                           status="completed", origin="watch", owner_retried=True, watch_kind="schedule",
+                           final_message_id="answer", review_digest="recovered")
+        peer = store.add("run", chat_id=chat["id"], review_of=writer["id"], auto_review=True,
+                         status="completed", review_outcome="assessed", review_changes_requested=True,
+                         final_message_id="feedback", review_digest="old")
+        assert reviewers.queue_watch_revision(store, writer) is None
+        store.update("run", peer["id"], review_digest="recovered")
+        assert reviewers.queue_watch_revision(store, writer)["revision_reviews"] == [peer["id"]]
 
 
 @pytest.mark.parametrize("case", ["newer", "paused", "deleted", "requested", "stale_revision", "failed", "completed"])
