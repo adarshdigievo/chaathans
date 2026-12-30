@@ -73,6 +73,8 @@ def test_queued_sidebar_command_rechecks_pr_checkout_before_launch(tmp_path, mon
         git(directory, "-c", "user.name=Test", "-c", "user.email=test@example.org",
             "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture")
         target = {"repository": "team/library", "branch": "feature", "revision": git(directory, "rev-parse", "HEAD")}
+        # This fixture pins the PR to the original project folder.
+        http.patch("/api/projects/" + proj["id"], json={"chat_worktrees": False}).raise_for_status()
         chat = post(http, "/chats", {"project_id": proj["id"]})
         run = http.post(f"/api/chats/{chat['id']}/messages", json={"content": "Show this working folder"},
                         headers=DESKTOP).json()["run"]

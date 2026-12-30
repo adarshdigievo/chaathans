@@ -420,8 +420,8 @@ def session_binding(store, run, extensions=None):
                         raise
     elif run.get("github_work"):
         raise Problem(409, "The GitHub source snapshot is unavailable. Check the watch and retry.")
-    elif run.get("pr_followup"):
-        cwd = Path(run["pr_followup"]["path"])
+    elif checkout := run.get("pr_followup") or run.get("worktree"):
+        cwd = Path(checkout["path"])
     elif run.get("project_id"):
         cwd = Path(store.get("project", run["project_id"])["path"]).resolve(strict=True)
     else:

@@ -183,6 +183,10 @@ def configure(
     shell_env = {"PATH": system_path}
     if os.name == "nt":
         from .agent_runtime import node
+        from .project_inspect import chat_git_environment
+
+        if not review:
+            shell_env.update(chat_git_environment(foreground_project))
         if runtime_node := node():
             tools.append(Path(runtime_node).resolve())
         shell_env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")

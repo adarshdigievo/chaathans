@@ -730,13 +730,14 @@ def test_scheduled_report_requests_at_most_one_followup_in_the_same_session(nati
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
     (root / "review-responses.json").write_text(json.dumps(answers))
     events = []
+    checks = []
 
     async def run():
         async def emit(event):
             events.append(event)
         try:
             return await runtime.run_agent(**native, prompt="Prepare today's report.", background=True,
-                                           scheduled_report=True, emit=emit)
+                                           scheduled_report=True, emit=emit, before_prompt=lambda: checks.append(True))
         finally:
             await runtime.close_sessions()
 
@@ -744,6 +745,7 @@ def test_scheduled_report_requests_at_most_one_followup_in_the_same_session(nati
     assert result["text"].strip() == answers[-1]
     wire = [json.loads(line) for line in (root / "wire.jsonl").read_text().splitlines()]
     assert [entry["id"] for entry in wire if entry["method"] == "session/prompt"] == [result["session_id"]] * len(answers)
+    assert len(checks) == len(answers)
     assert sum("returned no report" in e.get("text", "") for e in events) == len(answers) - 1
 
 
@@ -813,22 +815,110 @@ def test_configured_review_remains_blocked_after_a_plan_only_acp_reply(native, t
         assert "inspect the files" in replies[0]["content"]
 
 
-def test_writer_gate_runs_after_startup_before_prompt_delivery(native):
+@pytest.mark.parametrize("change", ["branch", "policy", None])
+def test_prompt_guard_runs_after_waiting_for_adapter_stdin(native, monkeypatch, change):
     root = native["session_dir"]
     root.mkdir()
     (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    send = runtime.Connection.send
+    waiting = []
+
+    async def contend(conn, message, **kwargs):
+        if message.get("method") == "session/prompt":
+            await conn.lock.acquire()
+
+            def release():
+                waiting.append(conn.prompt_open)
+                conn.lock.release()
+
+            asyncio.get_running_loop().call_soon(release)
+        await send(conn, message, **kwargs)
+
+    def verify():
+        if waiting and change == "branch":
+            raise RuntimeError("branch changed")
+
+    def authorize():
+        if waiting and change == "policy":
+            raise RuntimeError("policy changed")
 
     async def emit(_event):
         pass
 
+    async def run():
+        try:
+            await runtime.run_agent(**native, prompt="Inspect files", emit=emit,
+                                    before_prompt=runtime.PromptGuard(verify, authorize))
+        finally:
+            await runtime.close_sessions()
+
+    monkeypatch.setattr(runtime.Connection, "send", contend)
+    if change:
+        with pytest.raises(RuntimeError, match=change + " changed"):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
+    assert waiting == [False]
+    wire = [json.loads(line)["method"] for line in (root / "wire.jsonl").read_text().splitlines()]
+    assert wire.count("session/prompt") == int(not change)
+
+
+@pytest.mark.parametrize("checkout", [False, True])
+def test_writer_gate_runs_after_startup_before_prompt_delivery(native, checkout):
+    import threading
+
+    root = native["session_dir"]
+    root.mkdir()
+    (root / "handshakes.json").write_text(json.dumps([{"models": ["fixture"]}]))
+    owner = threading.get_ident()
+    verified = []
+
+    async def emit(_event):
+        pass
+
+    def verify():
+        assert threading.get_ident() != owner
+        verified.append(True)
+
     def revoke():
+        assert threading.get_ident() == owner
+        assert verified == ([True] if checkout else [])
         raise RuntimeError("Owner disabled revisions")
 
+    guard = runtime.PromptGuard(verify, revoke) if checkout else revoke
     with pytest.raises(RuntimeError, match="Owner disabled revisions"):
-        asyncio.run(runtime.run_agent(**native, prompt="Private correction", emit=emit, before_prompt=revoke))
+        asyncio.run(runtime.run_agent(**native, prompt="Private correction", emit=emit, before_prompt=guard))
     wire = (native["session_dir"] / "wire.jsonl").read_text()
     methods = [json.loads(line)["method"] for line in wire.splitlines()]
     assert "session/new" in methods and "session/prompt" not in methods
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows")
+def test_windows_adapter_inherits_chat_checkout_git_settings(native, monkeypatch):
+    folder = native["cwd"] / "chat-worktrees" / "0123456789abcdef"
+    folder.mkdir(parents=True)
+    (folder / ".git").touch()
+    native["cwd"] = folder
+    spawn = asyncio.create_subprocess_exec
+    settings = []
+
+    async def observe(*args, **kwargs):
+        if kwargs.get("cwd") == folder:
+            settings.append({k: v for k, v in kwargs["env"].items() if k.startswith("GIT_CONFIG_")})
+        return await spawn(*args, **kwargs)
+
+    async def emit(_event):
+        pass
+
+    async def run():
+        try:
+            await runtime.run_agent(**native, prompt="Inspect files", emit=emit)
+        finally:
+            await runtime.close_sessions()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+    asyncio.run(run())
+    assert settings == [{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.longpaths", "GIT_CONFIG_VALUE_0": "true"}]
 
 
 def test_prompt_ownership_on_a_reused_stdio_connection(native):

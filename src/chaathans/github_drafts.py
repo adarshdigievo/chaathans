@@ -171,6 +171,9 @@ def followup_project(store, run):
         root = github_worktrees.project_root(project, bound["repository"], bound["target"])
         checkout = github_worktrees.check(root, Path(bound["path"]), bound["target"])
         return {**project, "path": str(checkout)}
+    if binding := run.get("worktree"):
+        from . import chat_worktrees
+        return chat_worktrees.resolve(store.directory, project, binding)
     return project
 
 
