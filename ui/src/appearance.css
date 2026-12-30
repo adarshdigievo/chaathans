@@ -70,6 +70,8 @@
     border: 1px solid var(--border);
     background: var(--surface);
     margin: 0;
+    /* Keep the same columns when shorter shortcut hints replace the labels. */
+    &[aria-keyshortcuts] { min-width: 0; }
   }
   & .sidebar .side-group:first-child .side-row:nth-child(3) { flex-basis: 100%; }
   & .sidebar .side-group:first-child .side-row:hover { background: var(--hover); }

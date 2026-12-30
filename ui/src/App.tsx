@@ -866,6 +866,7 @@ export function App() {
       </div>
     );
   const compact = prefs?.interface_density === "compact";
+  const shortcutLabelClass = compact ? (optionHeld ? "sr-only" : "ellipsis") : undefined;
   const workspaceTools = [
     {label:"Archived chats", icon:Archive, view:"archive", visible:data.chats.some(c => c.archived)},
     {label:"Suggestions", icon:Lightbulb, view:"suggestions", visible:true},
@@ -1031,7 +1032,7 @@ export function App() {
           <div className="side-group">
             <button className="side-row sidebar-search" aria-keyshortcuts="Meta+K Control+K" onClick={e => openDialog("search", e.currentTarget)}>
               <Search />
-              <span className={compact && optionHeld ? "sr-only" : undefined}>Search</span>
+              <span className={shortcutLabelClass}>Search</span>
               {optionHeld && <kbd aria-hidden="true">{MOD}K</kbd>}
             </button>
             <button
@@ -1044,7 +1045,7 @@ export function App() {
               onClick={() => go({ view: "new" })}
             >
               <SquarePen />
-              <span className={compact && optionHeld ? "sr-only" : undefined}>New chat</span>
+              <span className={shortcutLabelClass}>New chat</span>
               {optionHeld && <kbd aria-hidden="true">{MOD}N</kbd>}
             </button>
             {data.github_watcher_enabled && <button className="side-row" title="GitHub Watcher"
@@ -1071,7 +1072,7 @@ export function App() {
               qualifiers={pathQualifiers} renderChat={chatRow} requests={requestRows} signalFor={signalFor!} current={chat?.id} /> : data.projects.length === 0 ? (
               <button className="side-row" aria-keyshortcuts="Meta+O Control+O" onClick={newProject}>
                 <FolderOpen />
-                <span className={compact && optionHeld ? "sr-only" : undefined}>Open folder…</span>
+                <span className={shortcutLabelClass}>Open folder…</span>
                 {optionHeld && <kbd aria-hidden="true">{MOD}O</kbd>}
               </button>
             ) : (

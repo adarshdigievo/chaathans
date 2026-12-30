@@ -3468,21 +3468,29 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
   await expect(commands).toBeHidden();
   await expect(field).not.toHaveAttribute("aria-activedescendant");
 
-  for (const ui_size of [13,20]) {
-    await page.request.patch(new URL("/api/preferences",page.url()).href, {
-      data:{interface_density:"compact",sidebar_width:192,typography:{ui_size}},
+  // The bundled mono font exercises wide labels even on systems with a narrow default font.
+  for (const typography of [
+    {ui_size:13}, {ui_size:20}, {ui_size:12,ui_font:"Geist Mono"}, {ui_size:20,ui_font:"Geist Mono"},
+  ]) {
+    const response = await page.request.patch(new URL("/api/preferences",page.url()).href, {
+      data:{interface_density:"compact",sidebar_width:192,typography},
     });
+    expect(response.ok()).toBeTruthy();
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-density","compact");
-    await expect(search).toHaveCSS("font-size",ui_size+"px");
+    await expect(search).toHaveCSS("font-size",typography.ui_size+"px");
+    if (typography.ui_font) await expect(search).toHaveCSS("font-family", /Geist Mono/);
+    await page.evaluate(async () => { await document.fonts.ready; });
     for (const name of ["Search", "New chat", "Open folder…"]) {
       const button = page.locator(".sidebar").getByRole("button", {name,exact:true}).first();
-      const height = (await button.boundingBox())!.height;
+      const bounds = await button.boundingBox();
       await page.keyboard.down("Alt");
       await expect(button.locator("kbd")).toBeVisible();
-      expect((await button.boundingBox())!.height).toBe(height);
+      expect(await button.boundingBox(),name).toEqual(bounds);
       expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
       await page.keyboard.up("Alt");
+      await expect(button.locator("kbd")).toBeHidden();
+      expect(await button.boundingBox(),name).toEqual(bounds);
     }
   }
 });
