@@ -2780,13 +2780,19 @@ def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, 
         assert "".join(session.text) == prefix
 
 
-@pytest.mark.parametrize("marker", ["`", "``"])
-@pytest.mark.parametrize("next_frame", ["end", "tagged", "thought", "execution", "split", "retry"])
-def test_closed_streamed_example_keeps_prose_separate_from_later_diagnostics(tmp_path, marker, next_frame):
+@pytest.mark.parametrize("frames", [
+    ["See `a", "x\nError: Execution failed: sample`. That is the log."],
+    ["See ``a", "x\nError: Execution failed: sample``. That is the log."],
+    ["See `", "`x\nError: Execution failed: sample``. That is the log."],
+    ["See `tool", "` and the log `line\nError: Execution failed: sample`. That is expected."],
+    ["See `a", "x\nError: Execution failed: sample` and `line\nError: Execution failed: second`."],
+    ["See `a", "x\nErr", "or: Execution failed: sample`. That is the log."],
+])
+@pytest.mark.parametrize("next_frame", ["end", "tagged", "thought", "execution", "split", "retry", "same_frame"])
+def test_closed_streamed_example_keeps_prose_separate_from_later_diagnostics(tmp_path, frames, next_frame):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
     events = []
-    frames = ["See " + marker + "a", "x\nError: Execution failed: sample" + marker + ". That is the log."]
     failure = "Error: Execution failed: private"
 
     async def emit(event):
@@ -2800,8 +2806,9 @@ def test_closed_streamed_example_keeps_prose_separate_from_later_diagnostics(tmp
     async def request(*args, **kwargs):
         if next_frame == "retry":
             await send("Info: Reconnecting · attempt 1")
-        for frame in frames:
+        for frame in frames[:-1]:
             await send(frame)
+        await send(frames[-1] + ("\n" + failure if next_frame == "same_frame" else ""))
         if next_frame == "tagged":
             await send("New reply", messageId="fresh")
         elif next_frame == "thought":
@@ -2817,7 +2824,7 @@ def test_closed_streamed_example_keeps_prose_separate_from_later_diagnostics(tmp
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if next_frame in {"execution", "split", "retry"}:
+    if next_frame in {"execution", "split", "retry", "same_frame"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
     else:

@@ -275,6 +275,20 @@ class StreamingFence:
         # Advance the real tracker only when the answer is published.
         return copy(self).feed(text, stop_at_close=True)
 
+    def closed_inline_prefix(self, text):
+        # A closing line can also open the next example. Follow complete
+        # lines with the real delimiter rules, including split backtick runs.
+        if "`" not in text and not self.inline_run:
+            return 0
+        tracker = copy(self)
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            tracker.feed(line)
+            if not tracker.inline:
+                return offset + len(line.rstrip("\r\n")) if tracker.closed_span else 0
+            offset += len(line)
+        return 0
+
     def span_closing_offset(self, text, final):
         # A trailing run may grow in the next chunk. Blank lines end
         # the paragraph, so later backticks cannot close this span.

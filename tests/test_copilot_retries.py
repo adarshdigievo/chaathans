@@ -11,7 +11,7 @@ import pytest
 from test_core_api import Runtime, client, eventually, post
 
 from chaathans import continuity, copilot_history, message_search, orchestration
-from chaathans.acp_transport import AgentAuthenticationRequired, AgentError, AgentResponseError, Connection
+from chaathans.acp_transport import AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentResponseError, Connection
 from chaathans.agent_runtime import Session
 from chaathans.store import Store, now
 
@@ -50,14 +50,18 @@ class CopilotRuntime(Runtime):
         return await session.turn(prompt, None, None, emit, None, None, "new")
 
 
-@pytest.mark.parametrize("code", [-32603, None, -32000])
+@pytest.mark.parametrize("code, expected", [
+    (-32603, AgentResponseError), (None, AgentResponseError),
+    (-32000, AgentAuthenticationRequired), (-32603, AgentConnectionFailed),
+])
 @pytest.mark.parametrize("frames", [
+    (), ("Partial answer",),
     (NOTICE,), ("Info: Reconnecting · attempt 1",), ("Info: Response was interrupted due to a server error.",),
     (NOTICE, FAILURE), ("Error: Execution failed:",), ("Error: Execution failed: ",),
     (NOTICE, FAILURE.replace("502 Bad Gateway", "50")),
     ("Error: Execution failed: " + FAILURE.removeprefix("Error: ").replace("502 Bad Gateway", "5"),),
 ])
-def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_path, code, frames, monkeypatch):
+def test_copilot_rpc_rejection_keeps_diagnostics_private(tmp_path, code, expected, frames, monkeypatch):
     monkeypatch.setattr("chaathans.copilot_adapter.github_reachable", AsyncMock(return_value=True))
 
     async def run():
@@ -71,19 +75,20 @@ def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_pat
                 frame = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "qa", "update": update}}
                 stream.feed_data((json.dumps(frame) + "\n").encode())
             error = {"message": "private-rpc-detail", "code": code}
+            if expected is AgentConnectionFailed:
+                error["data"] = {"category": "connection"}
             response = {"jsonrpc": "2.0", "id": json.loads(data)["id"], "error": error}
             stream.feed_data((json.dumps(response) + "\n").encode())
 
         proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
         session.conn = Connection(proc, session.notify, session.handle)
         try:
-            expected = AgentAuthenticationRequired if code == -32000 else AgentResponseError
             with pytest.raises(expected) as raised:
                 await asyncio.wait_for(session.request_prompt([]), timeout=3)
             assert "private" not in str(raised.value)
-            if code != -32000 and FAILURE in frames:
+            if expected is AgentResponseError and FAILURE in frames:
                 assert "HTTP 502" in str(raised.value)
-            if code != -32000 and "Last error:" in frames[-1]:
+            if expected is AgentResponseError and frames and "Last error:" in frames[-1]:
                 assert "5 retries" in str(raised.value)
         finally:
             stream.feed_eof()
@@ -92,8 +97,12 @@ def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_pat
     asyncio.run(run())
 
 
-def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path):
+@pytest.mark.parametrize("rpc_only", [False, True])
+def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path, rpc_only):
     runtime = CopilotRuntime()
+    if rpc_only:
+        runtime.failure_frames = ()
+        runtime.failure_stop = "rpc"
     with client(tmp_path, runtime) as http:
         chat = post(http, "/chats", {"provider": "copilot"})
         url = f"/chats/{chat['id']}/messages"
@@ -107,10 +116,14 @@ def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path)
         failed = finished(post(http, url, {"content": "Check the report"})["run"])
         assert failed["status"] == "failed"
         assert failed.get("stop_reason") == "provider_error"
-        assert "HTTP 502" in failed["summary"] and "5 retries" in failed["summary"]
+        if rpc_only:
+            assert failed["summary"] == "Copilot could not complete the request. Retry this turn."
+            assert "private-rpc-detail" not in json.dumps(failed)
+        else:
+            assert "HTTP 502" in failed["summary"] and "5 retries" in failed["summary"]
+            assert any(e["type"] == "notice" for e in failed["events"])
         assert not failed.get("review_digest") and len(runtime.prompts) == 1
         assert not any(e["type"] == "delta" for e in failed["events"])
-        assert any(e["type"] == "notice" for e in failed["events"])
         assert http.get("/api/responses/recent").json() == []
         retried = finished(post(http, f"/runs/{failed['id']}/retry")["run"])
         assert retried["status"] == "completed" and retried["summary"] == "Recovered."

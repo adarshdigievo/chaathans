@@ -1824,9 +1824,8 @@ class Session:
                         failure = self.pending_retry_error
                         if self.provider == "copilot" and not failure and isinstance(exc, AgentError) and exc.rpc_rejection:
                             from . import copilot_adapter
-                            failure = copilot_adapter.buffered_failure(self.retry_prefix)
-                            if not failure and (self.copilot_retrying or copilot_adapter.is_retry_notice(self.retry_prefix)):
-                                failure = copilot_adapter.ResponseFailure()
+                            # A rejection can be the first and only provider frame.
+                            failure = copilot_adapter.buffered_failure(self.retry_prefix) or copilot_adapter.ResponseFailure()
                         self.retry_prefix = ""
                         await self.replay_retry_chunks()
                     # A generic RPC rejection can repeat private provider
@@ -2577,15 +2576,10 @@ class Session:
                     # cannot swallow a later, separate provider diagnostic.
                     if (example and not quoted and self.retry_fence and self.retry_fence.inline
                             and (embedded_prefix or not copilot_adapter.fenced_diagnostic(text))
-                            and (end := self.retry_fence.span_closing_offset(text, final=False))):
-                        # Only a later line can start another diagnostic in
-                        # this same frame. Keep prose on the closing line intact.
-                        boundary = re.search(r"[\r\n]", text[end:])
-                        if not boundary:
-                            await self.replay_retry_chunks(text)
-                            return
-                        end += boundary.start()
+                            and (end := self.retry_fence.closed_inline_prefix(text))):
                         await self.replay_retry_chunks(text[:end])
+                        if end == len(text):
+                            return
                         text = text[end:]
                         example = embedded_prefix = False
                     # A separate untagged error always stays private. Only an
