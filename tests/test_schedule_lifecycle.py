@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from chaathans import artifacts, copilot_history, reviewers, schedules, watch_chats
+from chaathans import artifacts, continuity, copilot_history, orchestration, reviewers, schedules, watch_chats
 from chaathans.acp_transport import Connection
 from chaathans.agent_runtime import PromptGuard, Session
-from chaathans.store import Store
+from chaathans.store import Problem, Store, now
 from test_core_api import Runtime, client, eventually, post, project
 
 
@@ -101,9 +101,6 @@ def test_edit_pause_resume_then_remove_completed_schedule_through_api(tmp_path):
 
 
 def test_schedule_retirement_respects_checks_active_runs_legacy_chats_and_user_followups(tmp_path):
-    from chaathans.store import Problem
-    import pytest
-
     store = Store(tmp_path / "schedule store")
     try:
         watch = store.add("watch", kind="schedule", project_id="project", name="Legacy", enabled=False)
@@ -305,6 +302,18 @@ def test_schedule_retry_authorization_at_each_prompt_write(tmp_path, stage, chec
     asyncio.run(run())
 
 
+def save_legacy_report(store, job):
+    notice = copilot_history.RETRY_NOTICE
+    error = "Error: Failed to get response from the AI model; retried 1 time Last error: 502 private"
+    first = store.event(job["id"], {"type": "delta", "text": notice})
+    store.event(job["id"], {"type": "delta", "text": error})
+    store.event(job["id"], {"type": "status", "status": "completed", "text": notice + error})
+    old = store.add("message", chat_id=job["chat_id"], run_id=job["id"], role="assistant",
+                    first_event_seq=first, content=notice + error)
+    return store.update("run", job["id"], status="completed", provider="copilot", stop_reason="end_turn",
+                        summary=notice + error, final_message_id=old["id"], review_digest="old", finished_at=now())
+
+
 @pytest.mark.parametrize("superseded", [True, False])
 @pytest.mark.parametrize("requested", [True, False])
 def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, superseded, requested):
@@ -320,19 +329,11 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
         # Older hosts treated the diagnostic as an answer and queued a
         # named review. Repair must not let it satisfy a later retry.
-        notice = copilot_history.RETRY_NOTICE
-        error = "Error: Failed to get response from the AI model; retried 1 time Last error: 502 private"
         previous = {"type": "tool", "id": "check", "session_id": "fixture", "title": "Old test", "result": "old pass"}
         store.event(job["id"], previous)
         store.event(job["id"], {"type": "evidence", "kind": "check", "title": "Old test"})
         store.update("run", job["id"], evidence=[{"kind": "check", "title": "Old test", "content": "old pass"}])
-        first = store.event(job["id"], {"type": "delta", "text": notice})
-        store.event(job["id"], {"type": "delta", "text": error})
-        store.event(job["id"], {"type": "status", "status": "completed", "text": notice + error})
-        old = store.add("message", chat_id=chat["id"], run_id=job["id"], role="assistant",
-                        first_event_seq=first, content=notice + error)
-        store.update("run", job["id"], status="completed", provider="copilot", stop_reason="end_turn",
-                     summary=notice + error, final_message_id=old["id"])
+        save_legacy_report(store, job)
         stale = store.add("run", chat_id=chat["id"], origin="review", review_of=job["id"], auto_review=True,
                           status="queued", reviewer_key=reviewers.key(profile), review_digest="old", review_format=2)
         store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
@@ -365,6 +366,77 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         if peers:
             assert peers[0]["status"] == "queued" and peers[0]["review_digest"] == current["review_digest"]
         assert store.get("run", stale["id"])["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
+@pytest.mark.parametrize("already_repaired", [False, True])
+def test_repaired_writer_retires_old_revision_before_schedule_retry(tmp_path, monkeypatch, status, already_repaired):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        chat = post(http, "/chats")["id"]
+        watch = post(http, "/watches", {"chat_id": chat, "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        save_legacy_report(store, job)
+        writer = store.update("run", job["id"], requested_schedule=False, manual_trigger=False)
+
+        def review(turn, text):
+            peer = store.add("run", chat_id=chat, origin="review", review_of=turn["id"], auto_review=True,
+                             status="completed", review_outcome="assessed", review_changes_requested=True,
+                             review_digest=turn["review_digest"])
+            reply = store.add("message", chat_id=chat, run_id=peer["id"], role="assistant", content=text)
+            return store.update("run", peer["id"], final_message_id=reply["id"])
+
+        peer = review(writer, "Old feedback")
+        revision = reviewers.queue_watch_revision(store, writer)
+        answer = store.add("message", chat_id=chat, run_id=revision["id"], role="assistant", content="Old revision")
+        store.update("run", revision["id"], status=status, final_message_id=answer["id"], finished_at=now())
+        store.update("chat", chat, latest_result_id=revision["id"] if status == "completed" else writer["id"])
+        snapshot = store.add("run", chat_id="other", status="waiting",
+                             context=[{"messages": [{"message_id": answer["id"]}, {"message_id": peer["final_message_id"]}]}])
+        if already_repaired:
+            store.update("message", writer["final_message_id"], mode="run_failure", content="Copilot failed")
+            store.update("run", writer["id"], status="failed", stop_reason="provider_error",
+                         review_digest=None, summary="Copilot failed")
+        else:
+            store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
+            copilot_history.repair_retry_failures(store)
+            assert store.get("run", writer["id"])["status"] == "failed"
+            assert store.get("chat", chat)["latest_result_id"] == writer["id"]
+        queued = post(http, f"/runs/{writer['id']}/retry")["run"]
+        assert not queued.get("revision_run_id")
+        assert store.get("run", snapshot["id"])["context"] == [{"messages": []}]
+        result = store.add("message", chat_id=chat, run_id=writer["id"], role="assistant", content="Recovered")
+        active = store.update("run", queued["id"], status="running", session_id="fixture")
+        current = host.finish(active, "completed", "Recovered", final_message_id=result["id"])
+        assert [r["id"] for r in store.recent_responses()] == [result["id"]]
+        assert store.get("chat", chat)["latest_result_id"] == current["id"]
+        assert not current.get("revision_run_id")
+        assert http.post(f"/api/runs/{revision['id']}/retry").status_code == 409
+        current_watch = store.get("watch", watch["id"])
+        schedules.add_retryable_reports(store, [current_watch], store.run_summaries(), summary=True)
+        assert not current_watch.get("retryable_report_ids")
+        assert watch_chats.open_chat(store, watch["id"])["run_id"] == writer["id"]
+        assert [m["content"] for m in continuity.schedule_context(store, chat, None)] == ["Recovered"]
+        selected, = orchestration.selected_chats(store, {"id": "other"}, [chat])
+        assert [m["content"] for m in selected["messages"]] == ["Daily report", "Recovered"]
+        followup = store.add("run", origin="user", chat_id=chat, message_id="question")
+        assert [t["run_id"] for t in continuity.excerpts(store, followup, None, None)] == [writer["id"]]
+        assert store.get("message", answer["id"]) == answer
+        assert store.get("message", peer["final_message_id"])["content"] == "Old feedback"
+        assert store.get("run", revision["id"])["status"] == status
+        assert reviewers.queue_watch_revision(store, current) is None
+        fresh = review(current, "New feedback")
+        replacement = reviewers.queue_watch_revision(store, current)
+        assert replacement["revision_reviews"] == [fresh["id"]]
+        prompt = reviewers.revision_prompt(store, replacement)
+        assert "New feedback" in prompt and "Recovered" in prompt and "Old feedback" not in prompt
+        with pytest.raises(Problem, match="revision belongs to an earlier report"):
+            reviewers.revision_prompt(store, revision)
+        with pytest.raises(Problem, match="feedback belongs to an earlier report"):
+            reviewers.revision_prompt(store, {**replacement, "revision_reviews": [peer["id"]]})
 
 
 def test_old_review_cannot_request_revision_of_recovered_report(tmp_path):

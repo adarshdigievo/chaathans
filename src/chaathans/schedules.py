@@ -133,7 +133,7 @@ def add_retryable_reports(store, watches, runs, *, summary):
         watch = by_id.get(run.get("watch_id"))
         if watch and watch["last_run_id"] == run.get("source_run_id"):
             report = store.get("run", run["id"]) if summary else run
-            if same_instruction(report, watch):
+            if same_instruction(report, watch) and (not report.get("revision_of") or current_report_watch(store, report)):
                 watch.setdefault("retryable_report_ids", []).append(run["id"])
 
 

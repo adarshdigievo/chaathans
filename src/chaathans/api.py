@@ -20,7 +20,7 @@ from .account_usage import PROVIDERS as ALLOWANCE_PROVIDERS
 from .agent_updates import NoticeClaim
 from . import role_watches, watch_chats
 from . import experiment_patterns, experiment_results
-from . import elicitation, queued_turns, transcript
+from . import copilot_history, elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
 from .drafts import decide_draft, decide_project_files, preserve_recovery_fork
@@ -1072,6 +1072,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
             # Keep prior tool and evidence events in Activity. A scheduled
             # retry needs its own evidence budget and tool trace for review.
             with db().transaction():
+                # Earlier repairs could leave a terminal revision on the failed report.
+                copilot_history.retire_schedule_revision(db(), run)
                 boundary = db().event(identifier, {"type": "queued", "text": "You retried the watch assessment."})
                 queued = db().update(
                     "run",

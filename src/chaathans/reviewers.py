@@ -228,6 +228,8 @@ def queue_watch_revision(store, writer, *, requested=False):
 
 def revision_prompt(store, run):
     writer = store.get("run", run["revision_of"])
+    if writer.get("owner_retried") and writer.get("revision_run_id") != run["id"]:
+        raise Problem(409, "This revision belongs to an earlier report.")
     sensor = source_record(store, writer)
 
     def answer(turn):
@@ -236,6 +238,8 @@ def revision_prompt(store, run):
     reports = []
     for identifier in run["revision_reviews"]:
         peer = store.get("run", identifier)
+        if not current_review(writer, peer):
+            raise Problem(409, "This feedback belongs to an earlier report.")
         reports.append({"reviewer": peer.get("reviewer_name") or peer.get("provider"), "report": answer(peer)})
     return ("Revise the existing deliverable for the original watch assignment. Continue from the draft and its "
             "existing artifacts. Check each suggested correction against the evidence and the owner's scope. Fix "

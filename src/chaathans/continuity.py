@@ -18,12 +18,14 @@ CONTEXT_MESSAGE = """
           AND e.seq>json_extract(m.data,'$.first_event_seq')
           AND json_extract(e.data,'$.type')='queued'
       )
-      AND (json_extract(m.data,'$.first_event_seq') IS NOT NULL OR NOT EXISTS (
+      AND NOT EXISTS (
         SELECT 1 FROM objects report
         WHERE report.kind='run' AND report.id=json_extract(m.data,'$.run_id')
-          AND json_extract(report.data,'$.owner_retried')
-          AND json_extract(report.data,'$.final_message_id') IS NOT m.id
-      ))
+          AND ((json_extract(report.data,'$.proactive_outdated') IS NOT NULL
+                AND (json_extract(report.data,'$.revision_of') IS NOT NULL OR json_extract(report.data,'$.review_of') IS NOT NULL))
+            OR (json_extract(m.data,'$.first_event_seq') IS NULL AND json_extract(report.data,'$.owner_retried')
+                AND json_extract(report.data,'$.final_message_id') IS NOT m.id))
+      )
     ))
 """
 
@@ -67,6 +69,7 @@ def excerpts(store, run, binding, resume_id):
           AND ((json_extract(data,'$.origin')='user' AND json_extract(data,'$.source_run_id') IS NULL)
                OR (json_extract(data,'$.origin')='watch' AND json_extract(data,'$.schedule_owner_chat_id')=?))
           AND json_extract(data,'$.status')='completed'
+          AND (json_extract(data,'$.revision_of') IS NULL OR json_extract(data,'$.proactive_outdated') IS NULL)
           AND json_extract(data,'$.review_of') IS NULL AND json_extract(data,'$.helper_of') IS NULL
         ORDER BY seq DESC LIMIT 8
     """,

@@ -40,7 +40,7 @@ def _recorded_failure(store, run_id, first, content, watch_kind):
         return failure, error["seq"], end["seq"]
 
 
-def _restore_result(store, run):
+def _restore_result(store, run, *, original_status="completed"):
     # Undo the promotion in Host.finish only if no newer result replaced it.
     original = run["revision_of"]
     changed = store.db.execute("""
@@ -48,10 +48,10 @@ def _restore_result(store, run):
         WHERE kind='chat' AND id=? AND json_extract(data,'$.latest_result_id')=?
           AND EXISTS (
             SELECT 1 FROM objects r WHERE r.kind='run' AND r.id=?
-              AND json_extract(r.data,'$.chat_id')=? AND json_extract(r.data,'$.status')='completed'
+              AND json_extract(r.data,'$.chat_id')=? AND json_extract(r.data,'$.status')=?
               AND json_extract(r.data,'$.source_run_id')=?
           )
-    """, (original, run["chat_id"], run["id"], original, run["chat_id"], run["source_run_id"]))
+    """, (original, run["chat_id"], run["id"], original, run["chat_id"], original_status, run["source_run_id"]))
     if changed.rowcount:
         notices = store.setting("proactive-notices", [])
         if any(n.get("run") == run["id"] for n in notices):
@@ -111,6 +111,31 @@ def _remove_failed_context(store, message_ids):
                 changed[run_id] = context
     for run_id, context in changed.items():
         store.update("run", run_id, touch=False, context=context)
+
+
+def retire_schedule_revision(store, writer, *, repaired=None):
+    # The retry will reuse this writer's ID. Keep the old revision and its
+    # feedback in the transcript without letting them replace a new answer.
+    if writer.get("watch_kind") != "schedule" or not writer.get("revision_run_id"):
+        return
+    store.update("run", writer["id"], touch=False, revision_run_id=None)
+    stale = set()
+    for child in store.items("run", chat_id=writer["chat_id"]):
+        if child.get("helper_of"):
+            continue
+        if (child["id"] == writer["revision_run_id"] and child.get("revision_of") == writer["id"]
+                and writer.get("source_run_id") and child.get("source_run_id") == writer["source_run_id"]
+                and child.get("watch_id") == writer.get("watch_id")):
+            _restore_result(store, child, original_status=writer["status"])
+        elif child.get("review_of") != writer["id"]:
+            continue
+        if not child.get("proactive_outdated"):
+            store.update("run", child["id"], touch=False, proactive_outdated="The original scheduled report failed.")
+        stale.update(m["id"] for m in store.items("message", run_id=child["id"]) if m["role"] == "assistant")
+    if repaired is not None:
+        repaired.update(stale)
+    elif stale:
+        _remove_failed_context(store, stale)
 
 
 def repair_retry_failures(store):
@@ -176,6 +201,7 @@ def repair_retry_failures(store):
             # Reviews and revisions depend on the invalid answer. Waiting
             # questions can requeue them after restart. Helpers share review_of
             # but have their own assignments and do not use the review packet.
+            retire_schedule_revision(store, run, repaired=repaired)
             for child in store.items("run", chat_id=run["chat_id"]):
                 if child["status"] not in {"queued", "waiting"} or child.get("helper_of"):
                     continue
