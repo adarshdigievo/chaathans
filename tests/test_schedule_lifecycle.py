@@ -424,6 +424,41 @@ def test_retry_uses_only_the_new_schedule_attempt_for_review(tmp_path, monkeypat
         assert not writer.get("ended_with_activity") and packet["session_id"] == "local"
 
 
+@pytest.mark.parametrize("already_repaired", [False, True])
+def test_schedule_retry_retires_peer_feedback_without_revision(tmp_path, monkeypatch, already_repaired):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        chat = post(http, "/chats")["id"]
+        watch = post(http, "/watches", {"chat_id": chat, "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1"})
+        writer = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        save_legacy_report(store, writer)
+        if already_repaired:
+            store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
+            copilot_history.repair_retry_failures(store)
+        # The reviewer accepted the old report, so no revision was created.
+        peer = store.add("run", chat_id=chat, review_of=writer["id"], origin="review", auto_review=True,
+                         status="completed", review_outcome="assessed", review_changes_requested=False)
+        feedback = store.add("message", chat_id=chat, run_id=peer["id"], role="assistant", content="Old feedback")
+        store.update("run", peer["id"], final_message_id=feedback["id"])
+        helper = store.add("run", chat_id=chat, review_of=writer["id"], helper_of=writer["id"], status="completed")
+        snapshot = store.add("run", chat_id="other", status="waiting",
+                             context=[{"messages": [{"message_id": feedback["id"]}, {"message_id": "other"}]}])
+        if already_repaired:
+            post(http, f"/runs/{writer['id']}/retry")
+        else:
+            store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
+            copilot_history.repair_retry_failures(store)
+        assert store.get("run", snapshot["id"])["context"] == [{"messages": [{"message_id": "other"}]}]
+        assert not continuity.schedule_context(store, chat, None)
+        selected, = orchestration.selected_chats(store, {"id": "other"}, [chat])
+        assert [m["content"] for m in selected["messages"]] == ["Daily report"]
+        assert store.get("message", feedback["id"]) == feedback
+        assert store.get("run", helper["id"]) == helper
+
+
 @pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
 @pytest.mark.parametrize("already_repaired", [False, True])
 def test_repaired_writer_retires_old_revision_before_schedule_retry(tmp_path, monkeypatch, status, already_repaired):

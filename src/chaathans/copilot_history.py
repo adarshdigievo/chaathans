@@ -114,16 +114,18 @@ def _remove_failed_context(store, message_ids):
 
 
 def retire_schedule_revision(store, writer, *, repaired=None):
-    # The retry will reuse this writer's ID. Keep the old revision and its
-    # feedback in the transcript without letting them replace a new answer.
-    if writer.get("watch_kind") != "schedule" or not writer.get("revision_run_id"):
+    # The retry reuses this writer's ID. Even when no revision was
+    # requested, feedback on the failed answer belongs only in history.
+    if writer.get("watch_kind") != "schedule":
         return
-    store.update("run", writer["id"], touch=False, revision_run_id=None)
+    revision_id = writer.get("revision_run_id")
+    if revision_id:
+        store.update("run", writer["id"], touch=False, revision_run_id=None)
     stale = set()
     for child in store.items("run", chat_id=writer["chat_id"]):
         if child.get("helper_of"):
             continue
-        if (child["id"] == writer["revision_run_id"] and child.get("revision_of") == writer["id"]
+        if (child["id"] == revision_id and child.get("revision_of") == writer["id"]
                 and writer.get("source_run_id") and child.get("source_run_id") == writer["source_run_id"]
                 and child.get("watch_id") == writer.get("watch_id")):
             _restore_result(store, child, original_status=writer["status"])
