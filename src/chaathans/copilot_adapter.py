@@ -411,16 +411,20 @@ def diagnostic_header(line, start=0):
     return line.startswith((EXECUTION_HEADER, "Error: Failed to get response from the AI model"), start)
 
 
+def diagnostic_line(line):
+    """Only a complete or still-plausible provider error owns subsequent lines."""
+    return has_execution_header(line) or (
+        truncated_retry_failure(line) and (retry_failure_prefix(line) or response_failure(line) is not None)
+    )
+
+
 def embedded_retry_notice(text):
     """Find a full or split retry line after prose, outside quoted logs."""
     if "I" not in text or ("\n" not in text and "\r" not in text):
         return None
-    # Ordinary Info: and Warning: prose can precede a real retry line.
     # Leave leading provider notices to the bundle parser.
     first = re.split(r"[\r\n]", text.lstrip(), maxsplit=1)[0].rstrip()
-    # Only a provider diagnostic owns the remaining lines. An ordinary
-    # heading such as "retried manually" can precede a real retry notice.
-    if has_execution_header(first) or truncated_retry_failure(first) or is_notice(first) or is_skill_warning(first):
+    if diagnostic_line(first) or is_notice(first) or is_skill_warning(first):
         return None
     fences = code_ranges(text)
     fence = next(fences, None)
@@ -433,8 +437,7 @@ def embedded_retry_notice(text):
         if fence and start >= fence[0]:
             continue
         if match[2] == "Error: ":
-            line = match[0].lstrip()
-            if has_execution_header(line) or truncated_retry_failure(line):
+            if diagnostic_line(match[0].strip()):
                 return None
             continue
         if is_retry_notice(match[0]):

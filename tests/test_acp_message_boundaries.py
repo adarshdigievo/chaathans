@@ -1152,13 +1152,18 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 @pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between",
-                                  "info", "warning", "error_heading", "error_line", "manual", "manual_line", "adjacent", "adjacent_line"])
+                                  "info", "warning", "error_heading", "error_line", "manual", "manual_line", "adjacent", "adjacent_line",
+                                  "numeric", "numeric_line", "numeric_split", "numeric_suffix"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
     notice = "Info: Request failed due to a transient API error. Retrying..."
     answer = {"info": "Info: Test report", "warning": "Warning: Expected delay",
+              "numeric": "Error: Failed to get response from the AI model; retried 5 times and it worked.",
+              "numeric_line": "Report" + ending + "Error: Failed to get response from the AI model; retried 5 times and it worked.",
+              "numeric_split": "Error: Failed to get response from the AI model; retried 5 times and it worked.",
+              "numeric_suffix": "Error: Failed to get response from the AI model; retried 50 times yesterday.",
               "manual": "Error: Failed to get response from the AI model; retried manually.",
               "manual_line": "Report" + ending + "Error: Failed to get response from the AI model; retried manually.",
               "adjacent": "Error: Execution failed:example", "adjacent_line": "Report" + ending + "Error: Execution failed:example",
@@ -1189,10 +1194,13 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
                 await send("agent_message_chunk", notice)
                 await send("agent_message_chunk", error + ending + "E")
                 await send("agent_message_chunk", "xample")
-            elif case in {"notice_last", "error_line", "error_heading", "manual_line", "adjacent_line"}:
+            elif case in {"notice_last", "error_line", "error_heading", "manual_line", "adjacent_line", "numeric_line"}:
                 await send("agent_message_chunk", ending.join([answer, notice]))
                 await send("agent_message_chunk", error)
-            elif case in ("notice_between", "info", "warning", "manual", "adjacent"):
+            elif case == "numeric_split":
+                await send("agent_message_chunk", answer.partition("and it")[0])
+                await send("agent_message_chunk", ending.join(["and it worked.", notice, error]))
+            elif case in ("notice_between", "info", "warning", "manual", "adjacent", "numeric", "numeric_suffix"):
                 await send("agent_message_chunk", ending.join([answer, notice, error]))
             elif case in {"early", "example"}:
                 await send("agent_message_chunk", ending.join([notice, answer, "E"]))
