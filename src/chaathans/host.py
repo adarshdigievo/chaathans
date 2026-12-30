@@ -1861,6 +1861,13 @@ class Host:
             current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
                               or bool(schedules.current_report_watch(store, finished)))
             superseded_retry = bool(finished.get("owner_retried") and not current_result)
+            # A retry reuses the unread failure's ID. Drop that pointer only
+            # if the obsolete attempt still owns it, never a newer finding.
+            if superseded_retry:
+                store.db.execute("""
+                    UPDATE objects SET data=json_remove(data,'$.latest_result_id')
+                    WHERE kind='chat' AND id=? AND json_extract(data,'$.latest_result_id')=?
+                """, (run["chat_id"], run["id"]))
             # Neither revisions nor retries should resurface a superseded report in Recent Responses.
             if (not current_result and (finished.get("revision_of") or finished.get("owner_retried"))
                     and status in {"completed", "failed", "blocked", "interrupted"}):

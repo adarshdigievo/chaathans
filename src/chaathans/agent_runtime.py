@@ -2377,7 +2377,8 @@ class Session:
                     # status, or disappear with the previous attempt. A lone
                     # E after an incomplete HTTP code may start either one.
                     fresh = text.lstrip()
-                    if (copilot_adapter.has_execution_header(fresh) or copilot_adapter.truncated_retry_failure(fresh)
+                    if ((example and self.retry_fence.inline and not self.retry_prefix_embedded and fresh.startswith("`"))
+                            or copilot_adapter.has_execution_header(fresh) or copilot_adapter.truncated_retry_failure(fresh)
                             or (fresh.startswith("E") and copilot_adapter.retry_failure_prefix(fresh)
                                 and copilot_adapter.response_failure(self.retry_prefix))):
                         await self.flush_retry_prefix()

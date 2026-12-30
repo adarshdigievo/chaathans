@@ -1152,13 +1152,16 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 @pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between",
-                                  "info", "warning", "error_heading", "error_line"])
+                                  "info", "warning", "error_heading", "error_line", "manual", "manual_line", "adjacent", "adjacent_line"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
     notice = "Info: Request failed due to a transient API error. Retrying..."
     answer = {"info": "Info: Test report", "warning": "Warning: Expected delay",
+              "manual": "Error: Failed to get response from the AI model; retried manually.",
+              "manual_line": "Report" + ending + "Error: Failed to get response from the AI model; retried manually.",
+              "adjacent": "Error: Execution failed:example", "adjacent_line": "Report" + ending + "Error: Execution failed:example",
               "error_heading": "Error: File missing", "error_line": "Report" + ending + "Error: File missing"}.get(
                   case, "Partial answer in progress")
 
@@ -1186,10 +1189,10 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
                 await send("agent_message_chunk", notice)
                 await send("agent_message_chunk", error + ending + "E")
                 await send("agent_message_chunk", "xample")
-            elif case in {"notice_last", "error_line", "error_heading"}:
+            elif case in {"notice_last", "error_line", "error_heading", "manual_line", "adjacent_line"}:
                 await send("agent_message_chunk", ending.join([answer, notice]))
                 await send("agent_message_chunk", error)
-            elif case in ("notice_between", "info", "warning"):
+            elif case in ("notice_between", "info", "warning", "manual", "adjacent"):
                 await send("agent_message_chunk", ending.join([answer, notice, error]))
             elif case in {"early", "example"}:
                 await send("agent_message_chunk", ending.join([notice, answer, "E"]))
@@ -2760,7 +2763,7 @@ def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, 
 @pytest.mark.parametrize("marker", ["`", "``"])
 @pytest.mark.parametrize("mode", ["standalone", "split", "same_frame", "late_close", "late_retry", "unclosed", "closed_before", "blank",
                                   "characters", "mismatch", "split_crlf", "second_error",
-                                  "padded_inline", "tab_inline", "padded_partial", "tab_partial", "padded_soft_break"])
+                                  "padded_inline", "tab_inline", "padded_partial", "tab_partial", "padded_soft_break", "cutoff", "cutoff_soft_break"])
 def test_copilot_multiline_code_span(tmp_path, marker, mode):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -2786,6 +2789,8 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
         "padded_partial": ["See " + marker, "    " + explicit[:11], explicit[11:], marker],
         "tab_partial": ["See " + marker, "\t" + explicit[:11], explicit[11:], marker],
         "padded_soft_break": [prefix, "    " + explicit, marker],
+        "cutoff": ["See " + marker, generic.partition(" Last error:")[0], marker + "."],
+        "cutoff_soft_break": [prefix, generic.partition(";")[0], marker],
     }[mode]
 
     async def emit(event):
@@ -2866,7 +2871,14 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
 @pytest.mark.parametrize("opener,closer", [("~~~python\n", "\n~~~"), ("> ", "\n"), ("See `", "`.")])
 @pytest.mark.parametrize("ending", ["", "; retried 5 times"])
 @pytest.mark.parametrize("close", [True, False])
-def test_cut_off_retry_followed_by_an_explicit_failure(tmp_path, opener, closer, ending, close):
+@pytest.mark.parametrize("followup", [
+    "Error: Execution failed: private",
+    "Info: Reconnecting · attempt 1\nError: Execution failed: private",
+    "Info: Recon|necting · attempt 1\nError: Execution failed: private",
+    "Info: Reconnecting · attempt 1\r\nError: Failed to get response from the AI model; retried 2 times Last error: 502 private",
+    " \r\n    Error: Execution failed: private",
+])
+def test_cut_off_retry_followed_by_another_failure(tmp_path, opener, closer, ending, close, followup):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "fixture"
     events = []
@@ -2875,8 +2887,8 @@ def test_cut_off_retry_followed_by_an_explicit_failure(tmp_path, opener, closer,
         events.append(event)
 
     async def request(*args, **kwargs):
-        error = "Error: Failed to get response from the AI model" + ending + "\nError: Execution failed: private"
-        for text in [opener, error] + ([closer] if close else []):
+        error = "Error: Failed to get response from the AI model" + ending + "\n" + followup
+        for text in [opener, *error.split("|")] + ([closer] if close else []):
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})

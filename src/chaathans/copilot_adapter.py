@@ -407,8 +407,7 @@ def fenced_diagnostic(text):
 
 
 def diagnostic_header(line, start=0):
-    # An ordinary error heading can precede a real retry notice. Only a
-    # provider diagnostic owns the remainder of a multi-line frame.
+    # Avoid copying a long suffix for every line of an ordinary log.
     return line.startswith((EXECUTION_HEADER, "Error: Failed to get response from the AI model"), start)
 
 
@@ -419,7 +418,9 @@ def embedded_retry_notice(text):
     # Ordinary Info: and Warning: prose can precede a real retry line.
     # Leave leading provider notices to the bundle parser.
     first = re.split(r"[\r\n]", text.lstrip(), maxsplit=1)[0].rstrip()
-    if diagnostic_header(first) or is_notice(first) or is_skill_warning(first):
+    # Only a provider diagnostic owns the remaining lines. An ordinary
+    # heading such as "retried manually" can precede a real retry notice.
+    if has_execution_header(first) or truncated_retry_failure(first) or is_notice(first) or is_skill_warning(first):
         return None
     fences = code_ranges(text)
     fence = next(fences, None)
@@ -432,7 +433,8 @@ def embedded_retry_notice(text):
         if fence and start >= fence[0]:
             continue
         if match[2] == "Error: ":
-            if diagnostic_header(match[0].lstrip()):
+            line = match[0].lstrip()
+            if has_execution_header(line) or truncated_retry_failure(line):
                 return None
             continue
         if is_retry_notice(match[0]):
@@ -530,12 +532,22 @@ def stacked_retry_failure(text):
     part = text.lstrip()
     if not part.startswith("Error: Failed to get response from the AI model"):
         return False
-    boundary = re.search(r"[\r\n]+[ \t]*(?=E)", part)
+    boundary = re.search(r"[\r\n]", part)
     if not boundary:
         return False
-    first, second = part[:boundary.start()], part[boundary.end():]
-    return (truncated_retry_failure(first) and retry_failure_prefix(first)
-            and (has_execution_header(second) or truncated_retry_failure(second) or retry_failure_prefix(second)))
+    first = part[:boundary.start()]
+    if not (truncated_retry_failure(first) and retry_failure_prefix(first)):
+        return False
+    # A reconnect notice or a blank line can separate the two errors.
+    # Inspect each line once, without copying the rest of a long frame.
+    for line in part[boundary.end():].splitlines():
+        candidate = line.lstrip()
+        if is_retry_notice(candidate) or retry_notice_prefix(candidate):
+            return True
+        if candidate.startswith("E") and (
+                has_execution_header(candidate) or truncated_retry_failure(candidate) or retry_failure_prefix(candidate)):
+            return True
+    return False
 
 
 class ResponseFailure:

@@ -44,7 +44,8 @@ def latest_assessment(store, watch):
     row = store.db.execute("""
         SELECT id FROM objects WHERE kind='run' AND json_extract(data,'$.chat_id')=?
           AND json_extract(data,'$.source_run_id')=? AND json_extract(data,'$.review_of') IS NULL
-          AND (json_extract(data,'$.revision_of') IS NULL OR json_extract(data,'$.proactive_outdated') IS NULL)
+          AND (json_extract(data,'$.proactive_outdated') IS NULL
+               OR (json_extract(data,'$.revision_of') IS NULL AND json_extract(data,'$.owner_retried') IS NOT 1))
           ORDER BY seq DESC LIMIT 1
     """, (source["chat_id"], source["id"])).fetchone()
     return store.get("run", row[0]) if row else None

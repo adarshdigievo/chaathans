@@ -177,7 +177,9 @@ def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit)
         watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
                                         "cron": "0 9 * * 1", "web_research": True})
         job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
-        store.update("run", job["id"], status="failed", manual_trigger=False)
+        failed = store.update("run", job["id"], status="running", manual_trigger=False)
+        host.finish(failed, "failed", "No answer")
+        assert store.get("chat", chat["id"])["latest_result_id"] == job["id"]
         retry = f"/api/runs/{job['id']}/retry"
         if stage == "enqueue":
             state = http.get("/api/state", headers={"x-chaathans-view": "summary"}).json()
@@ -188,6 +190,8 @@ def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit)
         if stage == "running":
             active = store.update("run", job["id"], status="running")
         assert http.patch("/api/watches/" + watch["id"], json=edit).status_code == 200
+        if stage == "running" and edit.get("prompt"):
+            store.update("chat", chat["id"], latest_result_id="newer")
         if stage == "enqueue":
             assert http.post(retry).status_code == 409
             for headers in ({}, {"x-chaathans-view": "summary"}):
@@ -196,13 +200,23 @@ def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit)
         elif stage == "queued":
             http.portal.call(host.wake.set)
             eventually(lambda: store.get("run", job["id"])["status"] == "cancelled", timeout=4)
+            assert not store.get("chat", chat["id"]).get("latest_result_id")
         else:
             store.update("watch", watch["id"], last_status="scheduled")
             result = store.add("message", chat_id=chat["id"], run_id=job["id"], role="assistant", content="Old report")
             host.finish(active, "completed", "Old report", final_message_id=result["id"])
             assert store.get("watch", watch["id"])["last_status"] == "scheduled"
-            assert not store.get("chat", chat["id"]).get("latest_result_id")
+            assert store.get("chat", chat["id"]).get("latest_result_id") == ("newer" if edit.get("prompt") else None)
+            assert watch_chats.latest_assessment(store, store.get("watch", watch["id"])) is None
             assert not store.recent_responses()
+            selected, = orchestration.selected_chats(store, {"id": "other"}, [chat["id"]])
+            followup = store.add("run", origin="user", chat_id=chat["id"], message_id="question")
+            context = continuity.schedule_context(store, chat["id"], None)
+            excerpts = continuity.excerpts(store, followup, None, None)
+            assert result["id"] not in [m["message_id"] for m in context]
+            assert result["id"] not in [m["message_id"] for m in selected["messages"]]
+            assert job["id"] not in [turn["run_id"] for turn in excerpts]
+            assert store.get("message", result["id"]) == result
 
 
 @pytest.mark.parametrize("requested", [False, True])
