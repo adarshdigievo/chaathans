@@ -254,6 +254,7 @@ export interface Run {
   watch_kind?: string;
   watch_name?: string;
   manual_trigger?: boolean;
+  requested_schedule?: boolean;
   tonight_id?: string;
   experiment_focus?: string;
   background_provider_reason?: string;
@@ -316,6 +317,8 @@ export interface Run {
   reviewer_name?: string | null;
   review_requester?: string;
   review_of?: string | null;
+  review_digest?: string | null;
+  owner_retried?: boolean;
   auto_review?: boolean;
   options?: ConfigOption[];
 }
@@ -458,12 +461,15 @@ export interface TranscriptNotice {
 }
 export type NotebookTarget = { extension_id: string; page_id: string };
 export interface Watch {
+  retryable_report_ids?: string[];
+  current_recovered_report_ids?: string[];
   follows_project_role?: boolean;
   role_retired?: boolean;
   web_research?: boolean | null;
   notebook_target?: NotebookTarget | null;
   chat_id?: string | null;
-  watch_chat_id?:string;
+  watch_chat_id?: string | null;
+  schedule_chat_id?: string | null;
   sample_path?: string | null;
   example_check?: {outcome: string; detail: string; checked_at: string} | null;
   last_catchup?: {due_at: string; checked_at: string; detail: string} | null;

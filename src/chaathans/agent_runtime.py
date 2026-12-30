@@ -30,7 +30,8 @@ from .acp_observation import (
     text_result,
 )
 from .acp_transport import (
-    AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentStartupOffline, AgentUpdateRequired,
+    AgentAuthenticationRequired, AgentConnectionFailed, AgentDisconnected, AgentError, AgentResponseError,
+    AgentStartupOffline, AgentUpdateRequired,
     PERMISSION_WITHDRAWN, Connection, LateToolStatus, PermissionGrant, RedactedTool,
     permission_values, process_group, redact_credential, safe_message,
 )
@@ -49,6 +50,8 @@ _CODEX_SIGNIN_LOCK = Lock()
 _CODEX_SIGNIN_CACHE = {}
 _ACCOUNT_TAG_KEY = os.urandom(32)
 PROMPT_IDLE_SECONDS = 20 * 60
+RETRY_ACTIVITY_DELAY = 0.35
+RETRY_PREVIEW_BYTES = 4096
 SESSION_REOPEN_TIMEOUT = 90
 
 
@@ -1317,6 +1320,20 @@ class Session:
         self.expected_permission = self.reported_permission = None
         self.claude_auto_offered = False
         self.claude_checked_model = None
+        self.copilot_retrying = False
+        self.pending_retry_error = None
+        self.retry_prefix = ""
+        self.retry_prefix_embedded = False
+        self.retry_followup = ""
+        self.retry_quote = ""
+        self.retry_indents = {}
+        self.retry_activity = False
+        self.retry_deltas = []
+        self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
+        self.retry_lock = asyncio.Lock()
+        self.retry_timer = None
+        self.retry_fence = None
+        self.published_boundary = self.published_answer = False
         self.after_progress = False
         self.last_used = time.monotonic()
         self.profile = (
@@ -1773,7 +1790,8 @@ class Session:
             self.check_prompt_permissions()
 
         options = {}
-        if isinstance(before_prompt, PromptGuard):
+        # A schedule or checkout can change while waiting for adapter stdin.
+        if before_prompt is not None:
             options["before_write"] = authorize
         else:
             await authorize()
@@ -1791,11 +1809,39 @@ class Session:
         try:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
-                self.provider_error = None
-                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks},
-                                                    timeout=None, **options)
-                if self.provider_error:
-                    raise AgentError(self.provider_error)
+                self.pending_retry_error = None
+                self.copilot_retrying = False
+                try:
+                    result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks},
+                                                        timeout=None, **options)
+                except BaseException as exc:
+                    # On disconnect, timeout or cancellation, do not publish
+                    # an unclassified header. Tools may already have run.
+                    async with self.retry_lock:
+                        self.stop_retry_timer(cancelling=isinstance(exc, asyncio.CancelledError))
+                        # The response can reject before a buffered wrapper or
+                        # partial status code reaches the normal end-turn flush.
+                        failure = self.pending_retry_error
+                        if self.provider == "copilot" and not failure and isinstance(exc, AgentError) and exc.rpc_rejection:
+                            from . import copilot_adapter
+                            # A rejection can be the first and only provider frame.
+                            failure = copilot_adapter.buffered_failure(self.retry_prefix) or copilot_adapter.ResponseFailure()
+                        self.retry_prefix = ""
+                        await self.replay_retry_chunks()
+                    # A generic RPC rejection can repeat private provider
+                    # detail. Keep typed transport and sign-in errors intact.
+                    if failure and isinstance(exc, AgentError) and exc.rpc_rejection:
+                        raise AgentResponseError(str(failure)) from None
+                    raise
+                async with self.retry_lock:
+                    self.stop_retry_timer()
+                    await self.flush_retry_prefix()
+                    if self.retry_quote and result.get("stopReason") in ("end_turn", "max_tokens"):
+                        await self.continue_retry_quote("", final=True)
+                # Preserve cancellation, but keep a recorded provider failure
+                # identifiable even when the adapter reports another stop reason.
+                if self.pending_retry_error and result.get("stopReason") != "cancelled":
+                    raise AgentResponseError(str(self.pending_retry_error))
                 # The run can continue into another prompt. Don't leave
                 # an ambiguous result running or invent an exit for it.
                 for display in tuple(self.unmatched_completions):
@@ -1809,6 +1855,300 @@ class Session:
             raise AgentError("The agent stopped reporting activity during this turn. Check its connection, then retry.") from exc
         finally:
             self.prompt_deadline = None
+            self.pending_retry_error = None
+            self.copilot_retrying = False
+            self.retry_prefix = ""
+            self.retry_prefix_embedded = False
+            self.retry_followup = ""
+            self.retry_quote = ""
+            self.retry_indents.clear()
+            self.retry_activity = False
+            self.retry_deltas.clear()
+            self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
+            self.retry_fence = None
+            self.published_boundary = self.published_answer = False
+            self.stop_retry_timer()
+
+    def stop_retry_timer(self, *, cancelling=False):
+        timer, self.retry_timer = self.retry_timer, None
+        if timer is not None:
+            if timer.done() and not timer.cancelled():
+                # Retrieve a failed publication without letting it replace
+                # cancellation or prevent replay of buffered answer text.
+                error = timer.exception()
+                if error is not None and not cancelling:
+                    raise error
+            else:
+                timer.cancel()
+
+    async def release_retry_activity(self):
+        await asyncio.sleep(RETRY_ACTIVITY_DELAY)
+        async with self.retry_lock:
+            if self.retry_prefix and self.retry_deltas:
+                from . import copilot_adapter
+                if not (self.retry_prefix.startswith("Error: Execution failed: ")
+                        or copilot_adapter.truncated_retry_failure(self.retry_prefix)):
+                    # Ambiguous text can still turn out to be ordinary prose.
+                    # Release live activity, retaining only the positions of
+                    # boundaries and tagged text until the prefix is known.
+                    # Revisit only newly queued activity, not the entire
+                    # answer on every timer tick.
+                    pending = self.retry_deltas[self.retry_scanned:]
+                    del self.retry_deltas[self.retry_scanned:]
+                    for index, item in enumerate(pending):
+                        _, message_id, delta = item
+                        if message_id is None and delta is not None:
+                            try:
+                                await self.emit(delta)
+                            except BaseException:
+                                self.retry_deltas.extend(pending[index + 1:])
+                                raise
+                        else:
+                            self.retry_deltas.append(item)
+                            if message_id is None:
+                                # Retain the tool or thought boundary for
+                                # replay, but preview only the reply after it.
+                                self.retry_preview_start = len(self.retry_deltas)
+                                self.retry_preview_size = 0
+                    self.retry_scanned = len(self.retry_deltas)
+                    await self.preview_tagged_reply()
+                    return
+                # Publishing changes message_texts. Capture whether the
+                # reply was new while its original ID is still observable.
+                self.discard_prior_fragments()
+                boundary, answer = self.retry_recovery()
+                await self.replay_retry_chunks()
+                self.published_boundary, self.published_answer = boundary, answer
+
+    async def preview_tagged_reply(self):
+        # Keep the complete stream for canonical replay. A preview is only
+        # the beginning of a single current reply, never provider text.
+        start = self.retry_preview_start
+        previous = self.retry_preview_size
+        if start >= len(self.retry_deltas) or previous >= RETRY_PREVIEW_BYTES:
+            return
+        tag = self.retry_deltas[start][1]
+        if not tag or tag in self.prior_message_ids:
+            return
+        head = bytearray()
+        for index in range(start, len(self.retry_deltas)):
+            _, mid, text = self.retry_deltas[index]
+            if mid != tag:
+                return
+            remaining = RETRY_PREVIEW_BYTES - len(head)
+            head.extend(text[:remaining].encode(errors="replace")[:remaining])
+            if len(head) == RETRY_PREVIEW_BYTES:
+                break
+        # Stream short replies promptly, then double the visible prefix
+        # between snapshots to bound repeated output even one byte at a time.
+        if len(head) <= previous or (previous >= 64 and len(head) < min(2 * previous, RETRY_PREVIEW_BYTES)):
+            return
+        preview = head.decode(errors="ignore")
+        self.retry_preview_size = len(head)
+        if preview.strip() and len(preview.encode()) > previous:
+            await self.emit({"type": "delta", "message_id": tag, "text": preview,
+                             "_retry_preview": True, "new_message": bool(start)})
+
+    def discard_prior_fragments(self):
+        # Before a split header is recognizable, a reused ID can still
+        # begin an ordinary answer. Once confirmed, apply the same rule
+        # to buffered deltas as to fragments arriving after the failure.
+        self.retry_deltas = [
+            item for item in self.retry_deltas
+            if item[1] not in self.prior_message_ids or item[1] in self.message_texts
+        ]
+        self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
+
+    def retry_recovery(self):
+        boundary = self.published_boundary
+        answer = self.published_answer
+        # Treat the first nonblank occurrence as the start of a message,
+        # whether or not the timer has put it in message_texts yet.
+        seen = set()
+        for _, message_id, delta in self.retry_deltas:
+            if message_id is None:
+                boundary = boundary or delta is None
+            elif delta.strip() and message_id not in seen and message_id not in self.message_texts:
+                seen.add(message_id)
+                answer = answer or boundary
+        return boundary, answer
+
+    def continues_message(self, message_id):
+        # A pending failure keeps late fragments with their old message. A
+        # retry notice alone does not erase a tool or thought boundary.
+        return message_id in self.message_texts and (
+            not self.after_progress or message_id != self.current_message_id or self.pending_retry_error is not None
+        )
+
+    async def finish_retry_example(self):
+        # A closing delimiter can end exactly at a message boundary.
+        # Only publish the held example if the delimiter actually closed it.
+        if self.retry_quote:
+            await self.continue_retry_quote("", final=True)
+            self.retry_quote = ""
+        self.retry_prefix_embedded = False
+
+    async def mark_reply_boundary(self):
+        # A new thought or tool ends the example. Usage, plans and updates
+        # to an existing tool can arrive between any two pieces of code.
+        await self.finish_retry_example()
+        if self.retry_prefix:
+            # Unclassified prose and tagged deltas arrived before this event.
+            # Apply the boundary at its original position when replaying them.
+            self.retry_activity = True
+            self.retry_deltas.append((len(self.retry_prefix), None, None))
+        else:
+            self.after_progress = True
+
+    async def emit_activity(self, event):
+        if self.retry_prefix:
+            # The host derives transcript boundaries from the event stream.
+            # Delay only publication, never tool tracking or idle-time updates.
+            self.retry_deltas.append((len(self.retry_prefix), None, event))
+        else:
+            await self.emit(event)
+
+    async def replay_retry_chunks(self, text=""):
+        # Same-message deltas can interleave an untagged prefix. Keep them in
+        # arrival order if it is prose, or emit only the deltas for a diagnostic.
+        start = 0
+        self.published_boundary = self.published_answer = False
+        indent = self.retry_indents.pop(None, "") if text else ""
+        for offset, message_id, delta in self.retry_deltas:
+            if text and offset > start:
+                await self.append_message_chunk(indent + text[start:offset], None, False)
+                indent = ""
+            start = offset
+            if message_id is None:
+                if delta is None:
+                    self.after_progress = True
+                else:
+                    await self.emit(delta)
+                continue
+            continuing = self.continues_message(message_id)
+            if not continuing and not delta.strip():
+                self.retry_indents[message_id] = self.retry_indents.get(message_id, "") + delta
+            else:
+                await self.append_message_chunk(self.retry_indents.pop(message_id, "") + delta, message_id, continuing)
+        self.retry_deltas.clear()
+        self.retry_scanned = self.retry_preview_start = self.retry_preview_size = 0
+        if text[start:]:
+            await self.append_message_chunk(indent + text[start:], None, False)
+
+    async def continue_retry_quote(self, text, *, final=False):
+        # Only a closing line can confirm an error embedded in the previous
+        # frame as quoted code. Never include another diagnostic or activity.
+        held, self.retry_quote = self.retry_quote, ""
+        joined = held + text
+        if self.retry_fence.inline and not self.retry_fence.quoted:
+            end = self.retry_fence.span_closing_offset(joined, final)
+        else:
+            end = self.retry_fence.closing_offset(joined + ("\n" if final else ""))
+        if (end or len(joined)) > 8192:
+            return text
+        continuation = text[:end - len(held) if end else None]
+        if self.retry_fence.possible_diagnostics or continuation.strip(" \t\r\n`~"):
+            # A quoted log may continue across lines. A separate provider
+            # frame still ends the quotation before any text is published.
+            # A space in the middle of its header may be a frame of its own.
+            if self.retry_fence.separate_diagnostic(continuation):
+                return text
+        if not end:
+            self.retry_quote = joined
+            return text
+        self.pending_retry_error = None
+        await self.append_message_chunk(joined[:end], None, False)
+        return joined[end:]
+
+    def mark_response_failure(self, error, *, quote="", text=""):
+        from . import copilot_adapter
+
+        # The last line may already begin another unfinished diagnostic.
+        if tail := copilot_adapter.trailing_diagnostic(text):
+            error = error.consume_followup(tail)
+        self.pending_retry_error = error
+        self.retry_quote = quote
+        if not quote:
+            self.retry_fence = None
+        self.retry_indents.pop(None, None)
+        self.after_progress = False
+
+    async def flush_retry_prefix(self, *, continuing_answer=False):
+        if self.retry_prefix:
+            text, self.retry_prefix = self.retry_prefix, ""
+            self.retry_followup = ""
+            self.retry_activity = False
+            from . import copilot_adapter
+            if copilot_adapter.is_retry_notice(text):
+                self.copilot_retrying = True
+                await self.replay_retry_chunks()
+                await self.emit({"type": "notice", "text": text.strip()})
+            elif error := copilot_adapter.buffered_failure(text):
+                # A fragment interleaved with a truncated failure cannot by
+                # itself make end_turn successful. Replay it as a new answer
+                # only when another chunk actually continues that answer.
+                # A fresh tagged answer after an intervening tool or thought
+                # can also recover, even when there is no more untagged text.
+                self.discard_prior_fragments()
+                boundary, recovered = self.retry_recovery()
+                if self.published_answer or (continuing_answer and not boundary):
+                    # No tool or thought separated the partial reply from
+                    # this continuation. Keep them in one message even if
+                    # the timer already published the first part.
+                    await self.replay_retry_chunks()
+                    return
+                continuing_answer = continuing_answer or recovered
+                if continuing_answer:
+                    self.mark_response_failure(error)
+                await self.replay_retry_chunks()
+                if not continuing_answer:
+                    self.mark_response_failure(error)
+            else:
+                await self.replay_retry_chunks(text)
+
+    async def append_message_chunk(self, text, message_id, continuing_message):
+        named = isinstance(message_id, str) and bool(message_id)
+        event = {"type": "delta"}
+        if named:
+            event["message_id"] = message_id
+        if continuing_message:
+            # A late delta belongs to its original message, even after the final answer starts.
+            event["new_message"] = False
+            parts = self.message_texts[message_id]
+        else:
+            distinct = (self.after_progress or self.pending_retry_error is not None
+                        or (named and self.current_message_id is not None))
+            if self.text and distinct:
+                event["new_message"] = True
+                self.text = []
+                self.current_message_id = None
+            elif named or (self.provider == "copilot" and self.text):
+                # A timer can have emitted later progress before this delta.
+                # Do not let the host infer a new message from that progress.
+                event["new_message"] = False
+            parts = self.text
+            if named:
+                self.current_message_id = message_id
+                self.message_texts[message_id] = parts
+        if parts is self.text:
+            if self.provider == "copilot":
+                from . import copilot_adapter
+                # Follow the actual answer, including tagged code, indentation
+                # and replayed prefixes. Late deltas belong to a different fence.
+                if self.retry_fence is None or event.get("new_message"):
+                    self.retry_fence = copilot_adapter.StreamingFence()
+                self.retry_fence.feed(text)
+            # Late deltas for a known ID belong to its existing answer.
+            interleaved = (named and self.pending_retry_error and self.pending_retry_error.awaiting_detail
+                           and not self.after_progress)
+            if not continuing_message and not interleaved:
+                # A retry can stream a partial answer before failing. Keep
+                # recognizing its terminal diagnostics until the prompt ends.
+                self.pending_retry_error = None
+            if self.pending_retry_error is None:
+                self.after_progress = False
+        parts.append(text)
+        await self.emit({**event, "text": text})
 
     def reused_tool_id(self, key):
         return key in self.previous_tool_ids or key in getattr(self.conn, "buffered_tool_ids", ())
@@ -1827,6 +2167,20 @@ class Session:
         return retry_output_target(update, previous, current)
 
     async def notify(self, method, params):
+        if self.provider != "copilot":
+            return await self.apply_notification(method, params)
+        async with self.retry_lock:
+            if self.retry_timer and self.retry_timer.done():
+                self.stop_retry_timer()
+            await self.apply_notification(method, params)
+            if not self.retry_deltas:
+                self.stop_retry_timer()
+            elif self.retry_timer is None:
+                self.retry_timer = asyncio.create_task(self.release_retry_activity())
+
+    async def apply_notification(self, method, params):
+        from . import copilot_adapter
+
         if method != "session/update":
             return
         update = params.get("update", {})
@@ -1934,13 +2288,268 @@ class Session:
             return
         if not self.emit:
             return
+        if kind == "agent_message_chunk" and (incoming_id := update.get("messageId")):
+            if (isinstance(incoming_id, str) and incoming_id in self.prior_message_ids
+                    and incoming_id not in self.message_texts):
+                # A late fragment cannot start a recovery, even after activity.
+                # Ignore it before it can clear a quotation or enter the timer.
+                if (self.pending_retry_error or copilot_adapter.has_execution_header(self.retry_prefix.lstrip())
+                        or copilot_adapter.truncated_retry_failure(self.retry_prefix)):
+                    return
+            # A late delta belongs to an earlier message in this turn. It
+            # cannot replace the current answer or close its quoted log.
+            if (self.retry_quote and isinstance(incoming_id, str) and incoming_id in self.message_texts
+                    and self.message_texts[incoming_id] is not self.text):
+                content = update.get("content", {})
+                if (content.get("type") == "text" and content.get("text")
+                        and (self.conn is None or self.conn.prompt_open)):
+                    self.record_progress()
+                    await self.append_message_chunk(content["text"], incoming_id, True)
+                return
+            await self.finish_retry_example()
+        if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
+                                  or (kind == "agent_message_chunk" and update.get("messageId"))):
+            # Activity ends a bare execution header, so subsequent private
+            # detail cannot be mistaken for a fresh answer. A tagged reply
+            # or activity also cannot extend a notice's optional suffix.
+            if (copilot_adapter.is_retry_notice(self.retry_prefix)
+                    or (kind != "agent_message_chunk" and self.retry_prefix == copilot_adapter.EXECUTION_HEADER)):
+                await self.flush_retry_prefix()
         if kind == "agent_message_chunk":
             block = update.get("content", {})
             if block.get("type") == "text" and (text := block.get("text")):
                 if self.conn is not None and not self.conn.prompt_open:
                     return
                 message_id = update.get("messageId")
-                if isinstance(message_id, str) and message_id and message_id not in self.message_texts:
+                named = isinstance(message_id, str) and bool(message_id)
+                if self.retry_quote:
+                    text = await self.continue_retry_quote(text)
+                    if not text:
+                        self.record_progress()
+                        return
+                if self.retry_followup and not named:
+                    # An incomplete notice after a cut-off failure must not
+                    # hide the start of a second, independent diagnostic.
+                    if copilot_adapter.fenced_diagnostic(text):
+                        await self.flush_retry_prefix()
+                    else:
+                        joined, self.retry_followup = self.retry_followup + text, ""
+                        # Activity can separate two fragments of another
+                        # diagnostic, but a fresh answer owns only its text.
+                        if not self.retry_activity or copilot_adapter.diagnostic_start(joined, True):
+                            text = joined
+                quoted = bool(self.retry_fence and not self.after_progress and not self.pending_retry_error
+                              and (self.retry_fence.quoted or self.retry_fence.completes_opening(text)))
+                # After a retry, the first line's indentation is held until
+                # we know it belongs to an answer. Use it only to recognize
+                # character-streamed code, never to mask a separate error.
+                indented = self.retry_indents.get(None, "").lstrip("\r\n").startswith(("    ", "\t"))
+                if indented and self.retry_fence is None:
+                    self.retry_fence = copilot_adapter.StreamingFence()
+                example = self.retry_fence and not self.pending_retry_error and (
+                    indented or (not self.after_progress and (self.retry_fence.inline or self.retry_fence.quoted_line))
+                )
+                if (quoted or example) and not named:
+                    # A plan or tool result can be replayed in order without
+                    # interrupting character-by-character code examples.
+                    if (self.retry_fence.spelled_header(self.retry_prefix, text)
+                            and all(mid is None and item is not None for _, mid, item in self.retry_deltas)):
+                        self.record_progress()
+                        header, self.retry_prefix = self.retry_prefix + text, ""
+                        if self.retry_fence.continued_span and header.startswith("Error:"):
+                            # The earlier line might just have an unmatched
+                            # backtick. Wait for its matching delimiter.
+                            await self.replay_retry_chunks()
+                            self.mark_response_failure(copilot_adapter.ResponseFailure.execution(header), quote=header)
+                            return
+                        await self.replay_retry_chunks(header)
+                        return
+                # A complete wrapper delivered separately owns the next detail
+                # frame even without a space. Keep a whitespace continuation
+                # buffered so a nested retry header can still report its status.
+                if (not named and self.retry_prefix == copilot_adapter.EXECUTION_HEADER
+                        and not self.retry_prefix_embedded and not text[0].isspace()):
+                    await self.flush_retry_prefix()
+                if (not named and self.retry_prefix and not self.retry_activity
+                        and copilot_adapter.truncated_retry_failure(self.retry_prefix)):
+                    # A new diagnostic must not become the detail of a cut-off
+                    # status, or disappear with the previous attempt. A lone
+                    # E after an incomplete HTTP code may start either one.
+                    fresh = text.lstrip()
+                    if ((example and self.retry_fence.inline and not self.retry_prefix_embedded and fresh.startswith("`"))
+                            or copilot_adapter.has_execution_header(fresh) or copilot_adapter.truncated_retry_failure(fresh)
+                            or (fresh.startswith("E") and copilot_adapter.retry_failure_prefix(fresh)
+                                and copilot_adapter.response_failure(self.retry_prefix))):
+                        await self.flush_retry_prefix()
+                if (not named and self.pending_retry_error
+                        and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
+                    # Activity inside a split diagnostic does not end it. A new
+                    # ID or activity after its detail can start another answer.
+                    self.pending_retry_error = self.pending_retry_error.consume_followup(text)
+                    self.after_progress = False
+                    self.record_progress()
+                    return
+                if self.retry_prefix and named and (
+                    message_id == self.current_message_id
+                    or (message_id not in self.message_texts and self.retry_prefix.lstrip().startswith(("E", "I")))
+                ):
+                    # A tagged partial reply can arrive between two fragments
+                    # of the same untagged failure or retry notice.
+                    if message_id not in self.message_texts:
+                        if message_id in self.prior_message_ids and self.has_new_message_id:
+                            return
+                        if message_id not in self.prior_message_ids:
+                            self.has_new_message_id = True
+                        if text.strip():
+                            self.retry_activity = True
+                    # Adjacent fragments at the same replay position can
+                    # share a bounded block. Never cross an activity marker.
+                    offset = len(self.retry_prefix)
+                    if (self.retry_deltas and self.retry_deltas[-1][:2] == (offset, message_id)
+                            and len(self.retry_deltas[-1][2]) + len(text) <= 4096):
+                        text = self.retry_deltas.pop()[2] + text
+                    self.retry_deltas.append((offset, message_id, text))
+                    self.record_progress()
+                    return
+                if self.retry_prefix and not named:
+                    if (copilot_adapter.is_retry_notice(self.retry_prefix)
+                            and not copilot_adapter.continues_retry_notice(self.retry_prefix, text)):
+                        await self.flush_retry_prefix()
+                if self.retry_activity and self.retry_prefix and not named:
+                    # A tool or thought can separate two parts of a diagnostic.
+                    # Only split off a new answer if it cannot finish the header.
+                    # A tagged fragment alone cannot terminate an explicit
+                    # provider error, even if its remaining detail is free text.
+                    # Match a split wrapper with the same indentation rules
+                    # as a complete line. Keep the actual code unchanged.
+                    prefix = self.retry_prefix.lstrip() if quoted else self.retry_prefix
+                    explicit = prefix.startswith("Error: Execution failed: ")
+                    if ((not explicit or self.retry_recovery()[0])
+                            and not copilot_adapter.continues_diagnostic(prefix, text, self.copilot_retrying or quoted or example)):
+                        await self.flush_retry_prefix(continuing_answer=bool(text.strip()))
+                        if self.pending_retry_error is not None:
+                            # This chunk followed activity and did not finish
+                            # the diagnostic, so it starts the next answer.
+                            self.after_progress = True
+                            if text.strip():
+                                # A held I or E still needs its next fragment.
+                                # The truncated code no longer owns that text.
+                                self.pending_retry_error.awaiting_detail = False
+                    self.retry_activity = False
+                embedded_prefix = bool(self.retry_prefix and self.retry_prefix_embedded)
+                if self.retry_prefix and not named:
+                    # A new error frame is private even when the previous
+                    # frame ended in an incomplete example.
+                    combined = self.retry_prefix + text
+                    if (embedded_prefix and self.retry_fence.separate_diagnostic(text)
+                            and not "Error: Execution failed: ".startswith(combined)
+                            and not copilot_adapter.retry_failure_prefix(combined)):
+                        embedded_prefix = False
+                    retrying = self.copilot_retrying or quoted or example
+                    # Check the joined header and every possible fresh frame
+                    # with the same indentation rules. Replay the original code.
+                    def starts_diagnostic(chunk):
+                        return copilot_adapter.diagnostic_start(chunk.lstrip() if quoted else chunk, retrying)
+
+                    if not starts_diagnostic(combined):
+                        # A trailing "I" or "E" can be ordinary prose just
+                        # before a new notice or error, even a split one.
+                        for split in range(len(self.retry_prefix), 0, -1):
+                            if split < len(self.retry_prefix) and combined[split] not in "EI":
+                                continue
+                            tail = combined[split:]
+                            truncated = copilot_adapter.truncated_retry_failure(combined[:split])
+                            # A transport newline after an unfinished notice
+                            # cannot turn the preceding error back into prose.
+                            if starts_diagnostic(tail) or (truncated and starts_diagnostic(tail.rstrip())):
+                                if truncated:
+                                    # A subsequent provider frame cannot turn a
+                                    # truncated failure into an answer. Wait if
+                                    # the new E or I might still be prose.
+                                    self.record_progress()
+                                    self.retry_prefix = combined[:split]
+                                    part = tail.strip()
+                                    if (len(tail) <= 256 and not copilot_adapter.is_notice(part)
+                                            and (copilot_adapter.retry_notice_prefix(part)
+                                                 or "Error: Execution failed: ".startswith(part)
+                                                 or copilot_adapter.retry_failure_prefix(part))):
+                                        self.retry_followup = tail
+                                    else:
+                                        await self.flush_retry_prefix()
+                                    return
+                                # The previous header no longer matches. A
+                                # tentative suffix is not an answer boundary.
+                                embedded_prefix = False
+                                self.retry_prefix, text = "", tail
+                                await self.replay_retry_chunks(combined[:split])
+                                break
+                        else:
+                            text, self.retry_prefix = combined, ""
+                    else:
+                        text, self.retry_prefix = combined, ""
+                if (not named and not embedded_prefix and (quoted or example or self.copilot_retrying)
+                        and copilot_adapter.stacked_retry_failure(text)):
+                    self.record_progress()
+                    self.discard_prior_fragments()
+                    await self.replay_retry_chunks()
+                    self.mark_response_failure(copilot_adapter.ResponseFailure.execution(text), text=text)
+                    return
+                if quoted and not named and self.retry_fence:
+                    # Preserve an error quoted with preceding code, but a
+                    # separate diagnostic still fails if its detail was cut off.
+                    if not embedded_prefix and (header := self.retry_fence.retry_cutoff(text)):
+                        self.record_progress()
+                        self.retry_prefix = header
+                        self.retry_prefix_embedded = False
+                        if header != text:
+                            await self.flush_retry_prefix()
+                        return
+                    # A held E or I can turn out to be code. Look for the
+                    # closing fence on the reassembled text before replaying.
+                    # A pending closing marker may receive its newline with
+                    # the next frame. Classify the remainder outside the quote.
+                    end = self.retry_fence.closing_offset(text)
+                    closes_first = end and not text[:end].strip()
+                    # A terminal frame may include the last line of code.
+                    # A closing fence, even without a final newline, still
+                    # identifies a complete example in this same frame.
+                    embedded = (not end and (copilot_adapter.embedded_retry_failure(text, retrying=self.copilot_retrying)
+                                             or copilot_adapter.embedded_retry_notice(text, retrying=True))
+                                and not self.retry_fence.closing_offset(text + "\n"))
+                    closes_example = embedded_prefix and (end or self.retry_fence.closing_offset(text + "\n"))
+                    if closes_example or (not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text))):
+                        self.record_progress()
+                        end = end or len(text)
+                        await self.replay_retry_chunks(text[:end])
+                        if end == len(text):
+                            return
+                        text = text[end:]
+                        quoted = embedded_prefix = False
+                continuing_message = named and self.continues_message(message_id)
+                # A retry notice can end exactly at the frame boundary.
+                # The next frame may supply the separator we held for it.
+                if (not named and self.retry_indents.get(None) in ("\n", "\r\n", "\r")
+                        and text.startswith(("\n", "\r"))):
+                    self.retry_indents.pop(None)
+                if ((self.copilot_retrying or self.pending_retry_error is not None)
+                        and not text.strip() and not continuing_message):
+                    self.record_progress()
+                    # Spaces can continue untagged prose without constituting
+                    # a successful response to the retry.
+                    if not named and self.text and not self.after_progress and self.pending_retry_error is None:
+                        await self.append_message_chunk(text, None, False)
+                    else:
+                        # Indentation belongs to this answer alone and must not
+                        # be prepended to provider notices during classification.
+                        if named and self.pending_retry_error and message_id not in self.message_texts:
+                            if message_id in self.prior_message_ids and self.has_new_message_id:
+                                return
+                            if message_id not in self.prior_message_ids:
+                                self.has_new_message_id = True
+                        key = message_id if named else None
+                        self.retry_indents[key] = self.retry_indents.get(key, "") + text
+                    return
+                if named and message_id not in self.message_texts:
                     # Some adapters restart numbering with each prompt. Accept that
                     # prefix, but never revive an old reply after a fresh ID appeared.
                     if message_id in self.prior_message_ids:
@@ -1948,52 +2557,157 @@ class Session:
                             return
                     else:
                         self.has_new_message_id = True
+                    await self.flush_retry_prefix()
                 self.record_progress()
                 if self.provider == "codex" and not self.text and codex_setup_notice(text):
                     await self.emit({"type": "notice", "text": text.strip()})
                     return
-                if self.provider == "copilot" and not message_id and text.startswith("Error: Execution failed: "):
-                    self.provider_error = safe_message(text.strip())
+                if self.provider == "copilot" and not message_id:
+                    # After a retry, leading whitespace may still be held
+                    # outside the answer. Count it when matching the opening
+                    # and closing lines of an indented or list example.
+                    if not self.retry_deltas and (indent := self.retry_indents.get(None)):
+                        opening = copilot_adapter.StreamingFence()
+                        opening.feed(indent)
+                        if opening.completes_opening(text):
+                            text = self.retry_indents.pop(None) + text
+                    # A span opened in an earlier frame can close before the
+                    # end of this one. Finish it now so prose after the marker
+                    # cannot swallow a later, separate provider diagnostic.
+                    if (example and not quoted and self.retry_fence and self.retry_fence.inline
+                            and (embedded_prefix or not copilot_adapter.fenced_diagnostic(text))
+                            and (end := self.retry_fence.closed_inline_prefix(text))):
+                        await self.replay_retry_chunks(text[:end])
+                        if end == len(text):
+                            return
+                        text = text[end:]
+                        example = embedded_prefix = False
+                    # A separate untagged error always stays private. Only an
+                    # embedded line can still be part of a quoted example.
+                    quote = ""
+                    quoted_notice = False
+                    # A setup warning, partial answer and another retry can
+                    # share a frame. After the leading warnings, check the
+                    # answer for a retry before classifying its error lines.
+                    while True:
+                        if embedded := copilot_adapter.embedded_retry_notice(
+                                text, retrying=self.copilot_retrying or quoted or example):
+                            embedded_prefix = False
+                            partial, separator, text = embedded
+                            await self.replay_retry_chunks(partial)
+                            # A notice after code in the same frame belongs to
+                            # that example. Its closing fence may arrive later.
+                            if (self.retry_fence and self.retry_fence.quoted
+                                    and not self.retry_fence.closing_offset(separator)):
+                                quoted_notice = True
+                                text = separator + text
+                            else:
+                                self.retry_indents[None] = separator
+                        if quoted_notice:
+                            break
+                        bundle = copilot_adapter.bundled_notices(text, first_line=not self.text or self.after_progress)
+                        if not bundle:
+                            break
+                        embedded_prefix = False
+                        notices, remaining = bundle
+                        # Activity offsets refer to the original frame. Anything
+                        # inside the stripped notices precedes the first answer.
+                        removed = len(text) - len(remaining)
+                        self.retry_deltas = [(max(0, offset - removed), mid, item)
+                                             for offset, mid, item in self.retry_deltas]
+                        text = remaining
+                        if any(copilot_adapter.is_retry_notice(line) for line in notices):
+                            self.copilot_retrying = True
+                        for notice in notices:
+                            await self.emit({"type": "notice", "text": notice})
+                        if not text.strip():
+                            await self.replay_retry_chunks()
+                            return
+                        # The remaining prose can precede another retry in this same frame.
+                    # A separate diagnostic already owns its entire frame.
+                    # Its private detail can itself contain an error line.
+                    separate = (quoted or example) and copilot_adapter.diagnostic_header(text.lstrip())
+                    if not separate and (split := copilot_adapter.embedded_retry_failure(
+                            text, retrying=self.copilot_retrying or quoted_notice)):
+                        partial, newline, text = split
+                        if partial.strip():
+                            await self.replay_retry_chunks(partial)
+                            # Restore the original separator if a short prefix
+                            # like "E" turns out to start ordinary prose.
+                            self.retry_indents[None] = newline
+                            # A code span can cross the held line break and
+                            # close in a later frame, just like a fenced block.
+                            embedded_prefix = (self.retry_fence and (self.retry_fence.quoted or self.retry_fence.inline)
+                                               and not self.retry_fence.closing_offset(newline))
+                        else:
+                            # Whitespace alone is not evidence of a quotation.
+                            # Hold it for prose and discard it on failure.
+                            self.retry_indents[None] = self.retry_indents.get(None, "") + partial + newline
+                    elif quoted_notice:
+                        await self.replay_retry_chunks(text)
+                        return
+                    # Reassembled headers keep their original separator and
+                    # the same quotation rules as one complete embedded line.
+                    if embedded_prefix and len(text) <= 8192:
+                        quote = self.retry_indents[None] + text
+                    # A tentative " Error" in ordinary code must replay with
+                    # whitespace intact. Strip only a confirmed wrapper.
+                    # Padding inside an existing example cannot start a new
+                    # indented code block. Keep standalone indentation intact.
+                    wrapper = text.lstrip() if quoted or example else copilot_adapter.execution_candidate(text)
+                    # Execution failures were already explicit provider diagnostics
+                    # before retry notices were added. They need no preceding notice.
+                    execution_failure = copilot_adapter.has_execution_header(wrapper)
+                    if execution_failure:
+                        text = wrapper
+                    error = copilot_adapter.response_failure(text)
+                    # Standalone untagged errors inside inline examples and
+                    # block quotes have the same privacy boundary as fences.
+                    # Whitespace by itself still belongs to the quotation.
+                    retrying = self.copilot_retrying or quoted or quoted_notice or (example and bool(text.strip()))
+                    if execution_failure or (error and retrying):
+                        self.discard_prior_fragments()
+                    if error and (retrying or execution_failure):
+                        if error.reading_code and 0 < len(error.code) < 3:
+                            self.retry_prefix = text
+                            self.retry_prefix_embedded = bool(quote)
+                            return
+                        await self.replay_retry_chunks()
+                        self.mark_response_failure(error, quote=quote, text=text)
+                        return
+                    part = text.lstrip()
+                    if ((text.strip() and "Error: Execution failed: ".startswith(wrapper))
+                            or copilot_adapter.retry_notice_prefix(part)
+                            or ((not self.text or self.after_progress) and copilot_adapter.skill_warning_prefix(part))
+                            or ((retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
+                        self.retry_prefix = text
+                        self.retry_prefix_embedded = bool(quote)
+                        return
+                    # Explicit untagged execution errors stay private even
+                    # after partial output. Tagged quotations bypass this path.
+                    continuing = self.text and not self.after_progress
+                    if execution_failure:
+                        await self.replay_retry_chunks()
+                        self.mark_response_failure(copilot_adapter.ResponseFailure.execution(text), quote=quote, text=text)
+                        return
+                    if copilot_adapter.is_notice(text) or (not continuing and copilot_adapter.is_skill_warning(text)):
+                        await self.replay_retry_chunks()
+                        if copilot_adapter.is_retry_notice(text):
+                            self.copilot_retrying = True
+                        await self.emit({"type": "notice", "text": text.strip()})
+                        return
+                    await self.replay_retry_chunks(text)
                     return
-                if self.provider == "copilot" and not message_id and text.startswith((
-                    "Info: Disabled tools: ", "Info: Unknown tool name in the tool allowlist: ",
-                    "Warning: Run /login again to use Connectors.", "Info: Reconnecting · attempt ",
-                    "Info: Response was interrupted due to a server error.",
-                )):
-                    await self.emit({"type": "notice", "text": text.strip()})
-                    return
-                event = {"type": "delta"}
-                named = isinstance(message_id, str) and bool(message_id)
-                if named:
-                    event["message_id"] = message_id
-                same_block = not self.after_progress or message_id != self.current_message_id
-                if named and message_id in self.message_texts and same_block:
-                    # A late delta belongs to its original message, even after the final answer starts.
-                    parts = self.message_texts[message_id]
-                else:
-                    distinct = self.after_progress or (named and self.current_message_id is not None)
-                    if self.text and distinct:
-                        event["new_message"] = True
-                        self.text = []
-                        self.current_message_id = None
-                    elif named:
-                        event["new_message"] = False
-                    parts = self.text
-                    if named:
-                        self.current_message_id = message_id
-                        self.message_texts[message_id] = parts
-                if parts is self.text:
-                    self.after_progress = False
-                parts.append(text)
-                await self.emit({**event, "text": text})
+                indent = self.retry_indents.pop(message_id if named else None, "")
+                await self.append_message_chunk(indent + text, message_id, continuing_message)
         elif kind == "agent_thought_chunk":
             block = update.get("content")
             if isinstance(block, dict) and block.get("type") == "text":
                 text = block.get("text")
                 if isinstance(text, str) and text:
-                    self.after_progress = True
+                    await self.mark_reply_boundary()
                     self.record_progress()
-                    await self.emit({"type": "reasoning", "text": text})
+                    await self.emit_activity({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
             tool_key = getattr(update, "approval_key", update["toolCallId"])
             if isinstance(update, RedactedTool):
@@ -2075,7 +2789,7 @@ class Session:
             if entries != self.last_plan:
                 self.last_plan = entries
                 self.record_progress()
-            await self.emit({"type": "plan", "entries": entries})
+            await self.emit_activity({"type": "plan", "entries": entries})
         elif kind == "usage_update":
             if self.provider == "claude" and (observed := acp_allowance.claude_rate_update(
                 update.get("_meta", {}).get("_claude/rateLimit")
@@ -2108,7 +2822,7 @@ class Session:
                 number += 1
             self.activity_ids[key] = display
             if update["sessionUpdate"] == "tool_call":
-                self.after_progress = True
+                await self.mark_reply_boundary()
         update = {**update, "toolCallId": self.activity_ids[key]}
         event, evidence = observe_tool(update, self.id, self.terminals, credentials=getattr(self.conn, "credentials", ()))
         # Identical status notifications and quota counters can continue on an idle connection.
@@ -2146,10 +2860,10 @@ class Session:
             action["id"] = terminal["id"]
         last.update(changes, seen=True)
         for image in tool_images(update):
-            await self.emit(image)
-        await self.emit(event)
+            await self.emit_activity(image)
+        await self.emit_activity(event)
         if evidence:
-            await self.emit(evidence)
+            await self.emit_activity(evidence)
 
     async def handle(self, method, params):
         outcome = await self.handle_request(method, params)

@@ -21,7 +21,8 @@ from .desktop_notices import DesktopSounds, finding_completed, issue_file_groups
 from .desktop_terminal import DesktopTerminal
 from .preview_services import PreviewServices
 from .acp_transport import (
-    FORM_WITHDRAWN, PERMISSION_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError, AgentStartupOffline,
+    FORM_WITHDRAWN, PERMISSION_WITHDRAWN, AgentAuthenticationRequired, AgentDisconnected, AgentError,
+    AgentResponseError, AgentStartupOffline,
 )
 from . import experiment_patterns, experiment_results, experiment_workspace, goals, initiative, provider_signin
 from .interface_extensions import appearance_patch, settings_value
@@ -150,6 +151,8 @@ class Host:
         self.desktop_terminal = DesktopTerminal(previews=self.previews)
         self.watches = Watches(store, on_checked=self.morning_digest, providers=self.providers)
         self.active = {}
+        self.reply_previews = {}
+        self.reply_preview_revision = 0
         self.cancel_events = {}
         self.steer_callbacks = {}
         self.questions = {}
@@ -993,6 +996,9 @@ class Host:
                     if run.get("revision_of") and watch.get("last_run_id") not in (None, run["source_run_id"]):
                         self.finish(run, "cancelled", "A newer watch result superseded this revision.")
                         continue
+                    if schedules.needs_report_check(run) and not schedules.current_report_watch(self.store, run):
+                        self.finish(run, "cancelled", "This report no longer belongs to the current schedule.")
+                        continue
                     requested_schedule = watch.get("kind") == "schedule" and run.get("requested_schedule")
                     if not requested_schedule and not orchestration.watch_enabled(watch, project, prefs):
                         self.finish(run, "cancelled", "This watch or its workspace paused the automatic turn.")
@@ -1123,6 +1129,12 @@ class Host:
         value = self.store.get("chat", identifier)
         messages = [elicitation.public_answer(m) if m.get("mode") == "answer" else m
                     for m in self.store.items("message", chat_id=identifier)]
+        # A buffered reply is display-only. Never put its provisional text
+        # in search, prompt history, or the durable run event stream.
+        if self.reply_previews:
+            previews = {m["id"]: m for m in self.reply_previews.values() if m["chat_id"] == identifier}
+            messages = [previews.pop(m["id"], m) for m in messages]
+            messages.extend(previews.values())
         for message in messages:
             mark_unknown_message_time(value, message)
             proposal = message.get("proposal") or {}
@@ -1275,7 +1287,11 @@ class Host:
                              "offline candidate checks after your reply and attaches the measured results to this chat. "
                              "Describe your change and refer the owner to those results. If you didn't measure the "
                              "candidate yourself, leave the score to Chaathans.")
-            if run.get("notebook_target"):
+            if run.get("notebook_entry_preserved"):
+                parts.append("A previous attempt already wrote to the notebook. Return the result in chat only. "
+                             "The selected notebook page is read-only for this retry: "
+                             + json.dumps(run.get("notebook_target")) + ".")
+            elif run.get("notebook_target"):
                 parts.append("Chaathans will append the final Markdown result to the schedule’s chosen notebook page when this run succeeds. "
                              "If you need a different page entry from the chat report, stage the entry with notebook_pages "
                              "operation append. The approved destination IDs are " + json.dumps(run["notebook_target"]) + ".")
@@ -1452,6 +1468,8 @@ class Host:
         profile_key = reviewers.key(chosen)
         for previous in reversed(store.items("run", chat_id=writer["chat_id"])):
             if previous.get("helper_of") or (automatic and previous.get("review_policy_removed")):
+                continue
+            if not reviewers.current_review(writer, previous):
                 continue
             same = previous.get("review_of") == writer["id"] and (
                 previous.get("reviewer_key") == profile_key
@@ -1837,14 +1855,32 @@ class Host:
                 question=None,
                 **details,
             )
+            # An occurrence may have changed after dispatch. Retain its
+            # transcript without overwriting the newer report or unread state.
+            current_result = (finished.get("watch_kind") != "schedule" or finished.get("tonight_id")
+                              or bool(schedules.current_report_watch(store, finished)))
+            superseded_retry = bool(finished.get("owner_retried") and not current_result)
+            # A retry reuses the unread failure's ID. Drop that pointer only
+            # if the obsolete attempt still owns it, never a newer finding.
+            if superseded_retry:
+                store.db.execute("""
+                    UPDATE objects SET data=json_remove(data,'$.latest_result_id')
+                    WHERE kind='chat' AND id=? AND json_extract(data,'$.latest_result_id')=?
+                """, (run["chat_id"], run["id"]))
+            # Neither revisions nor retries should resurface a superseded report in Recent Responses.
+            if (not current_result and (finished.get("revision_of") or finished.get("owner_retried"))
+                    and status in {"completed", "failed", "blocked", "interrupted"}):
+                finished = store.update("run", run["id"], touch=False,
+                                        proactive_outdated="The schedule changed while this report was running.")
             review_report_saved = details.get("review_outcome") in {"unavailable", "unconfirmed"} and details.get("final_message_id")
             if status != "completed" and not review_report_saved:
                 notice = store.add(
-                    "message", role="assistant", chat_id=run["chat_id"], run_id=run["id"], content=summary
+                    "message", role="assistant", chat_id=run["chat_id"], run_id=run["id"], content=summary,
+                    **({"mode": "run_failure"} if status == "failed" else {}),
                 )
                 if finished.get("schedule_owner_chat_id") and status in {"failed", "blocked", "interrupted"}:
                     finished = store.update("run", run["id"], final_message_id=notice["id"])
-                    if not finished.get("manual_trigger") and not finished.get("revision_of"):
+                    if current_result and not finished.get("manual_trigger") and not finished.get("revision_of"):
                         store.update("chat", run["chat_id"], latest_result_id=run["id"])
                 if finished.get("tonight_id"):
                     finished = store.update("run", run["id"], final_message_id=notice["id"])
@@ -1867,13 +1903,14 @@ class Host:
             store.event(run["id"], {"type": "status", "status": status, "text": summary})
             if finished.get("experiment"):
                 finished = experiment_results.finish(store, finished)
-            if finished.get("schedule_owner_chat_id") and not finished.get("tonight_id") and not finished.get("revision_of"):
+            if (finished.get("schedule_owner_chat_id") and not finished.get("tonight_id") and not finished.get("revision_of")
+                    and not superseded_retry):
                 store.db.execute("""
                     UPDATE objects SET data=json_set(data,'$.last_status',?, '$.updated_at',?)
                     WHERE kind='watch' AND id=? AND json_extract(data,'$.last_run_id')=?
                 """, (status, now(), run["watch_id"], run["source_run_id"]))
                 # A retry keeps its run ID, but delivers a distinct result.
-                if (not finished.get("manual_trigger") and finished.get("final_message_id")
+                if (current_result and not finished.get("manual_trigger") and finished.get("final_message_id")
                         and finished["final_message_id"] != current.get("final_message_id")):
                     store.db.execute("""
                         UPDATE objects SET data=json_remove(data,'$.seen_result_id')
@@ -1881,7 +1918,7 @@ class Host:
                     """, (run["chat_id"], run["id"]))
             finding = False
             if finished.get("revision_of"):
-                if status == "completed" and chat.get("latest_result_id") == finished["revision_of"]:
+                if current_result and status == "completed" and chat.get("latest_result_id") == finished["revision_of"]:
                     store.update("chat", run["chat_id"], latest_result_id=finished["id"])
                     notices = store.setting("proactive-notices", [])
                     if any(n.get("run") == finished["revision_of"] for n in notices):
@@ -1889,14 +1926,16 @@ class Host:
                             {**n, "run": finished["id"]} if n.get("run") == finished["revision_of"] else n
                             for n in notices])
             elif status == "completed" and finished.get("source_run_id"):
-                finding = finding_completed(store, finished)
+                if current_result:
+                    finding = finding_completed(store, finished)
                 if finished.get("notebook_target"):
                     from .notebook_pages import deliver
-                    deliver(store, finished)
+                    deliver(store, finished, superseded=superseded_retry)
             if status == "completed" and finished.get("session_id") and not finished.get("review_of"):
                 digest = orchestration.review_input(store, finished)
                 finished = store.update("run", finished["id"], review_digest=digest)
-                if not finished.get("goal_id") or goals.dispatch_allowed(store, {"review_of": finished["id"], "auto_review": True}):
+                if not superseded_retry and (not finished.get("goal_id") or goals.dispatch_allowed(
+                        store, {"review_of": finished["id"], "auto_review": True})):
                     self.schedule_reviews(finished)
             writer = store.get("run", finished["review_of"]) if finished.get("review_of") else finished
             if finished.get("review_of") and finished.get("auto_review") and not finished.get("helper_of"):
@@ -2317,6 +2356,20 @@ class Host:
                 check_window()
                 nonlocal reply, progress_after_reply, suggested_title, visual
                 kind = event.get("type")
+                if kind == "delta" and event.get("_retry_preview"):
+                    if run["provider"] == "copilot":
+                        target = native_replies.get(event["message_id"])
+                        if not target and not native_replies and not progress_after_reply:
+                            target = reply
+                        if event.get("new_message"):
+                            target = None
+                        stamp = now()
+                        target = target or {"id": "stream-" + identifier, "role": "assistant", "content": "",
+                                            "chat_id": run["chat_id"], "run_id": identifier, "created_at": stamp}
+                        self.reply_previews[identifier] = {**target, "content": target["content"] + event["text"],
+                                                           "updated_at": stamp}
+                        self.reply_preview_revision += 1
+                    return
                 if kind == "show_visual":
                     if not extensions.get("dynamic_chat_ui") or not self.saved_preferences()["dynamic_chat_ui"]:
                         return {"error": "Visuals are unavailable in this turn. Answer in text."}
@@ -2336,13 +2389,16 @@ class Host:
                         return {"error": "Use a short, single-line title without credentials."}
                     suggested_title = candidate.strip()
                     return {"ok": True}
+                boundary = kind == "reasoning" and bool(event.get("text"))
                 if kind == "tool" and event.get("id"):
                     tool = (event.get("session_id"), event["id"])
                     if tool not in tools_seen:
-                        progress_after_reply = reply is not None
+                        boundary = True
                         tools_seen.add(tool)
-                elif kind == "reasoning" and event.get("text") and reply:
-                    progress_after_reply = True
+                if boundary:
+                    progress_after_reply = reply is not None
+                if (boundary or kind == "delta") and self.reply_previews.pop(identifier, None):
+                    self.reply_preview_revision += 1
                 if kind == "available_commands":
                     if extensions.get("native_owner_tools"):
                         key = self.command_catalogs.key(run["provider"], cwd, provider_row.get("catalog_revision"),
@@ -2772,7 +2828,14 @@ class Host:
                                  title_seed_run_id=initial["id"] if attempts else run["id"], touch=False)
             async def writer_event(event):
                 if event.get("type") == "delta" and event.get("text"):
-                    for public in review_decision.deltas(event):
+                    # A preview must neither consume a pending marker nor
+                    # request a review before the actual deltas arrive.
+                    decision = review_decision
+                    if event.get("_retry_preview"):
+                        decision = reviewers.ReviewDecision(identifier)
+                        if not event.get("new_message"):
+                            decision.pending = review_decision.pending.copy()
+                    for public in decision.deltas(event):
                         await emit(public)
                     return
                 if event.get("type") in {"tool", "reasoning"} and None in review_decision.pending:
@@ -2803,10 +2866,27 @@ class Host:
 
             # The source snapshot and native agent startup can each yield to
             # policy changes after this turn selected its checkout and tools.
-            policy = authorize_revision if revision else None
-            if (owner_turn and not revision and not review_edits and (run.get("worktree") or run.get("pr_followup"))
-                    and (registry_agent or run["provider"] in agent_runtime.ADAPTERS)):
-                policy = authorize_checkout
+            check_edits = (
+                owner_turn and not revision and not review_edits and (run.get("worktree") or run.get("pr_followup"))
+                and (registry_agent or run["provider"] in agent_runtime.ADAPTERS)
+            )
+            recheck_schedule = schedules.needs_report_check(run)
+
+            def authorize_prompt():
+                if revision:
+                    authorize_revision()
+                if recheck_schedule:
+                    schedule = schedules.current_report_watch(store, run)
+                    if not schedule:
+                        raise review_loop.Superseded("This report no longer belongs to the current schedule.")
+                    if not run.get("requested_schedule"):
+                        current = store.get("project", run["project_id"]) if run.get("project_id") else {}
+                        if not orchestration.watch_enabled(schedule, current, self.preferences()):
+                            raise review_loop.Superseded("This watch or its workspace paused the automatic turn.")
+                if check_edits:
+                    authorize_checkout()
+
+            policy = authorize_prompt if revision or recheck_schedule or check_edits else None
             before_prompt = policy
             # All providers must still have the same checkout after both
             # preparation and adapter startup, including review-only turns.
@@ -3009,9 +3089,12 @@ class Host:
             if self.hold_question(identifier):
                 return
             self.finish(
-                run, "failed", str(exc)[:3000] or "The provider stopped before it returned a response."
+                run, "failed", str(exc)[:3000] or "The provider stopped before it returned a response.",
+                **({"stop_reason": "provider_error"} if isinstance(exc, AgentResponseError) else {}),
             )
         finally:
+            if self.reply_previews.pop(identifier, None):
+                self.reply_preview_revision += 1
             await worker_commands.close()
             self.deferred_questions.discard(identifier)
             self.cancel_events.pop(identifier, None)

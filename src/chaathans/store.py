@@ -208,10 +208,12 @@ class Store:
         elif version == 0:
             self.db.execute("PRAGMA user_version=1")
         from . import experiment_results, notebook_pages
+        from .copilot_history import repair_retry_failures
         from .message_search import install
 
         notebook_pages.install(self.db)
         self.uses_fts5 = install(self.db)
+        repair_retry_failures(self)
         experiment_results.backfill_verdicts(self.db)
 
         # Recognize legacy reassessments in parent order for this connection only.
@@ -376,7 +378,12 @@ class Store:
                    json_extract(r.data,'$.finished_at'),
                    CASE WHEN json_extract(r.data,'$.experiment')=1 THEN r.id END,
                    CASE WHEN json_extract(r.data,'$.schedule_owner_chat_id')=c.id THEN r.id END, coalesce(m.seq,r.seq),
-                   r.id, json_extract(r.data,'$.revision_of')
+                   -- Live and repaired Copilot failures both preserve the original.
+                   -- An ordinary failed revision still replaces the draft.
+                   r.id, CASE WHEN json_extract(r.data,'$.provider')='copilot'
+                               AND json_extract(r.data,'$.status')='failed'
+                               AND json_extract(r.data,'$.stop_reason')='provider_error'
+                              THEN NULL ELSE json_extract(r.data,'$.revision_of') END
             FROM objects AS r
             JOIN objects AS c ON c.kind='chat' AND c.id=json_extract(r.data,'$.chat_id')
             LEFT JOIN objects AS m ON m.kind='message' AND json_extract(r.data,'$.status')='completed'

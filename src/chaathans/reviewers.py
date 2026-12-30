@@ -2,6 +2,7 @@
 
 import json
 
+from . import schedules
 from .orchestration import fingerprint, source_evidence, source_record
 from .store import Problem
 
@@ -179,6 +180,15 @@ def finish_github_proposals(store, writer):
         store.update("approval", item["id"], status=status)
 
 
+def current_review(writer, review):
+    if review.get("proactive_outdated"):
+        return False
+    # An in-place schedule retry keeps the run ID but replaces the answer.
+    return not writer.get("owner_retried") or (
+        bool(writer.get("review_digest")) and review.get("review_digest") == writer["review_digest"]
+    )
+
+
 def queue_watch_revision(store, writer, *, requested=False):
     """Called inside the review completion transaction, or from the owner's explicit request."""
     if writer.get("revision_run_id"):
@@ -188,7 +198,8 @@ def queue_watch_revision(store, writer, *, requested=False):
             or any(writer.get(k) for k in ("revision_of", "github_work", "experiment", "goal_id", "tonight_id", "notebook_target"))):
         return None
     peers = [r for r in store.items("run", review_of=writer["id"])
-             if r.get("auto_review") and not r.get("helper_of") and not r.get("review_policy_removed")]
+             if r.get("auto_review") and not r.get("helper_of") and not r.get("review_policy_removed")
+             and current_review(writer, r)]
     if not peers or any(r["status"] in {"queued", "running", "waiting"} for r in peers):
         return None
     if not requested and any(r.get("stop_requested") for r in peers):
@@ -207,6 +218,9 @@ def queue_watch_revision(store, writer, *, requested=False):
         raise
     if not watch.get("enabled") or watch.get("last_run_id") not in (None, writer["source_run_id"]):
         return None
+    if (writer.get("owner_retried") and writer.get("watch_kind") == "schedule"
+            and not schedules.same_instruction(writer, watch)):
+        return None
     fields = ("chat_id", "project_id", "watch_id", "source_run_id", "watch_kind", "schedule_owner_chat_id",
               "provider", "model", "effort", "assignment", "manual_trigger", "web_research", "ends_at")
     revision = store.add("run", **{k: writer[k] for k in fields if k in writer},
@@ -220,6 +234,8 @@ def queue_watch_revision(store, writer, *, requested=False):
 
 def revision_prompt(store, run):
     writer = store.get("run", run["revision_of"])
+    if writer.get("owner_retried") and writer.get("revision_run_id") != run["id"]:
+        raise Problem(409, "This revision belongs to an earlier report.")
     sensor = source_record(store, writer)
 
     def answer(turn):
@@ -228,6 +244,8 @@ def revision_prompt(store, run):
     reports = []
     for identifier in run["revision_reviews"]:
         peer = store.get("run", identifier)
+        if not current_review(writer, peer):
+            raise Problem(409, "This feedback belongs to an earlier report.")
         reports.append({"reviewer": peer.get("reviewer_name") or peer.get("provider"), "report": answer(peer)})
     return ("Revise the existing deliverable for the original watch assignment. Continue from the draft and its "
             "existing artifacts. Check each suggested correction against the evidence and the owner's scope. Fix "

@@ -6621,6 +6621,126 @@ for (const width of [1280, 390]) test(`trace disclosures stay with their first l
   await blocked.screenshot({path:info.outputPath("expanded-trace.png")});
 });
 
+for (const saved of [false, true]) test(`${saved ? "saved" : "new"} failures stay with the retry action instead of a reply`, async ({page, workspace}) => {
+  await page.setViewportSize({width:saved ? 1280 : 390, height:850});
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Check the report"});
+  const summary = "Copilot could not get a model response (HTTP 502) after 5 retries. Retry this turn.";
+  const failed = run({id:"failed-turn", chat_id:chat.id, status:"failed", provider:"copilot", summary,
+    origin:saved ? "watch" : "user", started_at:stamp, finished_at:stamp,
+    ...(saved ? {github_work:"feedback_fix", source_run_id:"feedback", final_message_id:"failure"} : {})});
+  const messages = [{id:"failure", role:"assistant", mode:"run_failure", content:summary, run_id:failed.id, created_at:stamp}];
+  await overlay(page, state => {state.runs = [failed];});
+  await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[failed], messages}}));
+  await page.route("**/api/runs/failed-turn/events?*", route => route.fulfill({json:[]}));
+  await page.goto(origin(page) + "/#/chat?id=" + chat.id + "&message=failure");
+  const row = page.locator('[data-message-id="failure"]');
+  await expect(row.getByRole("status")).toHaveText(summary);
+  await expect(row.getByRole("button", {name:"Retry turn"})).toBeEnabled();
+  await expect(row.getByRole("button", {name:"Inspect run"})).toBeVisible();
+  await expect(page.locator("article.message.assistant")).toHaveCount(0);
+  await row.locator(".run-toggle").click();
+  await expect(row.getByText(summary, {exact:true})).toHaveCount(1);
+  expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+});
+
+for (const reason of ["current", "newer", "disabled", "missing", "requested", "generated", "moved", "archived", "replaced", "legacy", "edited"]) {
+  test("failed schedule can retry in place with the original run ID: " + reason, async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const chat = await post(page, "/api/chats", {title:"Daily report"});
+    const generated = ["generated", "moved", "archived", "replaced", "legacy"].includes(reason);
+    if (generated) Object.assign(chat, {origin:"watch", archived:reason === "archived",
+      project_id:reason === "moved" ? "other" : null});
+    const failed = run({id:"daily-failure", chat_id:chat.id, origin:"watch", watch_kind:"schedule",
+      watch_id:"daily", schedule_owner_chat_id:generated ? null : chat.id, source_run_id:"trigger", requested_schedule:reason === "requested", provider:"copilot", status:"failed",
+      started_at:stamp, finished_at:stamp, summary:"Retry this turn.", final_message_id:"failure"});
+    const messages = [{id:"failure", role:"assistant", mode:"run_failure", content:failed.summary,
+      run_id:failed.id, created_at:stamp}];
+    await overlay(page, state => {
+      state.chats = [chat];
+      state.runs = [run({id:"trigger", origin:"watch", watch_id:"daily", chat_id:chat.id}), failed];
+      state.watches = reason === "missing" ? [] : [{id:"daily", name:"Daily", kind:"schedule", chat_id:generated ? null : chat.id,
+        watch_chat_id:reason === "legacy" ? null : reason === "replaced" ? "new-chat" : chat.id,
+        retryable_report_ids:reason === "edited" ? [] : [failed.id],
+        enabled:reason !== "disabled" && reason !== "requested", last_run_id:reason === "newer" ? "next" : "trigger"}];
+    });
+    await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[failed], messages}}));
+    await page.route("**/api/runs/daily-failure/events?*", route => route.fulfill({json:[]}));
+    const requests: string[] = [];
+    await page.route("**/api/runs/daily-failure/retry", route => {
+      requests.push(route.request().method());
+      return route.fulfill({json:{run:{...failed, status:"queued"}}});
+    });
+    await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+    const row = page.locator('[data-message-id="failure"]');
+    await expect(row).toBeVisible();
+    const retry = row.getByRole("button", {name:"Retry turn"});
+    if (!["current", "requested", "generated", "legacy"].includes(reason)) {
+      await expect(retry).toHaveCount(0);
+      return;
+    }
+    await expect(retry).toBeEnabled();
+    await retry.press("Enter");
+    await expect.poll(() => requests).toEqual(["POST"]);
+  });
+}
+
+for (const reason of ["current", "newer", "disabled", "missing", "failed parent", "edited"]) {
+  test("failed scheduled revision can only retry the current report: " + reason, async ({page, workspace}) => {
+    await page.goto(workspace.url);
+    const chat = await post(page, "/api/chats", {title:"Report revision"});
+    const common = {chat_id:chat.id, origin:"watch", watch_kind:"schedule", watch_id:"daily",
+      source_run_id:"trigger", schedule_owner_chat_id:chat.id, provider:"copilot", started_at:stamp, finished_at:stamp};
+    const writer = run({...common, id:"report", status:reason === "failed parent" ? "failed" : "completed",
+      final_message_id:"original", revision_run_id:"revision", summary:"Original report"});
+    const failed = run({...common, id:"revision", revision_of:writer.id, status:"failed",
+      summary:"Try again.", final_message_id:"failure"});
+    const messages = [{id:"original", role:"assistant", content:writer.summary, run_id:writer.id, created_at:stamp},
+      {id:"failure", role:"assistant", mode:"run_failure", content:failed.summary, run_id:failed.id, created_at:stamp}];
+    await overlay(page, state => {
+      state.runs = [writer, failed];
+      state.watches = reason === "missing" ? [] : [{id:"daily", name:"Daily", kind:"schedule", chat_id:chat.id,
+        retryable_report_ids:reason === "edited" ? [] : [failed.id],
+        enabled:reason !== "disabled", last_run_id:reason === "newer" ? "next" : "trigger"}];
+    });
+    await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[writer,failed], messages}}));
+    await page.route("**/api/runs/*/events?*", route => route.fulfill({json:[]}));
+    const requests: string[] = [];
+    await page.route("**/api/runs/revision/retry", route => {
+      requests.push(route.request().method());
+      return route.fulfill({json:{run:{...failed, status:"queued"}}});
+    });
+    await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+    const row = page.locator('[data-message-id="failure"]');
+    await expect(row).toBeVisible();
+    const retry = row.getByRole("button", {name:"Retry turn"});
+    if (reason !== "current") {
+      await expect(retry).toHaveCount(0);
+      return;
+    }
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect.poll(() => requests).toEqual(["POST"]);
+  });
+}
+
+test("retrying a schedule on the same run only gives the recovered answer reply actions", async ({page, workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page, "/api/chats", {title:"Daily report"});
+  const result = run({id:"retried", chat_id:chat.id, origin:"watch", watch_kind:"schedule", provider:"copilot",
+    final_message_id:"report", started_at:stamp, finished_at:stamp, summary:"All checks passed."});
+  const messages = [
+    {id:"earlier", role:"assistant", mode:"run_failure", content:"The request failed.", run_id:result.id, created_at:stamp},
+    {id:"report", role:"assistant", content:result.summary, run_id:result.id, created_at:stamp},
+  ];
+  await overlay(page, state => {state.runs = [result];});
+  await page.route("**/api/chats/" + chat.id, route => route.fulfill({json:{...chat, runs:[result], messages}}));
+  await page.goto(origin(page) + "/#/chat?id=" + chat.id);
+  await expect(page.locator('[data-message-id="earlier"]')).toHaveText("The request failed.");
+  await expect(page.locator("article.message.assistant")).toHaveCount(1);
+  await expect(page.locator('[data-message-id="report"]').getByRole("button",{name:"Quote in reply"})).toBeVisible();
+});
+
 for (const width of [1280, 390]) test(`a historical empty scheduled reply shows its outcome and keeps review in the inspector at ${width}px`, async ({page, workspace}) => {
   await page.setViewportSize({width, height:850});
   await page.goto(workspace.url);
@@ -8391,7 +8511,12 @@ test("a watch result keeps two reviewer reports folded and opens either review a
     ...peers.map((r,i) => ({id:"report-"+i,role:"assistant",run_id:r.id,created_at:stamp,
       content:(i === 0 ? "The release date checks out." : "**Verdict:** One link needs updating.")+"\n\n## Source checks\n\nVerified appendix "+i}))];
   const runs: Json[] = [writer,...peers];
-  await overlay(page,s=>{s.runs=runs;});
+  const schedule: Json = {id:"release-watch",kind:"schedule",name:"Weekly release check",chat_id:chat.id,enabled:true,
+    last_run_id:"release-trigger",current_recovered_report_ids:[writer.id]};
+  await overlay(page,s=>{
+    s.runs=runs;
+    s.watches=[schedule];
+  });
   await page.route("**/api/chats/"+chat.id,r=>r.fulfill({json:{...chat,runs,messages}}));
   await page.goto(origin(page)+"/#/chat?id="+chat.id);
   const reports = page.getByRole("region",{name:"Independent reviews"});
@@ -8426,6 +8551,67 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   await expect(original.getByText("The release landed on Tuesday.",{exact:true})).toBeHidden();
   await expect(page.locator('[data-message-id="corrected-result"] + .result-reviews')).toHaveCount(1);
   await expect(reports.locator(".review-report")).toHaveCount(2);
+
+  Object.assign(revision,{proactive_outdated:"A newer schedule occurrence started."});
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Watch result"})).toBeVisible();
+  await expect(page.getByText("The release landed on Tuesday.",{exact:true})).toBeVisible();
+  await expect(page.locator('[data-message-id="release-final"] + .result-reviews')).toHaveCount(1);
+  await expect(page.getByRole("heading",{name:"Outdated revision"})).toBeVisible();
+  await expect(page.getByText("Corrected release link.",{exact:true})).toBeVisible();
+
+  // Retrying a schedule reuses the writer ID. Reviews still belong to the
+  // packet they assessed, even if a new report has the same writer.
+  Object.assign(writer,{watch_id:schedule.id,source_run_id:schedule.last_run_id,revision_run_id:null,owner_retried:true,review_digest:null});
+  Object.assign(peers[0],{review_digest:"earlier",auto_review:true,review_changes_requested:true});
+  await page.reload();
+  await expect(page.getByText("The release landed on Tuesday.",{exact:true})).toBeVisible();
+  await expect(reports).toHaveCount(0);
+  await expect(page.getByText("Verified appendix 0")).toBeVisible();
+  Object.assign(writer,{review_digest:"latest"});
+  Object.assign(peers[1],{review_digest:"latest"});
+  await page.reload();
+  await expect(neon.locator(".review-preview")).toHaveText("One link needs updating.");
+  await expect(reports.locator(".review-report")).toHaveCount(1);
+  await expect(page.getByText("Verified appendix 0")).toBeVisible();
+  const resolve = page.getByRole("button",{name:"Resolve review feedback"});
+  await expect(resolve).toHaveCount(0);
+  Object.assign(peers[0],{status:"running"});
+  Object.assign(peers[1],{auto_review:true,review_changes_requested:true});
+  await page.reload();
+  await expect(resolve).toBeVisible();
+
+  // Editing the instructions keeps the occurrence and its feedback in history.
+  delete schedule.current_recovered_report_ids;
+  await page.reload();
+  await expect(neon.locator(".review-preview")).toHaveText("One link needs updating.");
+  await expect(resolve).toHaveCount(0);
+});
+
+test("a repaired schedule keeps outdated feedback in history before a retry", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Daily report"});
+  const writer = run({id:"daily",chat_id:chat.id,origin:"watch",watch_kind:"schedule",watch_id:"schedule",
+    status:"failed",stop_reason:"provider_error",summary:"Copilot failed.",final_message_id:"failure"});
+  const peer = run({id:"peer",chat_id:chat.id,origin:"review",review_of:writer.id,auto_review:true,
+    review_outcome:"assessed",review_changes_requested:true,final_message_id:"feedback",
+    proactive_outdated:"The original scheduled report failed."});
+  const runs = [writer,peer];
+  const messages = [
+    {id:"failure",role:"assistant",mode:"run_failure",run_id:writer.id,content:writer.summary,created_at:stamp},
+    {id:"feedback",role:"assistant",run_id:peer.id,content:"Old report feedback.",created_at:stamp},
+  ];
+  await overlay(page,s=>{
+    s.runs=runs;
+    s.watches=[{id:"schedule",kind:"schedule",name:"Daily report",chat_id:chat.id,enabled:true}];
+  });
+  await page.route("**/api/chats/"+chat.id,r=>r.fulfill({json:{...chat,runs,messages}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const transcript = page.getByRole("region",{name:"Chat transcript"});
+  await expect(transcript.getByText("Copilot failed.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Independent reviews"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Resolve review feedback"})).toHaveCount(0);
+  await expect(transcript.getByText("Old report feedback.",{exact:true})).toBeVisible();
 });
 
 test("history dots reach every turn across a slow 250-turn import and stay bounded", async ({page,workspace}, info) => {

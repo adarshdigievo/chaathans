@@ -727,6 +727,11 @@ export function ReviewDialog({
   );
 }
 
+function currentReview(writer: Run, peer: Run) {
+  if (peer.proactive_outdated) return false;
+  return !writer.owner_retried || (!!writer.review_digest && peer.review_digest === writer.review_digest);
+}
+
 export function canRequestReview(run: Run, data: State) {
   return !run.review_of && run.origin !== "review" && run.status === "completed" && !!run.session_id &&
     data.providers.some(p => p.available && p.review !== false);
@@ -843,7 +848,7 @@ export function RunDetails({
   const working = inTranscript && r.status === "running";
   const worked = inTranscript && r.status === "completed" && Number.isFinite(Date.parse(r.started_at ?? "")) &&
     Number.isFinite(Date.parse(r.finished_at ?? ""));
-  const schedule = inTranscript && r.origin === "watch" && r.watch_id
+  const schedule = r.origin === "watch" && r.watch_id
     ? data?.watches.find(w => w.id === r.watch_id && w.kind === "schedule") : undefined;
   const triggered = worked && schedule && !r.provider && !r.source_run_id;
   const missingReport = inTranscript && r.watch_kind === "schedule" && r.status === "completed" && !inspectorSlot && !r.summary?.trim();
@@ -868,6 +873,23 @@ export function RunDetails({
   const inspectorReview = inTranscript && !inspectorSlot && !r.summary?.trim() && data && canRequestReview(r, data);
   const inspectorDecisions = reveal && (pendingApprovals.length > 0 || waiting && r.question);
   const isReview = !!r.review_of || r.origin === "review";
+  const originalReport = r.revision_of ? data?.runs.find(run => run.id === r.revision_of) : undefined;
+  const currentRevision = originalReport?.status === "completed" && originalReport.final_message_id &&
+    originalReport.revision_run_id === r.id && originalReport.chat_id === r.chat_id &&
+    originalReport.watch_id === r.watch_id && originalReport.source_run_id === r.source_run_id;
+  const initiative = data?.projects.find(project => project.id === r.project_id)?.initiative ?? data?.preferences.initiative;
+  const reportChat = schedule && data?.chats.find(chat => chat.id === r.chat_id);
+  const reportChatId = schedule && (schedule.chat_id ?? schedule.watch_chat_id ?? schedule.schedule_chat_id ??
+    data?.runs.find(source => source.id === schedule.last_run_id && source.watch_id === schedule.id &&
+      (source.project_id ?? null) === (schedule.project_id ?? null))?.chat_id);
+  const canRetrySchedule = r.watch_kind === "schedule" && r.source_run_id && schedule &&
+    schedule.retryable_report_ids?.includes(r.id) &&
+    schedule.last_run_id === r.source_run_id && (schedule.project_id ?? null) === (r.project_id ?? null) &&
+    (schedule.chat_id ?? null) === (r.schedule_owner_chat_id ?? null) &&
+    reportChat && !reportChat.archived && reportChat.id === reportChatId &&
+    (reportChat.project_id ?? null) === (r.project_id ?? null) && (schedule.chat_id || reportChat.origin === "watch") &&
+    (r.requested_schedule || schedule.enabled && initiative !== "no") &&
+    !r.tonight_id && (!r.revision_of || currentRevision) && !r.review_of && !r.retry_run_id;
   const canRetryReview = isReview && (!r.helper_of || !r.retry_run_id || retryActive);
   const retryInReport = inTranscript && r.experiment_result && r.experiment_pattern && !r.experiment_pattern.original_chat_id;
   const retryExperiment = r.experiment && !retryInReport && !r.retry_run_id &&
@@ -952,6 +974,7 @@ export function RunDetails({
           {detailsFooter}
         </div>
       )}
+      {messageAnchor && r.status === "failed" && <p className="run-failure" role="status">{r.summary}</p>}
       {waiting && r.question && !(inTranscript && r.question.kind === "permission") && (
         <Question
           key={r.question.id || r.question.message}
@@ -968,7 +991,7 @@ export function RunDetails({
           </button>
         )}
       {!r.review_parent_id && ["blocked", "failed", "interrupted", "cancelled"].includes(r.status) &&
-        (r.origin === "user" || canRetryReview || retryExperiment || (r.github_work && r.source_run_id && !r.retry_run_id)) && (
+        (r.origin === "user" || canRetryReview || canRetrySchedule || retryExperiment || (r.github_work && r.source_run_id && !r.retry_run_id)) && (
           <button className="secondary run-retry" disabled={submittingCommand || retryActive} onClick={() => command("retry")}>
             {retryActive ? "Retry in progress" : r.helper_of ? "Retry assignment" : isReview ? "Retry review" : retryExperiment ? "Retry experiment" : "Retry turn"}
           </button>
@@ -1327,8 +1350,10 @@ export function Transcript({
     for (const peer of detail.runs) {
       if (!peer.review_of || peer.helper_of || activeRun(peer)) continue;
       const writer = runsById.get(peer.review_of);
+      if (!writer || !currentReview(writer, peer)) continue;
       const revision = writer?.revision_run_id && runsById.get(writer.revision_run_id);
-      const result = revision && revision.status === "completed" && lastReplyByRun.has(revision.id) ? revision : writer;
+      const result = revision && revision.status === "completed" && !revision.proactive_outdated &&
+        lastReplyByRun.has(revision.id) ? revision : writer;
       const replies = messagesByRun.get(peer.id);
       if (!result || !lastReplyByRun.has(result.id) || !lastReplyByRun.has(peer.id) ||
           replies?.some(m => m.role !== "assistant" || m.proposal || m.attachments?.length || m.memory_undo)) continue;
@@ -1397,7 +1422,7 @@ export function Transcript({
   const renderRun = (r: Run, messageAnchor?: string) => <Fragment key={"run-" + r.id}>
     {isExperiment(r) && !lastReplyByRun.has(r.id) && experimentResult(r)}
     <RunDetails run={r} inTranscript messageAnchor={messageAnchor} reportProgress={reportProgress} data={data} changed={changed} resolved={setResolvedKey} reveal={reveal}
-      inspectorSlot={!activeRun(r) && lastReplyByRun.has(r.id) ? transcriptId + "-inspect-" + lastReplyByRun.get(r.id) : undefined}
+      inspectorSlot={!messageAnchor && !activeRun(r) && lastReplyByRun.has(r.id) ? transcriptId + "-inspect-" + lastReplyByRun.get(r.id) : undefined}
       detailsFooter={!lastReplyByRun.has(r.id) && r.status === "completed" && !!r.summary?.trim() && responseActions(r.summary, r)}
       targeted={r.id === run && !decision && !message && !(isExperiment(r) && r.experiment_result)} summaryInReply={summariesInReplies.has(r.id)} />
     {helpersByWriter.has(r.id) && <PeerAssignments runs={helpersByWriter.get(r.id)!} providers={data.providers}
@@ -1468,6 +1493,9 @@ export function Transcript({
           const emptyScheduledReply = lastInRun && !final && r?.watch_kind === "schedule" && r.status === "completed" &&
             r.final_message_id === m.id && m.role === "assistant" && !m.content.trim() && !m.sourceId && !m.mode &&
             !m.proposal && !m.image_refs?.length && !m.attachments?.length && !m.memory_undo && !m.learned_memories?.length;
+          const failureNotice = lastInRun && r?.status === "failed" && m.mode === "run_failure" &&
+            m.content === r.summary && (!final || final === m.id);
+          const runAnchor = emptyScheduledReply || failureNotice ? m.id : undefined;
           const directApproval = m.proposal?.approval_id && replyDecisions.byId.get(m.proposal.approval_id);
           const replyApprovals = !finishedReply ? [] : directApproval ? [directApproval]
             : r && lastReplyByRun.get(r.id) === m.id ? replyDecisions.byRun.get(r.id) ?? [] : [];
@@ -1492,9 +1520,10 @@ export function Transcript({
           const reviewWatch = resultPeers && r?.watch_id && data.watches.find(w => w.id === r.watch_id);
           const canResolve = reviewWatch && reviewWatch.enabled && !reviewWatch.notebook_target &&
             (!reviewWatch.last_run_id || reviewWatch.last_run_id === r!.source_run_id) && !r!.revision_of && !r!.revision_run_id &&
+            (!r!.owner_retried || r!.watch_kind !== "schedule" || reviewWatch.current_recovered_report_ids?.includes(r!.id)) &&
             !r!.experiment && !r!.github_work && !r!.tonight_id && resultPeers &&
             resultPeers.some(peer => peer.auto_review && peer.review_outcome === "assessed" && peer.review_changes_requested !== false) &&
-            !detail.runs.some(peer => peer.review_of === r!.id && peer.auto_review && activeRun(peer));
+            !detail.runs.some(peer => peer.review_of === r!.id && peer.auto_review && activeRun(peer) && currentReview(r!, peer));
           const revised = r?.revision_run_id && groupedReviews.byResult.has(r.revision_run_id) && lastReplyByRun.get(r.id) === m.id;
           const identity = <><MessageAuthor message={m} run={r} providers={data.providers}/>
             {m.mode === "queue" && r?.status === "cancelled" && !r.started_at && <span>Cancelled before sending</span>}</>;
@@ -1504,8 +1533,10 @@ export function Transcript({
                 <ArrowUp aria-hidden="true"/>Show earlier messages
               </button>,
               r && progress(r,m.id),
-              r && final === m.id && renderRun(r),
-              emptyScheduledReply ? null : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
+              r && final === m.id && renderRun(r, runAnchor),
+              runAnchor ? null : m.mode === "run_failure" ? <p key={m.id} className="transcript-notice" role="note" data-message-id={m.id} tabIndex={-1}>
+                {m.content}
+              </p> : m.mode === "model_change" ? <p key={m.id} className="transcript-notice" data-message-id={m.id}>
                 <AgentMark id={m.provider || ""} />
                 <span>Model changed to <strong>{m.model_name || m.model || providerName(data.providers, m.provider || "") || "Agent default"}</strong>
                   {m.effort && <> · {m.effort_name || m.effort}</>}</span>
@@ -1518,6 +1549,8 @@ export function Transcript({
               className={progressNote ? "transcript-notice" : "message " + (m.role === "user" ? "user" : "assistant")}
             >
               {resultPeers && r?.origin === "watch" && <h3 className="watch-result-title">{r.revision_of ? "Revised result" : "Watch result"}</h3>}
+              {r?.watch_kind === "schedule" && r.revision_of && r.proactive_outdated && r.final_message_id === m.id &&
+                <h3 className="watch-result-title">Outdated revision</h3>}
               {progressNote ? <MessageSquare aria-hidden="true"/> : updatedDecision ? <>
                 <div className="reply-decision" role="status" aria-label="Decision update">
                   {decisions.map((text, i) => <p key={i}>{text}</p>)}
@@ -1550,7 +1583,7 @@ export function Transcript({
                 {canResolve && <ResolveReviews writer={r!} changed={changed}/>}
               </section>,
               r && lastInRun && progress(r,null),
-              r && lastInRun && !final && renderRun(r, emptyScheduledReply ? m.id : undefined),
+              r && lastInRun && !final && renderRun(r, runAnchor),
               r && isExperiment(r) && lastReplyByRun.get(r.id) === m.id && experimentResult(r),
               index === history.end - 1 && history.end < history.count &&
                 <button key="history-newer" className="history-page" onClick={history.showNewer}><ArrowDown aria-hidden="true"/>Show newer messages</button>,

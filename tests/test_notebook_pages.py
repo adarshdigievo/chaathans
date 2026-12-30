@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from test_core_api import client, post, project
 
-from chaathans import notebook_pages, schedules
+from chaathans import copilot_history, notebook_pages, schedules
 from chaathans.native_extensions import record_proposal
 
 
@@ -255,6 +255,89 @@ def test_schedule_page_binding_revocation_retry_and_restart(tmp_path, monkeypatc
         assert not store.get("watch", watch_id).get("notebook_target")
     with client(tmp_path / "state") as http:
         assert api(http, notes, "get", page_id=first["id"]).json()["page"]["sources"] == page["sources"]
+
+
+@pytest.mark.parametrize("case", ["current", "newer", "edited", "original"])
+def test_notebook_skips_only_superseded_owner_retries(tmp_path, monkeypatch, case):
+    with client(tmp_path / "state") as http:
+        owner = project(http, tmp_path)
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        notes = install(http, owner["id"])
+        page = api(http, notes, "create", title="Report log").json()["page"]
+        watch = post(http, "/watches", {"kind": "schedule", "project_id": owner["id"],
+                                        "cron": "0 5 * * *", "prompt": "Report",
+                                        "notebook_target": {"extension_id": notes, "page_id": page["id"]}})
+        path = f"/watches/{watch['id']}/check"
+        job = post(http, path)["agent_run"]
+        if case != "original":
+            host.finish(job, "failed", "Try again")
+            post(http, f"/runs/{job['id']}/retry")
+        active = host.store.update("run", job["id"], status="running")
+        if case == "edited":
+            assert http.patch("/api/watches/" + watch["id"], json={"prompt": "New report"}).status_code == 200
+        elif case != "current":
+            current = host.store.get("watch", watch["id"])
+            monkeypatch.setattr(schedules, "now", lambda: current["next_check_at"])
+            http.portal.call(schedules.check, host.watches, current, owner)
+            assert host.store.get("watch", watch["id"])["last_run_id"] != job["source_run_id"]
+        host.finish(active, "completed", "Earlier report")
+        delivered = host.store.get("run", job["id"])["notebook_delivery"]
+        saved = api(http, notes, "get", page_id=page["id"]).json()["page"]
+        if case in {"newer", "edited"}:
+            assert delivered["status"] == "skipped" and delivered["reason"]
+            assert not saved["sources"] and "Earlier report" not in saved["markdown"]
+        else:
+            assert delivered["status"] == "saved" and "Earlier report" in saved["markdown"]
+
+
+@pytest.mark.parametrize("evidence", ["receipt", "saved", "both"])
+def test_repaired_notebook_retry_delivers_only_to_chat(tmp_path, monkeypatch, evidence):
+    with client(tmp_path / "state") as http:
+        owner = project(http, tmp_path)
+        host = http.app.state.host
+        store = host.store
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        notes = install(http, owner["id"])
+        page = api(http, notes, "create", title="Report log", markdown="Owner edits").json()["page"]
+        target = {"extension_id": notes, "page_id": page["id"]}
+        watch = post(http, "/watches", {"kind": "schedule", "project_id": owner["id"],
+                                        "cron": "0 5 * * *", "prompt": "Report", "notebook_target": target})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        key = job["id"]
+        notice = copilot_history.RETRY_NOTICE
+        error = "Error: Failed to get response from the AI model; retried 1 time Last error: 502 private"
+        first = store.event(key, {"type": "delta", "text": notice})
+        store.event(key, {"type": "delta", "text": error})
+        store.event(key, {"type": "status", "status": "completed", "text": notice + error})
+        old = store.add("message", chat_id=job["chat_id"], run_id=key, role="assistant",
+                        first_event_seq=first, content=notice + error)
+        store.update("run", key, status="completed", provider="copilot", stop_reason="end_turn",
+                     summary=notice + error, final_message_id=old["id"],
+                     notebook_delivery={"status": "saved", **target} if evidence != "receipt" else None)
+        if evidence != "saved":
+            store.db.execute("INSERT INTO notebook_deliveries VALUES (?,?,?,?,?,?)",
+                             (watch["id"], job["source_run_id"], page["id"], key, "a", "slot"))
+        before = api(http, notes, "get", page_id=page["id"]).json()
+        receipts = store.db.execute("SELECT * FROM notebook_deliveries").fetchall()
+        store.db.execute("DELETE FROM settings WHERE id=?", (copilot_history.RETRY_REPAIR,))
+        copilot_history.repair_retry_failures(store)
+        assert store.get("run", key)["status"] == "failed"
+        assert post(http, f"/runs/{key}/retry")["run"]["id"] == key
+        active = store.update("run", key, status="running")
+        prompt, _ = host.prompt(active, "retry", None)
+        assert "in chat only" in prompt and "Chaathans will append" not in prompt
+        assert "page" in notebook_pages.agent_action(store, active, {"operation": "get", **target})
+        assert "error" in notebook_pages.agent_action(store, active, {"operation": "append", **target,
+                                                                     "markdown": "Duplicate"})
+        result = store.add("message", chat_id=job["chat_id"], run_id=key, role="assistant", content="Recovered")
+        host.finish(active, "completed", "Recovered", final_message_id=result["id"])
+        assert store.get("run", key)["final_message_id"] == result["id"]
+        assert api(http, notes, "get", page_id=page["id"]).json() == before
+        assert store.db.execute("SELECT * FROM notebook_deliveries").fetchall() == receipts
+        events = store.events(key)
+        queued = max(e["seq"] for e in events if e["type"] == "queued")
+        assert any(e["seq"] > queued and "notebook entry is unchanged" in e.get("text", "") for e in events)
 
 
 def test_manual_checks_and_cron_at_the_same_instant_keep_distinct_results(tmp_path, monkeypatch):

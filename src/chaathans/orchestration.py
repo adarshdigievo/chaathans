@@ -8,7 +8,7 @@ import re
 from collections import OrderedDict
 from pathlib import Path
 
-from . import artifacts, elicitation, review_sources
+from . import artifacts, continuity, elicitation, review_sources
 from .acp_workspace import SECRET
 from .paths import file_patch
 from .role_watches import scope_current
@@ -105,8 +105,8 @@ def selected_chats(store, chat, identifiers):
         if other.get("archived"):
             raise Problem(409, "Restore the selected chat before using it as context.")
         recent = store.db.execute(
-            "SELECT data FROM objects WHERE kind='message' AND json_extract(data,'$.chat_id')=? "
-            "ORDER BY seq DESC LIMIT 4",
+            "SELECT m.data FROM objects m WHERE m.kind='message' AND json_extract(m.data,'$.chat_id')=? "
+            f"AND {continuity.CONTEXT_MESSAGE} ORDER BY m.seq DESC LIMIT 4",
             (identifier,),
         ).fetchall()
         def quoted_text(value):
@@ -712,8 +712,8 @@ def tool_trace(store, writer):
     # ACP reports incremental updates. Keep the first position, last reported
     # status and available evidence for each call, including early research.
     rows = store.db.execute(
-        "SELECT seq,data FROM events WHERE run_id=? AND json_extract(data,'$.type')='tool' ORDER BY seq",
-        (writer["id"],),
+        "SELECT seq,data FROM events WHERE run_id=? AND seq>? AND json_extract(data,'$.type')='tool' ORDER BY seq",
+        (writer["id"], writer.get("retry_event_seq", 0)),
     )
     early, recent = {}, OrderedDict()
     omitted = False

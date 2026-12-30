@@ -20,7 +20,7 @@ from .account_usage import PROVIDERS as ALLOWANCE_PROVIDERS
 from .agent_updates import NoticeClaim
 from . import role_watches, watch_chats
 from . import experiment_patterns, experiment_results
-from . import elicitation, queued_turns, transcript
+from . import copilot_history, elicitation, queued_turns, transcript
 from . import memory, memory_markdown
 from . import orchestration, permission_modes, reviewers
 from .drafts import decide_draft, decide_project_files, preserve_recovery_fork
@@ -380,6 +380,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         data["allowances"] = {} if providers_pending else host().account_usage.for_state(providers)
         data["chats"].sort(key=chat_lifecycle.activity_order, reverse=True)
         runs = db().run_summaries() if summary else db().items("run")
+        # Summary responses omit assignments. Compare stopped and recovered reports for
+        # the current occurrence and expose their IDs, never the saved prompt.
+        schedules.add_report_actions(db(), data["watches"], runs, summary=summary)
         data["runs"] = [elicitation.public_run(run) for run in reversed(runs)]
         return data
 
@@ -779,7 +782,7 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
     @app.get("/api/chats/{identifier}")
     async def chat(identifier: str, request: Request):
         if request.headers.get("x-chaathans-view") == "summary":
-            return poll(request, None, lambda: host().chat(identifier, summary=True))
+            return poll(request, host().reply_preview_revision, lambda: host().chat(identifier, summary=True))
         return host().chat(identifier)
 
     @app.get("/api/chats/{identifier}/task-files")
@@ -1055,29 +1058,46 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 return {"chat_id": run["chat_id"], "run": queued}
             project = db().get("project", run["project_id"]) if run.get("project_id") else {}
             chat = db().get("chat", run["chat_id"]) if run.get("schedule_owner_chat_id") else {}
+            if run.get("watch_kind") == "schedule":
+                schedule = schedules.current_report_watch(db(), run, retry=True)
+                if not schedule:
+                    raise Problem(409, "Only the current scheduled report can be retried.")
+                if not run.get("requested_schedule") and not orchestration.watch_enabled(schedule, project, host().preferences()):
+                    raise Problem(409, "Enable the schedule and workspace initiative before retrying.")
             if chat:
                 watch = db().get("watch", run["watch_id"])
                 if chat.get("archived") or chat.get("project_id") != run.get("project_id") or watch.get("chat_id") != chat["id"]:
                     raise Problem(409, "Run the schedule again in its current chat.")
             selection = orchestration.model_selection(run, defaults, project, chat)
-            queued = db().update(
-                "run",
-                identifier,
-                status="queued",
-                stop_requested=False,
-                # This is still the original scheduled report for unread/result tracking.
-                **({"owner_retried": True} if run.get("watch_kind") == "schedule" else {}),
-                **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
-                started_at=None,
-                finished_at=None,
-                summary="",
-                question=None,
-                provider=selection.get("provider"),
-                model=selection.get("model"),
-                effort=selection.get("effort"),
-                pending_model_defaults=None,
-            )
-            db().event(identifier, {"type": "queued", "text": "You retried the watch assessment."})
+            # Keep prior events in Activity. A scheduled retry must collect
+            # its own source snapshot, evidence and writer review requests.
+            with db().transaction():
+                # Earlier repairs could leave a terminal revision on the failed report.
+                copilot_history.retire_schedule_revision(db(), run)
+                boundary = db().event(identifier, {"type": "queued", "text": "You retried the watch assessment."})
+                queued = db().update(
+                    "run",
+                    identifier,
+                    status="queued",
+                    stop_requested=False,
+                    stop_reason=None,
+                    # This is still the original scheduled report for unread/result tracking.
+                    **({"owner_retried": True, "proactive_outdated": None,
+                        "final_message_id": None, "ended_with_activity": False, "session_id": None,
+                        "review_digest": None, "review_source": None, "auto_review_recommended": False,
+                        "requested_reviewers": {}, "structured_review_reason": None,
+                        "evidence": [], "retry_event_seq": boundary}
+                       if run.get("watch_kind") == "schedule" else {}),
+                    **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
+                    started_at=None,
+                    finished_at=None,
+                    summary="",
+                    question=None,
+                    provider=selection.get("provider"),
+                    model=selection.get("model"),
+                    effort=selection.get("effort"),
+                    pending_model_defaults=None,
+                )
             host().wake.set()
             return {"chat_id": run["chat_id"], "run": queued}
         if not run.get("message_id"):
