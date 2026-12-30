@@ -52,6 +52,7 @@ class CopilotRuntime(Runtime):
 
 @pytest.mark.parametrize("code", [-32603, None, -32000])
 @pytest.mark.parametrize("frames", [
+    (NOTICE,), ("Info: Reconnecting · attempt 1",), ("Info: Response was interrupted due to a server error.",),
     (NOTICE, FAILURE), ("Error: Execution failed:",), ("Error: Execution failed: ",),
     (NOTICE, FAILURE.replace("502 Bad Gateway", "50")),
     ("Error: Execution failed: " + FAILURE.removeprefix("Error: ").replace("502 Bad Gateway", "5"),),
@@ -314,6 +315,20 @@ def test_reopen_leaves_unconfirmed_diagnostics_alone(tmp_path, case):
         assert store.events(run["id"]) == events
         assert store.get("run", run["id"]) == run
         assert store.get("message", message["id"]) == message
+
+
+@pytest.mark.parametrize("retries, expected", [(5, "failed"), (498, "failed"), (499, "completed")])
+def test_repair_bounds_answer_evidence_without_counting_unrelated_activity(tmp_path, retries, expected):
+    with closing(Store(tmp_path)) as store, store.transaction():
+        frames = [NOTICE] * retries + [FAILURE.replace("5 times", f"{retries} times")]
+        run, message = save_legacy_turn(store, frames)
+        for i in range(501):
+            store.event(run["id"], {"type": "usage", "used": i})
+    with closing(Store(tmp_path)) as store:
+        assert store.get("run", run["id"])["status"] == expected
+        reply = store.get("message", message["id"])
+        assert ("Bad Gateway" in reply["content"]) == (expected == "completed")
+        assert any(e.get("used") == 500 for e in store.events(run["id"], limit=2000))
 
 
 def test_repair_removes_only_failed_answers_from_saved_context(tmp_path):

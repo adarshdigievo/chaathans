@@ -17,11 +17,13 @@ def _recorded_failure(store, run_id, first, content, watch_kind):
         """, (run_id,)).fetchone()[0] or 0
     # A notice (for example, a CI result) can arrive after the turn ended.
     # Ignore ancillary events, but never classify a partial page of history.
-    events = store.events(run_id, after=after, limit=501)
-    if len(events) > 500:
-        return None
-    frames = [e for e in events if e.get("type") in ("delta", "status")]
-    if len(frames) < 3 or frames[0]["seq"] != first:
+    rows = store.db.execute("""
+        SELECT seq, data FROM events
+        WHERE run_id=? AND seq>? AND json_extract(data,'$.type') IN ('delta','status')
+        ORDER BY seq LIMIT 501
+    """, (run_id, after))
+    frames = [dict(json.loads(body), seq=seq) for seq, body in rows]
+    if not 3 <= len(frames) <= 500 or frames[0]["seq"] != first:
         return None
     *notices, error, end = frames
     if end["type"] != "status" or end.get("status") != "completed" or end.get("text") != content[:200]:

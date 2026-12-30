@@ -1822,9 +1822,11 @@ class Session:
                         # The response can reject before a buffered wrapper or
                         # partial status code reaches the normal end-turn flush.
                         failure = self.pending_retry_error
-                        if self.retry_prefix and not failure and isinstance(exc, AgentError) and exc.rpc_rejection:
+                        if self.provider == "copilot" and not failure and isinstance(exc, AgentError) and exc.rpc_rejection:
                             from . import copilot_adapter
                             failure = copilot_adapter.buffered_failure(self.retry_prefix)
+                            if not failure and (self.copilot_retrying or copilot_adapter.is_retry_notice(self.retry_prefix)):
+                                failure = copilot_adapter.ResponseFailure()
                         self.retry_prefix = ""
                         await self.replay_retry_chunks()
                     # A generic RPC rejection can repeat private provider
@@ -2617,7 +2619,9 @@ class Session:
                         quote = self.retry_indents[None] + text
                     # A tentative " Error" in ordinary code must replay with
                     # whitespace intact. Strip only a confirmed wrapper.
-                    wrapper = text.lstrip() if quoted else copilot_adapter.execution_candidate(text)
+                    # Padding inside an existing example cannot start a new
+                    # indented code block. Keep standalone indentation intact.
+                    wrapper = text.lstrip() if quoted or example else copilot_adapter.execution_candidate(text)
                     # Execution failures were already explicit provider diagnostics
                     # before retry notices were added. They need no preceding notice.
                     execution_failure = copilot_adapter.has_execution_header(wrapper)

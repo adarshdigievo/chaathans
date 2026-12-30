@@ -2679,7 +2679,8 @@ def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, 
 
 @pytest.mark.parametrize("marker", ["`", "``"])
 @pytest.mark.parametrize("mode", ["standalone", "split", "same_frame", "unclosed", "closed_before", "blank",
-                                  "characters", "mismatch", "split_crlf", "second_error"])
+                                  "characters", "mismatch", "split_crlf", "second_error",
+                                  "padded_inline", "tab_inline", "padded_partial", "tab_partial", "padded_soft_break"])
 def test_copilot_multiline_code_span(tmp_path, marker, mode):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -2698,6 +2699,11 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
         "mismatch": list(prefix + explicit + marker + "`"),
         "split_crlf": [prefix[:-1] + "\r", "\n", generic, marker],
         "second_error": [*prefix, *explicit, generic, marker],
+        "padded_inline": ["See " + marker, "    " + explicit, marker],
+        "tab_inline": ["See " + marker, "\t" + explicit, marker],
+        "padded_partial": ["See " + marker, "    " + explicit[:11], explicit[11:], marker],
+        "tab_partial": ["See " + marker, "\t" + explicit[:11], explicit[11:], marker],
+        "padded_soft_break": [prefix, "    " + explicit, marker],
     }[mode]
 
     async def emit(event):
@@ -2712,7 +2718,7 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if mode in {"standalone", "split", "unclosed", "mismatch", "split_crlf", "second_error"}:
+    if mode not in {"same_frame", "closed_before", "blank", "characters"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
         assert "private" not in str(events)
