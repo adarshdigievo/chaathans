@@ -1010,9 +1010,10 @@ def test_failed_retry_timer_does_not_replace_cancellation(tmp_path, monkeypatch,
             asyncio.run(session.request_prompt([]))
 
 
-@pytest.mark.parametrize("order", ["prose", "skill_first", "skill_last"])
+@pytest.mark.parametrize("order", ["prose", "skill_first", "skill_last", "skill_prose", "tools", "login", "unknown"])
+@pytest.mark.parametrize("delivery", ["next", "together", "split"])
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
-def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, ending):
+def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, delivery, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     notice = "Info: Response was interrupted due to a server error."
@@ -1020,7 +1021,10 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
                "partially or completely redacted. Set SKILL_CHAR_BUDGET to adjust (too many skills "
                "can degrade model performance).")
     lines = {"prose": [notice, "Partial answer"], "skill_first": [warning, notice],
-             "skill_last": [notice, warning]}[order]
+             "skill_last": [notice, warning], "skill_prose": [warning, "Partial answer", notice],
+             "tools": ["Info: Disabled tools: x", "Partial answer", notice],
+             "login": ["Warning: Run /login again to use Connectors.", "Partial answer", notice],
+             "unknown": ["Info: Unknown tool name in the tool allowlist: x", "Partial answer", notice]}[order]
     events = []
 
     async def emit(event):
@@ -1028,7 +1032,14 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
 
     async def request(*args, **kwargs):
         failure = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
-        for text in (ending.join(lines), failure):
+        body = ending.join(lines)
+        chunks = [body, failure]
+        if delivery == "together":
+            chunks = [body + ending + failure]
+        elif delivery == "split":
+            cut = body.index(notice) + 10
+            chunks = [body[:cut], body[cut:], failure]
+        for text in chunks:
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
             }})
@@ -1039,7 +1050,7 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, endi
     with pytest.raises(AgentError, match="HTTP 502"):
         asyncio.run(session.request_prompt([]))
     assert [e["text"] for e in events] == lines
-    assert "".join(session.text) == ("Partial answer" if order == "prose" else "")
+    assert "".join(session.text) == ("Partial answer" if "Partial answer" in lines else "")
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])

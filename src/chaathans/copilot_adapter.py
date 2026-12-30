@@ -164,7 +164,7 @@ def bundled_notices(text, *, first_line=False):
     # Keep the retry state for any subsequent terminal diagnostic.
     if ((first_line and is_skill_warning(notices[0])) or any(is_retry_notice(line) for line in notices)
             or not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
-            or response_failure(rest) or has_execution_header(tail)):
+            or response_failure(rest) or has_execution_header(tail) or embedded_retry_notice(rest)):
         return notices, rest
     return None
 

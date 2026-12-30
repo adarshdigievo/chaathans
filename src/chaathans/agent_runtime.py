@@ -2552,20 +2552,27 @@ class Session:
                     # embedded line can still be part of a quoted example.
                     quote = ""
                     quoted_notice = False
-                    if embedded := copilot_adapter.embedded_retry_notice(text):
-                        embedded_prefix = False
-                        partial, separator, text = embedded
-                        await self.replay_retry_chunks(partial)
-                        # A notice after code in the same frame belongs to
-                        # that example. Its closing fence may arrive later.
-                        if (self.retry_fence and self.retry_fence.quoted
-                                and not self.retry_fence.closing_offset(separator)):
-                            quoted_notice = True
-                            text = separator + text
-                        else:
-                            self.retry_indents[None] = separator
-                    if not quoted_notice and (bundle := copilot_adapter.bundled_notices(
-                            text, first_line=not self.text or self.after_progress)):
+                    # A setup warning, partial answer and another retry can
+                    # share a frame. After the leading warnings, check the
+                    # answer for a retry before classifying its error lines.
+                    while True:
+                        if embedded := copilot_adapter.embedded_retry_notice(text):
+                            embedded_prefix = False
+                            partial, separator, text = embedded
+                            await self.replay_retry_chunks(partial)
+                            # A notice after code in the same frame belongs to
+                            # that example. Its closing fence may arrive later.
+                            if (self.retry_fence and self.retry_fence.quoted
+                                    and not self.retry_fence.closing_offset(separator)):
+                                quoted_notice = True
+                                text = separator + text
+                            else:
+                                self.retry_indents[None] = separator
+                        if quoted_notice:
+                            break
+                        bundle = copilot_adapter.bundled_notices(text, first_line=not self.text or self.after_progress)
+                        if not bundle:
+                            break
                         embedded_prefix = False
                         notices, remaining = bundle
                         # Activity offsets refer to the original frame. Anything
@@ -2574,13 +2581,16 @@ class Session:
                         self.retry_deltas = [(max(0, offset - removed), mid, item)
                                              for offset, mid, item in self.retry_deltas]
                         text = remaining
-                        if any(copilot_adapter.is_retry_notice(line) for line in notices):
+                        retry_seen = any(copilot_adapter.is_retry_notice(line) for line in notices)
+                        if retry_seen:
                             self.copilot_retrying = True
                         for notice in notices:
                             await self.emit({"type": "notice", "text": notice})
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
+                        if retry_seen:
+                            break
                     # A separate diagnostic already owns its entire frame.
                     # Its private detail can itself contain an error line.
                     separate = quoted and copilot_adapter.diagnostic_header(text.lstrip())
