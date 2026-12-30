@@ -1069,8 +1069,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 if chat.get("archived") or chat.get("project_id") != run.get("project_id") or watch.get("chat_id") != chat["id"]:
                     raise Problem(409, "Run the schedule again in its current chat.")
             selection = orchestration.model_selection(run, defaults, project, chat)
-            # Keep prior tool and evidence events in Activity. A scheduled
-            # retry needs its own evidence budget and tool trace for review.
+            # Keep prior events in Activity. A scheduled retry must collect
+            # its own source snapshot, evidence and writer review requests.
             with db().transaction():
                 # Earlier repairs could leave a terminal revision on the failed report.
                 copilot_history.retire_schedule_revision(db(), run)
@@ -1082,7 +1082,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                     stop_requested=False,
                     # This is still the original scheduled report for unread/result tracking.
                     **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None,
-                        "final_message_id": None, "review_digest": None,
+                        "final_message_id": None, "ended_with_activity": False, "session_id": None,
+                        "review_digest": None, "review_source": None, "auto_review_recommended": False,
+                        "requested_reviewers": {}, "structured_review_reason": None,
                         "evidence": [], "retry_event_seq": boundary}
                        if run.get("watch_kind") == "schedule" else {}),
                     **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),

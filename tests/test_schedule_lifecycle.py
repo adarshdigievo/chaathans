@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from chaathans import artifacts, continuity, copilot_history, orchestration, reviewers, schedules, watch_chats
+from chaathans import artifacts, continuity, copilot_history, orchestration, review_sources, reviewers, schedules, watch_chats
 from chaathans.acp_transport import Connection
 from chaathans.agent_runtime import PromptGuard, Session
 from chaathans.store import Problem, Store, now
@@ -366,6 +366,62 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         if peers:
             assert peers[0]["status"] == "queued" and peers[0]["review_digest"] == current["review_digest"]
         assert store.get("run", stale["id"])["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("request_profile", [None, "Named", "Automatic"])
+def test_retry_uses_only_the_new_schedule_attempt_for_review(tmp_path, monkeypatch, request_profile):
+    class Writer(Runtime):
+        async def run_agent(self, *, emit, **kwargs):
+            if request_profile:
+                args = {"reason": "Check this answer"}
+                if request_profile == "Named":
+                    args["profile"] = request_profile
+                await emit({"type": "workspace_proposal",
+                            "proposal": {"tool": "request_independent_review", "arguments": args}})
+            return await super().run_agent(emit=emit, **kwargs)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("Fixture snapshot unavailable")
+
+    with client(tmp_path / "workspace", Writer()) as http:
+        host = http.app.state.host
+        store, launch = host.store, host.launch
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        profiles = [{"name": name, "provider": "test", "automatic": name == "Automatic"}
+                    for name in ("Named", "Automatic")]
+        http.patch("/api/preferences", json={"reviewer_profiles": profiles}).raise_for_status()
+        chat = post(http, "/chats")
+        watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        host.requested_review(job, {"profile": "Named", "reason": "Previous named request"})
+        host.requested_review(job, {"reason": "Previous automatic request"})
+        store.update("run", job["id"], status="failed", review_source={"digest": "old-source"},
+                     ended_with_activity=True, session_id="old-session", auto_review_recommended=True)
+        if not request_profile:
+            monkeypatch.setattr(review_sources, "freeze", unavailable)
+        queued = post(http, f"/runs/{job['id']}/retry")["run"]
+
+        async def execute():
+            launch(queued)
+            await host.active[job["id"]]
+
+        http.portal.call(execute)
+        writer = store.get("run", job["id"])
+        assert writer["status"] == "completed", writer["summary"]
+        packet = json.loads(artifacts.read(store.directory, writer["review_digest"]))
+        events = store.events(job["id"])
+        if not request_profile:
+            assert any(e["type"] == "coverage" and "Fixture snapshot unavailable" in e["text"] for e in events)
+            assert "writer_source" not in packet
+        else:
+            assert packet["writer_source"]["digest"] != "old-source"
+        peers = store.items("run", review_of=job["id"])
+        assert [peer["reviewer_name"] for peer in peers] == ([request_profile] if request_profile else [])
+        assert [e["text"] for e in events if e["type"] == "review_requested"][:2] == [
+            "Previous named request", "Previous automatic request"]
+        assert not queued.get("session_id") and not queued.get("auto_review_recommended")
+        assert not writer.get("ended_with_activity") and packet["session_id"] == "local"
 
 
 @pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
