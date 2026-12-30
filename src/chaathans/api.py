@@ -1080,8 +1080,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                     identifier,
                     status="queued",
                     stop_requested=False,
+                    stop_reason=None,
                     # This is still the original scheduled report for unread/result tracking.
-                    **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None,
+                    **({"owner_retried": True, "proactive_outdated": None,
                         "final_message_id": None, "ended_with_activity": False, "session_id": None,
                         "review_digest": None, "review_source": None, "auto_review_recommended": False,
                         "requested_reviewers": {}, "structured_review_reason": None,

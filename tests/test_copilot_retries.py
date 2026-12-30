@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from test_core_api import Runtime, client, eventually, post
+from test_core_api import Runtime, client, eventually, post, project
 
 from chaathans import continuity, copilot_history, message_search, orchestration
 from chaathans.acp_transport import AgentAuthenticationRequired, AgentConnectionFailed, AgentError, AgentResponseError, Connection
@@ -132,6 +132,34 @@ def test_copilot_retries_end_in_a_failed_turn_before_an_explicit_retry(tmp_path,
         assert notice["mode"] == "run_failure" and notice["content"] == failed["summary"]
         assert not answer.get("mode") and answer["content"] == "Recovered."
         assert [m["preview"] for m in http.get("/api/responses/recent").json()] == ["Recovered."]
+
+
+def test_watch_retry_drops_the_previous_copilot_failure_reason(tmp_path):
+    class Watch(CopilotRuntime):
+        async def run_agent(self, **kwargs):
+            if self.prompts:
+                raise AgentError("Second attempt stopped locally.")
+            return await super().run_agent(**kwargs)
+
+    with client(tmp_path / "data", Watch()) as http:
+        workspace = project(http, tmp_path)
+        spec = Path(workspace["path"], "spec.json")
+        spec.write_text('{"type":"string"}')
+        watch = post(http, "/watches", {"project_id": workspace["id"], "path": spec.name})
+        spec.write_text('{"type":"integer"}')
+        run = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        url = "/runs/" + run["id"]
+
+        def finished():
+            row = http.get("/api" + url).json()
+            return row if row.get("finished_at") else None
+
+        assert eventually(finished).get("stop_reason") == "provider_error"
+        queued = post(http, url + "/retry")["run"]
+        failed = eventually(finished)
+        assert failed["status"] == "failed" and failed["summary"] == "Second attempt stopped locally."
+        assert not failed.get("stop_reason")
+        assert not queued.get("stop_reason")
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancel", "thought", "tool", "late_thought", "late_tool"])
