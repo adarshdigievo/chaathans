@@ -8576,6 +8576,32 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   await expect(resolve).toBeVisible();
 });
 
+test("a repaired schedule keeps outdated feedback in history before a retry", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chat = await post(page,"/api/chats",{title:"Daily report"});
+  const writer = run({id:"daily",chat_id:chat.id,origin:"watch",watch_kind:"schedule",watch_id:"schedule",
+    status:"failed",stop_reason:"provider_error",summary:"Copilot failed.",final_message_id:"failure"});
+  const peer = run({id:"peer",chat_id:chat.id,origin:"review",review_of:writer.id,auto_review:true,
+    review_outcome:"assessed",review_changes_requested:true,final_message_id:"feedback",
+    proactive_outdated:"The original scheduled report failed."});
+  const runs = [writer,peer];
+  const messages = [
+    {id:"failure",role:"assistant",mode:"run_failure",run_id:writer.id,content:writer.summary,created_at:stamp},
+    {id:"feedback",role:"assistant",run_id:peer.id,content:"Old report feedback.",created_at:stamp},
+  ];
+  await overlay(page,s=>{
+    s.runs=runs;
+    s.watches=[{id:"schedule",kind:"schedule",name:"Daily report",chat_id:chat.id,enabled:true}];
+  });
+  await page.route("**/api/chats/"+chat.id,r=>r.fulfill({json:{...chat,runs,messages}}));
+  await page.goto(origin(page)+"/#/chat?id="+chat.id);
+  const transcript = page.getByRole("region",{name:"Chat transcript"});
+  await expect(transcript.getByText("Copilot failed.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Independent reviews"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Resolve review feedback"})).toHaveCount(0);
+  await expect(transcript.getByText("Old report feedback.",{exact:true})).toBeVisible();
+});
+
 test("history dots reach every turn across a slow 250-turn import and stay bounded", async ({page,workspace}, info) => {
   await page.goto(workspace.url);
   const chat = await post(page,"/api/chats",{title:"Release review"});

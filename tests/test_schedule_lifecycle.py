@@ -541,7 +541,9 @@ def test_old_review_cannot_request_revision_of_recovered_report(tmp_path):
                          status="completed", review_outcome="assessed", review_changes_requested=True,
                          final_message_id="feedback", review_digest="old")
         assert reviewers.queue_watch_revision(store, writer) is None
-        store.update("run", peer["id"], review_digest="recovered")
+        store.update("run", peer["id"], review_digest="recovered", proactive_outdated="The original scheduled report failed.")
+        assert reviewers.queue_watch_revision(store, writer) is None
+        store.update("run", peer["id"], proactive_outdated=None)
         assert reviewers.queue_watch_revision(store, writer)["revision_reviews"] == [peer["id"]]
 
 

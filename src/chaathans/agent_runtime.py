@@ -2607,7 +2607,7 @@ class Session:
                         # The remaining prose can precede another retry in this same frame.
                     # A separate diagnostic already owns its entire frame.
                     # Its private detail can itself contain an error line.
-                    separate = quoted and copilot_adapter.diagnostic_header(text.lstrip())
+                    separate = (quoted or example) and copilot_adapter.diagnostic_header(text.lstrip())
                     if not separate and (split := copilot_adapter.embedded_retry_failure(
                             text, retrying=self.copilot_retrying or quoted_notice)):
                         partial, newline, text = split

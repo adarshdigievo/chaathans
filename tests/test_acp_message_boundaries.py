@@ -2432,7 +2432,8 @@ def test_timer_replay_in_chat_preserves_the_preceding_reply(tmp_path, monkeypatc
                                   "short_status", "partial_status", "bare_status", "held", "thought", "tool", "indent_thought", "indent_tool", "indent_named",
                                   "tagged_open", "interleaved_code", "split_first", "split_two", "indent_split", "bundle", "bundle_unwrapped", "bundle_first", "code_tail", "code_unwrapped",
                                   "closed_E", "closed_I", "closed_Error", "inline_separate", "inline_after", "inline_escaped", "inline_newline",
-                                  "inline_unwrapped", "blockquote_unwrapped", "inline_unwrapped_split"])
+                                  "inline_unwrapped", "blockquote_unwrapped", "inline_unwrapped_split",
+                                  "inline_unwrapped_nested", "blockquote_unwrapped_nested"])
 def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -2445,9 +2446,11 @@ def test_untagged_execution_after_newline_or_interleaved_reply(tmp_path, case):
         retry = "Info: Request failed due to a transient API error. Retrying..."
         execution = "Error: Execution failed: private"
         header = "Error: Failed to get response from the AI model; retried 5 times Last error: "
-        if case in {"inline_unwrapped", "blockquote_unwrapped", "inline_unwrapped_split"}:
-            prefix, suffix = ("> ", "\n") if case == "blockquote_unwrapped" else ("The log said `", "`.")
+        if case.startswith(("inline_unwrapped", "blockquote_unwrapped")):
+            prefix, suffix = ("> ", "\n") if case.startswith("blockquote_") else ("The log said `", "`.")
             line = header + "502 private"
+            if case.endswith("_nested"):
+                line += "\n" + execution
             parts = [line[:12], line[12:]] if case.endswith("_split") else [line]
             chunks = [(part, None) for part in [prefix, *parts, suffix]]
         elif case.startswith("inline_"):

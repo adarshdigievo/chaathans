@@ -180,6 +180,8 @@ def finish_github_proposals(store, writer):
 
 
 def current_review(writer, review):
+    if review.get("proactive_outdated"):
+        return False
     # An in-place schedule retry keeps the run ID but replaces the answer.
     return not writer.get("owner_retried") or (
         bool(writer.get("review_digest")) and review.get("review_digest") == writer["review_digest"]

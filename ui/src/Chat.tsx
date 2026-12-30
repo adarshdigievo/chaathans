@@ -728,6 +728,7 @@ export function ReviewDialog({
 }
 
 function currentReview(writer: Run, peer: Run) {
+  if (peer.proactive_outdated) return false;
   return !writer.owner_retried || (!!writer.review_digest && peer.review_digest === writer.review_digest);
 }
 
