@@ -1010,7 +1010,8 @@ def test_failed_retry_timer_does_not_replace_cancellation(tmp_path, monkeypatch,
             asyncio.run(session.request_prompt([]))
 
 
-@pytest.mark.parametrize("order", ["prose", "skill_first", "skill_last", "skill_prose", "tools", "login", "unknown"])
+@pytest.mark.parametrize("order", ["prose", "skill_first", "skill_last", "skill_prose", "tools", "login", "unknown",
+                                  "repeated", "multiple"])
 @pytest.mark.parametrize("delivery", ["next", "together", "split"])
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, delivery, ending):
@@ -1022,6 +1023,8 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, deli
                "can degrade model performance).")
     lines = {"prose": [notice, "Partial answer"], "skill_first": [warning, notice],
              "skill_last": [notice, warning], "skill_prose": [warning, "Partial answer", notice],
+             "repeated": [notice, "Partial answer", notice],
+             "multiple": [notice, "Partial answer", notice, "More", notice],
              "tools": ["Info: Disabled tools: x", "Partial answer", notice],
              "login": ["Warning: Run /login again to use Connectors.", "Partial answer", notice],
              "unknown": ["Info: Unknown tool name in the tool allowlist: x", "Partial answer", notice]}[order]
@@ -1049,8 +1052,51 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, deli
     session.conn = SimpleNamespace(request=request, prompt_open=True)
     with pytest.raises(AgentError, match="HTTP 502"):
         asyncio.run(session.request_prompt([]))
-    assert [e["text"] for e in events] == lines
-    assert "".join(session.text) == ("Partial answer" if "Partial answer" in lines else "")
+    expected = "Partial answer" if "Partial answer" in lines else ""
+    if order == "multiple":
+        expected += ending + "More"
+    assert "".join(session.text) == expected
+    assert [e["text"] for e in events] == [ending + s if s == "More" else s for s in lines]
+    assert [e["type"] for e in events] == [
+        "delta" if line in {"Partial answer", "More"} else "notice" for line in lines
+    ]
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("case", ["retry", "budget", "login", "example"])
+def test_bundled_copilot_notices_keep_answer(tmp_path, ending, case):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    retry = "Info: Request failed due to a transient API error. Retrying..."
+    warning = ("Warning: 7 of 36 skills exceeded the 15,000-character skill prompt budget and were "
+               "partially or completely redacted. Set SKILL_CHAR_BUDGET to adjust (too many skills "
+               "can degrade model performance).")
+    setup = "Warning: Run /login again to use Connectors." if case == "login" else "Info: Disabled tools: x"
+    lines = [setup, warning, "Clean"]
+    answer, notices = "Clean", [setup, warning]
+    if case == "retry":
+        lines = [retry, "Partial", retry, "Clean"]
+        answer, notices = "Partial" + ending + "Clean", [retry, retry]
+    elif case == "example":
+        lines = [retry, "Example", "~~~", retry, "~~~", "Clean"]
+        answer, notices = ending.join(lines[1:]), [retry]
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ending.join(lines)},
+        }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    assert "".join(session.text) == answer
+    assert [e["text"] for e in events if e["type"] == "notice"] == notices
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == answer
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
@@ -1898,6 +1944,21 @@ def test_copilot_activity_during_a_second_diagnostic(tmp_path, prefix, tail, rec
     if "Execution" not in prefix[0]:
         frames.append("Info: Request failed due to a transient API error. Retrying...")
     check_followup_detail(tmp_path, frames + prefix, tail, recover)
+
+
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("start", ["~~~\n", "Error: Execution failed: first\n"])
+@pytest.mark.parametrize("parts,tail", [
+    (["Error: Execution failed: "], "private"),
+    (["Error: Failed to get response from the AI model; retried 5 times Last error: 502 "], "private"),
+    (["E"], "rror: Execution failed: private"),
+    (["Error: ", "E"], "xecution failed: private"),
+    (["Error: ", "E"], "rror: Execution failed: private"),
+    (["Error: ", "E", "xecution failed: "], "private"),
+    (["Error: ", "E", "rror: Execution failed: "], "private"),
+])
+def test_copilot_fresh_diagnostic_after_an_empty_wrapper(tmp_path, start, parts, tail, recover):
+    check_followup_detail(tmp_path, [start + "Error: Execution failed: ", *parts], tail, recover)
 
 
 def check_followup_detail(tmp_path, frames, tail, recover):

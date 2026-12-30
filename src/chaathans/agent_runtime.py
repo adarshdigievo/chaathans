@@ -2581,16 +2581,14 @@ class Session:
                         self.retry_deltas = [(max(0, offset - removed), mid, item)
                                              for offset, mid, item in self.retry_deltas]
                         text = remaining
-                        retry_seen = any(copilot_adapter.is_retry_notice(line) for line in notices)
-                        if retry_seen:
+                        if any(copilot_adapter.is_retry_notice(line) for line in notices):
                             self.copilot_retrying = True
                         for notice in notices:
                             await self.emit({"type": "notice", "text": notice})
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
-                        if retry_seen:
-                            break
+                        # The remaining prose can precede another retry in this same frame.
                     # A separate diagnostic already owns its entire frame.
                     # Its private detail can itself contain an error line.
                     separate = quoted and copilot_adapter.diagnostic_header(text.lstrip())

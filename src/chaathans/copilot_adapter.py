@@ -162,7 +162,7 @@ def bundled_notices(text, *, first_line=False):
     tail = rest.lstrip()
     # A complete retry line can share a frame with a partial answer.
     # Keep the retry state for any subsequent terminal diagnostic.
-    if ((first_line and is_skill_warning(notices[0])) or any(is_retry_notice(line) for line in notices)
+    if ((first_line and any(is_skill_warning(line) for line in notices)) or any(is_retry_notice(line) for line in notices)
             or not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
             or response_failure(rest) or has_execution_header(tail) or embedded_retry_notice(rest)):
         return notices, rest
@@ -529,40 +529,52 @@ class ResponseFailure:
         self.http_prefix = ""
         self.reading_code = retries is not None
         self.awaiting_detail = self.reading_code
-        self.followup = ""
+        self.followups = []
 
     @classmethod
     def execution(cls, text):
         # Whitespace can arrive in the same frame as the wrapper or on
         # its own. In either case the private detail is still to come.
         error = cls()
-        error.awaiting_detail = not text.lstrip().removeprefix(EXECUTION_HEADER).strip()
+        detail = text.lstrip()
+        if not has_execution_header(detail):
+            # A truncated generic error already identifies a failed response.
+            return error
+        # A buffered wrapper can be joined to a fresh header. A tool or
+        # thought between that header and its detail is not recovery.
+        while has_execution_header(detail):
+            detail = detail[len(EXECUTION_HEADER):].lstrip()
+        if nested := response_failure(detail):
+            return nested
+        if detail.startswith("E") and retry_failure_prefix(detail):
+            error.followups.append(detail)
+        error.awaiting_detail = not detail or bool(error.followups)
         return error
 
     def consume_followup(self, text):
         # A second error may start before any answer has recovered the
         # first. Retain only a possible header, never replay its fragments.
-        prefix, self.followup = self.followup, ""
-        # An incomplete header can resume across a chunk boundary. A
-        # fresh frame or a new line can also start its own diagnostic.
-        candidates = [text]
-        if prefix:
-            candidates.insert(0, prefix + text)
-        if tail := trailing_diagnostic(text):
-            candidates.insert(0, tail)
+        # A fresh header can look like detail for an earlier wrapper.
+        # Prefer the newest candidate and retain overlapping prefixes
+        # ("Error: E" and "E") until a later frame disambiguates them.
+        candidates = [trailing_diagnostic(text), text]
+        candidates.extend(prefix + text for prefix in self.followups)
+        self.followups = []
         for part in candidates:
             header = part.lstrip()
             if not header.startswith("E"):
                 continue
-            if error := response_failure(header):
-                return error
             if retry_failure_prefix(header):
-                self.followup = header
-                self.awaiting_detail = True
-                return self
-            if has_execution_header(header):
-                return ResponseFailure.execution(header)
-        self.consume(text)
+                self.followups.append(header)
+            elif not self.followups:
+                if error := response_failure(header):
+                    return error
+                if has_execution_header(header):
+                    return ResponseFailure.execution(header)
+        if self.followups:
+            self.awaiting_detail = True
+        else:
+            self.consume(text)
         return self
 
     def consume(self, text):
