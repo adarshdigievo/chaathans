@@ -160,11 +160,11 @@ export function CommandPalette({ projects, chats, go, narrow, optionHeld, digest
   useLayoutEffect(() => {
     if (!list.current) return;
     // Hints can shrink the list without changing the search or selection.
-    // Observe its size so ordinary pointer movement never scrolls the list.
+    // Reobserve at the phone breakpoint, where rows can grow without resizing the list.
     const observer = new ResizeObserver(revealSelection);
     observer.observe(list.current);
     return () => observer.disconnect();
-  }, []);
+  }, [narrow]);
   useLayoutEffect(() => {
     setSelection("");
     list.current?.scrollTo(0, 0);

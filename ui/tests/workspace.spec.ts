@@ -3516,6 +3516,26 @@ test("workspace search keeps the selected match visible when hints shrink the li
   await expect(selected).toBeInViewport({ratio:0.95});
 });
 
+for (const {height,query} of [{height:580,query:""}, {height:500,query:"a"}]) {
+  test(`workspace search keeps the selected ${query ? "filtered" : "pinned"} command visible at phone width`, async ({page,workspace}) => {
+    await page.setViewportSize({width:1024,height});
+    await page.goto(workspace.url);
+    await page.getByRole("button", {name:"Search", exact:true}).click();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const field = dialog.getByRole("combobox");
+    const selected = dialog.getByRole("option", {selected:true});
+    if (query) await field.fill(query);
+    else await dialog.getByRole("button", {name:"Commands and shortcuts"}).click();
+    await field.press("ArrowUp");
+    await expect(selected).toHaveText("Settings");
+    await expect(selected).toBeInViewport({ratio:0.95});
+    await page.setViewportSize({width:650,height});
+    await expect(selected).toHaveCSS("min-height","44px");
+    await expect(selected).toHaveText("Settings");
+    await expect(selected).toBeInViewport({ratio:0.95});
+  });
+}
+
 test("workspace search restores the selected chat after a temporary command preview", async ({page,workspace}) => {
   await page.setViewportSize({width:1024, height:500});
   await page.goto(workspace.url);
