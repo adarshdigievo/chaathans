@@ -7695,8 +7695,12 @@ test("notebook source links follow the selected page through a delayed refresh a
   await page.reload();
   const frame = page.frameLocator('iframe[title="Release log"]');
   const links = page.locator(".notebook-sources");
+  const editor = frame.getByRole("textbox", {name:"Page Markdown"});
   const refresh = () => frame.locator("body").evaluate(() => window.dispatchEvent(new Event("focus")));
   await frame.getByRole("button", {name:"First report", exact:true}).click();
+  // The first page may already show its sources while the click is still loading it.
+  // Finish that selection before holding the background refresh open.
+  await expect(editor).toBeEditable();
   await links.locator("summary").click();
   await expect(links.getByRole("link", {name:"First report"})).toBeVisible();
   const {page: updated} = await post(page, base, {operation:"update", page_id:a.id, revision:a.revision, markdown:"Refreshed first report"});
@@ -7710,7 +7714,7 @@ test("notebook source links follow the selected page through a delayed refresh a
     release();
   }
   // Let the delayed fetch settle before checking the selected page's source link.
-  await expect(frame.getByRole("textbox", {name:"Page Markdown"})).toHaveValue("Second");
+  await expect(editor).toHaveValue("Second");
   await page.waitForLoadState("networkidle");
   await expect(links.getByRole("link", {name:"Second report"})).toHaveAttribute("href", new RegExp("run=source-" + b.id));
   await post(page, base, {operation:"delete", page_id:a.id, revision:updated.revision});
