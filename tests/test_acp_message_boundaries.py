@@ -2781,6 +2781,53 @@ def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, 
 
 
 @pytest.mark.parametrize("marker", ["`", "``"])
+@pytest.mark.parametrize("next_frame", ["end", "tagged", "thought", "execution", "split", "retry"])
+def test_closed_streamed_example_keeps_prose_separate_from_later_diagnostics(tmp_path, marker, next_frame):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    frames = ["See " + marker + "a", "x\nError: Execution failed: sample" + marker + ". That is the log."]
+    failure = "Error: Execution failed: private"
+
+    async def emit(event):
+        events.append(event)
+
+    async def send(text, kind="agent_message_chunk", **fields):
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}, **fields,
+        }})
+
+    async def request(*args, **kwargs):
+        if next_frame == "retry":
+            await send("Info: Reconnecting · attempt 1")
+        for frame in frames:
+            await send(frame)
+        if next_frame == "tagged":
+            await send("New reply", messageId="fresh")
+        elif next_frame == "thought":
+            await send("Checking", "agent_thought_chunk")
+        elif next_frame == "execution":
+            await send(failure)
+        elif next_frame == "split":
+            await send(failure[:14])
+            await send(failure[14:])
+        elif next_frame == "retry":
+            await send("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if next_frame in {"execution", "split", "retry"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+    else:
+        asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events) + "".join(session.text)
+    answer = "".join(e["text"] for e in events if e["type"] == "delta")
+    assert answer == "".join(frames) + ("New reply" if next_frame == "tagged" else "")
+
+
+@pytest.mark.parametrize("marker", ["`", "``"])
 @pytest.mark.parametrize("mode", ["standalone", "split", "same_frame", "late_close", "late_retry", "unclosed", "closed_before", "blank",
                                   "characters", "mismatch", "split_crlf", "second_error",
                                   "padded_inline", "tab_inline", "padded_partial", "tab_partial", "padded_soft_break", "cutoff", "cutoff_soft_break"])

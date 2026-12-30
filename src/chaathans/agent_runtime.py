@@ -2572,6 +2572,22 @@ class Session:
                         opening.feed(indent)
                         if opening.completes_opening(text):
                             text = self.retry_indents.pop(None) + text
+                    # A span opened in an earlier frame can close before the
+                    # end of this one. Finish it now so prose after the marker
+                    # cannot swallow a later, separate provider diagnostic.
+                    if (example and not quoted and self.retry_fence and self.retry_fence.inline
+                            and (embedded_prefix or not copilot_adapter.fenced_diagnostic(text))
+                            and (end := self.retry_fence.span_closing_offset(text, final=False))):
+                        # Only a later line can start another diagnostic in
+                        # this same frame. Keep prose on the closing line intact.
+                        boundary = re.search(r"[\r\n]", text[end:])
+                        if not boundary:
+                            await self.replay_retry_chunks(text)
+                            return
+                        end += boundary.start()
+                        await self.replay_retry_chunks(text[:end])
+                        text = text[end:]
+                        example = embedded_prefix = False
                     # A separate untagged error always stays private. Only an
                     # embedded line can still be part of a quoted example.
                     quote = ""
