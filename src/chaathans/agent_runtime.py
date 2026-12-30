@@ -2041,7 +2041,7 @@ class Session:
         # frame as quoted code. Never include another diagnostic or activity.
         held, self.retry_quote = self.retry_quote, ""
         joined = held + text
-        if self.retry_fence.continued_span:
+        if self.retry_fence.inline and not self.retry_fence.quoted:
             end = self.retry_fence.span_closing_offset(joined, final)
         else:
             end = self.retry_fence.closing_offset(joined + ("\n" if final else ""))
@@ -2616,7 +2616,9 @@ class Session:
                             # Restore the original separator if a short prefix
                             # like "E" turns out to start ordinary prose.
                             self.retry_indents[None] = newline
-                            embedded_prefix = (self.retry_fence and self.retry_fence.quoted
+                            # A code span can cross the held line break and
+                            # close in a later frame, just like a fenced block.
+                            embedded_prefix = (self.retry_fence and (self.retry_fence.quoted or self.retry_fence.inline)
                                                and not self.retry_fence.closing_offset(newline))
                         else:
                             # Whitespace alone is not evidence of a quotation.

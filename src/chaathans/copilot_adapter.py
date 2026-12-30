@@ -283,7 +283,7 @@ class StreamingFence:
                 continue
             if not match[0].startswith("`"):
                 break
-            if len(match[0]) == self.inline_width and (final or match.end() < len(text)):
+            if len(match[0]) == (self.inline_width or self.inline_run) and (final or match.end() < len(text)):
                 return match.end()
         return 0
 
@@ -343,7 +343,7 @@ class StreamingFence:
                         self.prefix += body[:size]
                         if rest:
                             self.invalid = rest[0] not in "`~" or not re.fullmatch(
-                                r"[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?", self.prefix)
+                                r"[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*", self.prefix)
                             if not self.invalid:
                                 self.marker = rest[0]
                     body = rest

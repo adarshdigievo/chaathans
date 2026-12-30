@@ -2755,7 +2755,7 @@ def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, 
 
 
 @pytest.mark.parametrize("marker", ["`", "``"])
-@pytest.mark.parametrize("mode", ["standalone", "split", "same_frame", "unclosed", "closed_before", "blank",
+@pytest.mark.parametrize("mode", ["standalone", "split", "same_frame", "late_close", "late_retry", "unclosed", "closed_before", "blank",
                                   "characters", "mismatch", "split_crlf", "second_error",
                                   "padded_inline", "tab_inline", "padded_partial", "tab_partial", "padded_soft_break"])
 def test_copilot_multiline_code_span(tmp_path, marker, mode):
@@ -2769,6 +2769,8 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
         "standalone": [prefix, generic, marker],
         "split": [prefix, generic[:12], generic[12:], marker],
         "same_frame": [prefix + explicit + marker],
+        "late_close": [prefix + explicit, marker + "."],
+        "late_retry": [prefix + generic, marker + "."],
         "unclosed": [prefix + explicit],
         "closed_before": [prefix + "end" + marker + "\n", generic],
         "blank": [prefix, "\n", generic],
@@ -2787,6 +2789,11 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
         events.append(event)
 
     async def request(*args, **kwargs):
+        if mode == "late_retry":
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Info: Request failed due to a transient API error. Retrying..."},
+            }})
         for text in chunks:
             await session.notify("session/update", {"sessionId": session.id, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
@@ -2795,7 +2802,7 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if mode not in {"same_frame", "closed_before", "blank", "characters"}:
+    if mode not in {"same_frame", "late_close", "late_retry", "closed_before", "blank", "characters"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
         assert "private" not in str(events)
@@ -2808,10 +2815,11 @@ def test_copilot_multiline_code_span(tmp_path, marker, mode):
 @pytest.mark.parametrize("opening, indent, marker", [
     ("1. Example:\n\n    ", "    ", "```"),
     ("- ", "  ", "~~~"),
+    ("- - ", "    ", "~~~"),
     ("> ", "> ", "~~~"),
     ("> 1. Example:\n>\n>    ", ">    ", "```"),
 ])
-@pytest.mark.parametrize("mode", ["characters", "retry", "separate", "after"])
+@pytest.mark.parametrize("mode", ["characters", "retry", "separate", "generic", "after"])
 def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, marker, mode):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -2820,7 +2828,10 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
     example = "Error: Execution failed: example"
     end = "\n" + indent + marker + "\nExplanation."
     chunks = list(start)
-    chunks.extend(["Error: Execution failed: private"] if mode == "separate" else list(example))
+    if mode == "generic":
+        chunks.append("Error: Failed to get response from the AI model; retried 5 times Last error: 502 private")
+    else:
+        chunks.extend(["Error: Execution failed: private"] if mode == "separate" else list(example))
     chunks.extend(end)
     if mode == "after":
         chunks.extend("\nError: Execution failed: private")
@@ -2839,13 +2850,13 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if mode in {"separate", "after"}:
+    if mode in {"separate", "generic", "after"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
     assert "private" not in str(events)
-    if mode != "separate":
+    if mode not in {"separate", "generic"}:
         assert "".join(session.text).rstrip() == start + example + end
 
 
