@@ -355,3 +355,17 @@ def test_installed_codex_can_run_offline_project_suites_and_protect_host(tmp_pat
     masked.write_text("synthetic fixture only")
     blocked = run("node", "-e", "require('node:fs').readFileSync('.env')")
     assert blocked.returncode and masked.read_text() not in blocked.stdout
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows")
+def test_codex_only_enables_long_paths_in_chat_checkouts(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_codex, "probe", lambda *args, **kwargs: True)
+    work = tmp_path / "chat-worktrees" / "0123456789abcdef"
+    work.mkdir(parents=True)
+    (work / ".git").touch()
+    acp_codex.configure(sys.executable, tmp_path, {}, foreground_project=work, review=False)
+    profile = tomllib.loads((tmp_path / "config.toml").read_text())
+    settings = profile["shell_environment_policy"]["set"]
+    assert {k: v for k, v in settings.items() if k.startswith("GIT_CONFIG_")} == {
+        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.longpaths", "GIT_CONFIG_VALUE_0": "true",
+    }

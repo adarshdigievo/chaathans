@@ -36,12 +36,17 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: '0.13.9'
+      - name: Test chat worktrees on the native filesystem
+        run: uv run --locked pytest -q tests/test_chat_worktrees.py
       - run: uv run --locked pytest -q tests/test_windows_upgrade.py tests/test_host_updates.py
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.1'
       - name: Test workspace display changes with simulated window events
         run: node --test desktop/test/window-bounds.test.cjs
+      - name: Verify chat shell startup and run a local server in the macOS PTY
+        if: runner.os == 'macOS'
+        run: node --test desktop/test/project-dev-script.test.cjs
       - name: Check managed project folders on the native filesystem
         run: uv run --locked pytest -q tests/test_chat_projects.py tests/test_managed_project_identity.py
       - name: Test Codex sign-in links on macOS
@@ -154,4 +159,4 @@ jobs:
           uv run --locked pytest -q tests/test_github_feedback_tools.py tests/test_pr_review_tools.py
           tests/test_github_feedback_local_source.py tests/test_review_source_evidence.py
           tests/test_antigravity.py
-      - run: node --test desktop/test/host.test.cjs desktop/test/preview.test.cjs
+      - run: node --test desktop/test/host.test.cjs desktop/test/preview.test.cjs desktop/test/project-dev-script.test.cjs

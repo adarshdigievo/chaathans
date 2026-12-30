@@ -4,8 +4,8 @@ import { asText, type PreviewResult, type ProjectDevScript } from "./types";
 
 type DevSession = {script: ProjectDevScript & {projectId:string}; url:string; started:number};
 
-export function LocalPreviewRecovery({projectId, url, result, retry, openTerminal}: {
-  projectId:string; url?:string; result?:PreviewResult; retry:()=>void; openTerminal:(button:HTMLButtonElement)=>void;
+export function LocalPreviewRecovery({projectId, worktreeChatId, url, result, retry, openTerminal}: {
+  projectId:string; worktreeChatId?:string; url?:string; result?:PreviewResult; retry:()=>void; openTerminal:(button:HTMLButtonElement)=>void;
 }) {
   const bridge = window.chaathansDesktop;
   const [script, setScript] = useState<ProjectDevScript | null>(null);
@@ -21,11 +21,11 @@ export function LocalPreviewRecovery({projectId, url, result, retry, openTermina
     let active = true;
     setScript(null); setLookupError("");
     if (canStart && bridge?.projectDevScript) {
-      void bridge.projectDevScript(projectId).then(found => { if (active) setScript(found); },
+      void bridge.projectDevScript(projectId,worktreeChatId).then(found => { if (active) setScript(found); },
         cause => { if (active) setLookupError(asText(cause)); });
     }
     return () => { active = false; };
-  }, [bridge, projectId, canStart, url, ended]);
+  }, [bridge, projectId, worktreeChatId, canStart, url, ended]);
   useEffect(() => {
     if (ended) {
       starting.current = false;
@@ -46,7 +46,7 @@ export function LocalPreviewRecovery({projectId, url, result, retry, openTermina
     if (!script || !url || !canStart || starting.current || (session && !ended)) return;
     starting.current = true;
     setPhase("starting"); setExpanded(false);
-    setSession({script:{...script, projectId},url,started:Date.now()});
+    setSession({script:{...script, projectId, worktreeChatId},url,started:Date.now()});
   }
   if (!failed && !session) return null;
   return <div className="preview-recovery browser-detail">

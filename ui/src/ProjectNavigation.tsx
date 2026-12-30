@@ -14,13 +14,13 @@ export function isProjectPage(view: Route["view"]) {
   return destinations.some(([id]) => id === view);
 }
 
-export function ProjectNavigation({ project, view, go }: {
-  project?: Project; view: Route["view"]; go: (route: Route) => void;
+export function ProjectNavigation({ project, checkoutId, view, go }: {
+  project?: Project; checkoutId?: string; view: Route["view"]; go: (route: Route) => void;
 }) {
   if (!project || !isProjectPage(view)) return null;
   return <nav className="project-navigation" aria-label="Project navigation">
     <div>{destinations.map(([id, label, Icon]) => {
-      const route = {view: id, project: project.id};
+      const route = {view: id, project: project.id, chat: id === "files" || id === "changes" ? checkoutId : undefined};
       return <a key={id} href={routeHash(route)} aria-current={view === id ? "page" : undefined}
         onClick={event => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;

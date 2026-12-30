@@ -1082,6 +1082,27 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
     return updated
 
 
+class PromptGuard:
+    """Combine a blocking checkout check with a host-thread permission check."""
+
+    def __init__(self, verify, authorize):
+        self.verify = verify
+        self.authorize = authorize
+
+    def __call__(self):
+        # Keep the synchronous callback contract for other runtimes.
+        self.verify()
+        self.authorize()
+
+
+async def check_before_prompt(check):
+    if isinstance(check, PromptGuard):
+        await asyncio.to_thread(check.verify)
+        check = check.authorize
+    if check:
+        check()
+
+
 def permission_fields(call, known_server=None, *, initial=False):
     """Values supplied by this frame, excluding progress and display metadata."""
     values = {k: call[k] for k in ("title", "rawInput", "kind", "name") if k in call}
@@ -1458,6 +1479,10 @@ class Session:
             if self.provider == "codex" and self.goal_command:
                 self.goal_command = acp_codex.goals_enabled(self.directory / "codex")
         provider_cwd = Path(setup["cwd"])
+        if os.name == "nt" and not self.review and "GIT_CONFIG_COUNT" not in env:
+            from .project_inspect import chat_git_environment
+
+            env.update(chat_git_environment(provider_cwd))
         self.isolated_commands = bool((self.maintainer_experiment or self.scheduled_workspace) and provider_cwd == self.directory / "experiment-agent")
         self.work = self.directory / "workspace" if self.worker or self.isolated_commands else provider_cwd
         if self.maintainer_experiment:
@@ -1641,9 +1666,9 @@ class Session:
         temp.replace(record)
         return continuation
 
-    async def session_request(self, method, params, *, timeout=60):
+    async def session_request(self, method, params, *, timeout=60, **kwargs):
         try:
-            return await self.conn.request(method, params, timeout=timeout)
+            return await self.conn.request(method, params, timeout=timeout, **kwargs)
         except (AgentAuthenticationRequired, AgentConnectionFailed) as exc:
             if self.provider != "copilot" or self.worker:
                 raise
@@ -1742,8 +1767,16 @@ class Session:
                 raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
             raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
 
-    async def request_prompt(self, blocks):
-        self.check_prompt_permissions()
+    async def request_prompt(self, blocks, *, before_prompt=None):
+        async def authorize():
+            await check_before_prompt(before_prompt)
+            self.check_prompt_permissions()
+
+        options = {}
+        if isinstance(before_prompt, PromptGuard):
+            options["before_write"] = authorize
+        else:
+            await authorize()
         # A session can reuse call IDs across retries and chat turns.
         # Keep only the last prompt's routing markers across Activity
         # resets. They cannot supply inputs for a new permission request.
@@ -1759,7 +1792,8 @@ class Session:
             async with asyncio.timeout(PROMPT_IDLE_SECONDS) as deadline:
                 self.prompt_deadline = deadline
                 self.provider_error = None
-                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks},
+                                                    timeout=None, **options)
                 if self.provider_error:
                     raise AgentError(self.provider_error)
                 # The run can continue into another prompt. Don't leave
@@ -3167,14 +3201,18 @@ class Session:
                                           checkout_root=self.work if self.native_owner_tools else None):
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
-                if before_prompt:
-                    before_prompt()
-                result = await self.request_prompt(blocks)
+
+                async def submit(blocks):
+                    if before_prompt is None:
+                        return await self.request_prompt(blocks)
+                    return await self.request_prompt(blocks, before_prompt=before_prompt)
+
+                result = await submit(blocks)
                 report = None
                 if scheduled_report and result.get("stopReason") == "end_turn" and not "".join(self.text).strip():
                     await emit({"type": "notice", "text": "The agent returned no report. Requesting the result from the same session."})
                     self.reset_response_text()
-                    result = await self.request_prompt([{"type": "text", "text": (
+                    result = await submit([{"type": "text", "text": (
                         "Return the scheduled report from the work already done in this session. "
                         "Describe the result, what was verified, and anything that blocked completion. "
                         "Do not repeat actions or retry denied operations."
@@ -3184,7 +3222,7 @@ class Session:
                     report = reviewers.read_report(first)
                     if not report:
                         self.reset_response_text()
-                        result = await self.request_prompt([{"type":"text", "text":reviewers.REPORT_FORMAT}])
+                        result = await submit([{"type":"text", "text":reviewers.REPORT_FORMAT}])
                         retry_text = "".join(self.text).strip()
                         report = reviewers.read_report(retry_text)
                         if not report:

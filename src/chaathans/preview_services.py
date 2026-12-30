@@ -73,6 +73,7 @@ class PreviewServices:
                 raise ValueError("A preview with that name is already active. Stop it before changing its command or recovery policy.")
         entry = self.store.add("preview", chat_id=run["chat_id"], project_id=run.get("project_id"),
                                directory=str(directory), argv=argv, status="starting", restarts=0,
+                               worktree=run.get("worktree"), pr_followup=run.get("pr_followup"),
                                next_retry=None, exit_code=None, **policy)
         self.schedule(entry)
         return public(entry)
@@ -161,6 +162,24 @@ class PreviewServices:
                                       restarts=entry["restarts"] + int(retry is not None))
                     # The sidebar worker tears down its PTY and descendants on stdin
                     # EOF, including if the host is killed. Project output stays private.
+                    if binding := entry.get("worktree") or entry.get("pr_followup"):
+                        from .github_drafts import followup_project
+
+                        try:
+                            project = await asyncio.to_thread(followup_project, self.store, entry)
+                            if entry.get("worktree"):
+                                chat = self.store.get("chat", entry["chat_id"])
+                                if chat.get("worktree") != binding or chat.get("project_id") != entry["project_id"]:
+                                    raise ValueError("Chat moved")
+                            if str(project["path"]) != entry["directory"]:
+                                raise ValueError("Checkout moved")
+                        except (Problem, ValueError, OSError):
+                            final = ("failed", "The approved checkout changed. Review the preview command again.")
+                            return
+                        if self.closing or self.store.get("preview", identifier)["status"] == "stopping":
+                            return
+                        if time.time() >= deadline:
+                            continue  # Verification can outlast the approved preview period.
                     command = [sys.executable]
                     if not getattr(sys, "frozen", False):
                         command += ["-I", "-m", "chaathans.cli"]

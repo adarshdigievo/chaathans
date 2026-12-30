@@ -369,7 +369,7 @@ class Connection:
             start = end + 1
         return start != len(buffer)  # An unfinished frame is still unclassified.
 
-    async def send(self, message, *, permission_prompt=None):
+    async def send(self, message, *, permission_prompt=None, before_write=None):
         # A provider may issue an ID containing a configured secret. Only the
         # active connection can translate its display value back to the wire ID.
         params = message.get("params")
@@ -405,6 +405,8 @@ class Connection:
             if self._applying_evidence:
                 await self._reader_progress.wait()
         async with self.lock:
+            if before_write:
+                await before_write()
             # No await between checking current evidence and writing.
             if guarded and (self._applying_evidence or self.buffered_permission_change()):
                 grant = None
@@ -450,7 +452,7 @@ class Connection:
         # The reader can process the very next line before the awaiting turn resumes.
         return self._prompt_response is not None and not self._prompt_response.done()
 
-    async def request(self, method, params, timeout=60):
+    async def request(self, method, params, timeout=60, *, before_write=None):
         if self.failure:
             raise self.failure
         if method in ("session/resume", "session/load", "session/new"):
@@ -460,10 +462,22 @@ class Connection:
         self.sequence += 1
         identifier = self.sequence
         result = asyncio.get_running_loop().create_future()
-        self.pending[identifier] = (method, result)
+
+        async def register():
+            # Check the checkout under the write lock before accepting a reply.
+            await before_write()
+            if self.failure:
+                raise self.failure
+            self.pending[identifier] = (method, result)
+
+        message = {"id": identifier, "method": method, "params": params}
         try:
             try:
-                await self.send({"id": identifier, "method": method, "params": params})
+                if before_write is None:
+                    self.pending[identifier] = (method, result)
+                    await self.send(message)
+                else:
+                    await self.send(message, before_write=register)
             except ConnectionError as exc:
                 # The stdout reader may already have failed this request before drain returned.
                 if result.done() and not result.cancelled():

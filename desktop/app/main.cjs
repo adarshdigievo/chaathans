@@ -6,7 +6,7 @@ const path = require('node:path');
 const { desktopNotices } = require('./notifications.cjs');
 const { chimePlayer, desktopSounds } = require('./notification-sounds.cjs');
 const { windowsDataDirectory, migrateWindowsData, hostEnv, isTrusted, isWorkspaceDocument, startService, syncAwake, workspaceService } = require('./host.cjs');
-const { projectShells, openSystemTerminal } = require('./project-shell.cjs');
+const { projectShells, startProjectShell, openSystemTerminal } = require('./project-shell.cjs');
 const { projectDevScript, startProjectDevShell } = require('./project-dev-script.cjs');
 const { websiteBrowser } = require('./website-browser.cjs');
 const { appshots } = require('./appshots.cjs');
@@ -384,21 +384,29 @@ async function setup() {
       } else autoUpdater.quitAndInstall();
     },
   });
-  async function projectFolder(id) {
+  async function projectFolder(id, chatId) {
     if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new Error('Choose an existing project.');
     const generation = shellGeneration;
-    const project = await getApi('/api/projects/' + id);
+    if (chatId !== undefined && (typeof chatId !== 'string' || !/^[a-f0-9]{32}$/.test(chatId)))
+      throw new Error('Choose an existing chat.');
+    const project = await getApi('/api/projects/' + id + (chatId ? '?chat_id=' + chatId : ''));
     if (generation !== shellGeneration) throw new Error('The workspace window has closed.');
     return project.path;
   }
-  trustedHandler('shell:start', async (id, cols, rows) => shells.open(await projectFolder(id), cols, rows));
-  trustedHandler('shell:dev-script', async id => projectDevScript(id, await projectFolder(id)));
-  trustedHandler('shell:start-dev', async (id, revision, cols, rows) => {
+  trustedHandler('shell:start', async (id, cols, rows, chatId) => {
+    const directory = await projectFolder(id, chatId);
+    const checkout = chatId ? () => projectFolder(id, chatId) : undefined;
+    return startProjectShell(shells, directory, cols, rows, checkout);
+  });
+  trustedHandler('shell:dev-script', async (id, chatId) => projectDevScript(id, await projectFolder(id, chatId)));
+  trustedHandler('shell:start-dev', async (id, revision, cols, rows, chatId) => {
     const generation = shellGeneration;
-    const directory = await projectFolder(id);
-    return startProjectDevShell(shells, id, directory, revision, cols, rows, () => {
+    const directory = await projectFolder(id, chatId);
+    const checkWindow = () => {
       if (generation !== shellGeneration) throw new Error('The workspace window has closed.');
-    });
+    };
+    const checkout = chatId ? () => projectFolder(id, chatId) : undefined;
+    return startProjectDevShell(shells, id, directory, revision, cols, rows, checkWindow, checkout);
   });
   trustedHandler('shell:action', async (id, cols, rows, expected) => {
     const generation = shellGeneration;
@@ -407,7 +415,7 @@ async function setup() {
     if (generation !== shellGeneration) throw new Error('The workspace window has closed.');
     return shells.openAction(id, cols, rows, expected);
   });
-  trustedHandler('shell:system', async id => openSystemTerminal(await projectFolder(id)));
+  trustedHandler('shell:system', async (id, chatId) => openSystemTerminal(await projectFolder(id, chatId)));
   trustedHandler('shell:read', id => shells.read(id));
   trustedHandler('shell:write', (id, command) => shells.write(id, command));
   trustedHandler('shell:close', id => typeof id === 'string' ? agentTerminals.close(id) : undefined);

@@ -25,7 +25,7 @@ def dimensions(cols, rows):
     return cols, rows
 
 
-def shell_environment(*, provider_profiles=False):
+def shell_environment(directory=None, *, provider_profiles=False):
     allowed = {
         "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "TMPDIR", "TMP", "TEMP",
         "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "USERNAME", "APPDATA",
@@ -36,6 +36,10 @@ def shell_environment(*, provider_profiles=False):
     if provider_profiles:
         allowed.update({"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GH_CONFIG_DIR"})
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed or key.startswith("LC_")}
+    if os.name == "nt":
+        from .project_inspect import chat_git_environment
+
+        env.update(chat_git_environment(directory))
     env.update(TERM="xterm-256color", COLORTERM="truecolor", TERM_PROGRAM="Chaathans")
     return env
 
@@ -154,7 +158,7 @@ def run(directory, cols, rows, *, argv=None, private_input=False, report_failure
         raise ValueError("Choose an existing project in the desktop app.")
     cols, rows = dimensions(cols, rows)
     terminal = (WindowsTerminal if os.name == "nt" else PosixTerminal)(
-        directory, cols, rows, shell_environment(provider_profiles=argv is not None), argv,
+        directory, cols, rows, shell_environment(directory, provider_profiles=argv is not None), argv,
         private_input=private_input,
     )
     stop = threading.Event()
