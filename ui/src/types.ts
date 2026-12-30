@@ -317,6 +317,8 @@ export interface Run {
   reviewer_name?: string | null;
   review_requester?: string;
   review_of?: string | null;
+  review_digest?: string | null;
+  owner_retried?: boolean;
   auto_review?: boolean;
   options?: ConfigOption[];
 }

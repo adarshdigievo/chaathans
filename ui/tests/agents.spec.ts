@@ -8507,7 +8507,10 @@ test("a watch result keeps two reviewer reports folded and opens either review a
     ...peers.map((r,i) => ({id:"report-"+i,role:"assistant",run_id:r.id,created_at:stamp,
       content:(i === 0 ? "The release date checks out." : "**Verdict:** One link needs updating.")+"\n\n## Source checks\n\nVerified appendix "+i}))];
   const runs: Json[] = [writer,...peers];
-  await overlay(page,s=>{s.runs=runs;});
+  await overlay(page,s=>{
+    s.runs=runs;
+    s.watches=[{id:"release-watch",kind:"schedule",name:"Weekly release check",chat_id:chat.id,enabled:true}];
+  });
   await page.route("**/api/chats/"+chat.id,r=>r.fulfill({json:{...chat,runs,messages}}));
   await page.goto(origin(page)+"/#/chat?id="+chat.id);
   const reports = page.getByRole("region",{name:"Independent reviews"});
@@ -8550,6 +8553,27 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   await expect(page.locator('[data-message-id="release-final"] + .result-reviews')).toHaveCount(1);
   await expect(page.getByRole("heading",{name:"Outdated revision"})).toBeVisible();
   await expect(page.getByText("Corrected release link.",{exact:true})).toBeVisible();
+
+  // Retrying a schedule reuses the writer ID. Reviews still belong to the
+  // packet they assessed, even if a new report has the same writer.
+  Object.assign(writer,{watch_id:"release-watch",revision_run_id:null,owner_retried:true,review_digest:null});
+  Object.assign(peers[0],{review_digest:"earlier",auto_review:true,review_changes_requested:true});
+  await page.reload();
+  await expect(page.getByText("The release landed on Tuesday.",{exact:true})).toBeVisible();
+  await expect(reports).toHaveCount(0);
+  await expect(page.getByText("Verified appendix 0")).toBeVisible();
+  Object.assign(writer,{review_digest:"latest"});
+  Object.assign(peers[1],{review_digest:"latest"});
+  await page.reload();
+  await expect(neon.locator(".review-preview")).toHaveText("One link needs updating.");
+  await expect(reports.locator(".review-report")).toHaveCount(1);
+  await expect(page.getByText("Verified appendix 0")).toBeVisible();
+  const resolve = page.getByRole("button",{name:"Resolve review feedback"});
+  await expect(resolve).toHaveCount(0);
+  Object.assign(peers[0],{status:"running"});
+  Object.assign(peers[1],{auto_review:true,review_changes_requested:true});
+  await page.reload();
+  await expect(resolve).toBeVisible();
 });
 
 test("history dots reach every turn across a slow 250-turn import and stay bounded", async ({page,workspace}, info) => {

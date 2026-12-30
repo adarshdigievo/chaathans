@@ -1819,12 +1819,18 @@ class Session:
                     # an unclassified header. Tools may already have run.
                     async with self.retry_lock:
                         self.stop_retry_timer(cancelling=isinstance(exc, asyncio.CancelledError))
+                        # The response can reject before a buffered wrapper or
+                        # partial status code reaches the normal end-turn flush.
+                        failure = self.pending_retry_error
+                        if self.retry_prefix and not failure and isinstance(exc, AgentError) and exc.rpc_rejection:
+                            from . import copilot_adapter
+                            failure = copilot_adapter.buffered_failure(self.retry_prefix)
                         self.retry_prefix = ""
                         await self.replay_retry_chunks()
                     # A generic RPC rejection can repeat private provider
                     # detail. Keep typed transport and sign-in errors intact.
-                    if self.pending_retry_error and isinstance(exc, AgentError) and exc.rpc_rejection:
-                        raise AgentResponseError(str(self.pending_retry_error)) from None
+                    if failure and isinstance(exc, AgentError) and exc.rpc_rejection:
+                        raise AgentResponseError(str(failure)) from None
                     raise
                 async with self.retry_lock:
                     self.stop_retry_timer()
@@ -2068,11 +2074,10 @@ class Session:
                 self.copilot_retrying = True
                 await self.replay_retry_chunks()
                 await self.emit({"type": "notice", "text": text.strip()})
-            elif copilot_adapter.has_execution_header(text) or copilot_adapter.truncated_retry_failure(text):
+            elif error := copilot_adapter.buffered_failure(text):
                 # A fragment interleaved with a truncated failure cannot by
                 # itself make end_turn successful. Replay it as a new answer
                 # only when another chunk actually continues that answer.
-                error = copilot_adapter.response_failure(text) or copilot_adapter.ResponseFailure.execution(text)
                 # A fresh tagged answer after an intervening tool or thought
                 # can also recover, even when there is no more untagged text.
                 self.discard_prior_fragments()
@@ -2395,7 +2400,7 @@ class Session:
                     prefix = self.retry_prefix.lstrip() if quoted else self.retry_prefix
                     explicit = prefix.startswith("Error: Execution failed: ")
                     if ((not explicit or self.retry_recovery()[0])
-                            and not copilot_adapter.continues_diagnostic(prefix, text, self.copilot_retrying or quoted)):
+                            and not copilot_adapter.continues_diagnostic(prefix, text, self.copilot_retrying or quoted or example)):
                         await self.flush_retry_prefix(continuing_answer=bool(text.strip()))
                         if self.pending_retry_error is not None:
                             # This chunk followed activity and did not finish
@@ -2415,7 +2420,7 @@ class Session:
                             and not "Error: Execution failed: ".startswith(combined)
                             and not copilot_adapter.retry_failure_prefix(combined)):
                         embedded_prefix = False
-                    retrying = self.copilot_retrying or quoted
+                    retrying = self.copilot_retrying or quoted or example
                     # Check the joined header and every possible fresh frame
                     # with the same indentation rules. Replay the original code.
                     def starts_diagnostic(chunk):
@@ -2600,7 +2605,10 @@ class Session:
                     if execution_failure:
                         text = wrapper
                     error = copilot_adapter.response_failure(text)
-                    retrying = self.copilot_retrying or quoted or quoted_notice
+                    # Standalone untagged errors inside inline examples and
+                    # block quotes have the same privacy boundary as fences.
+                    # Whitespace by itself still belongs to the quotation.
+                    retrying = self.copilot_retrying or quoted or quoted_notice or (example and bool(text.strip()))
                     if execution_failure or (error and retrying):
                         self.discard_prior_fragments()
                     if error and (retrying or execution_failure):

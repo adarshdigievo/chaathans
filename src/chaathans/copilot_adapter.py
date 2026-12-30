@@ -569,6 +569,12 @@ def response_failure(text):
         return error
 
 
+def buffered_failure(text):
+    """Return only safe metadata when an incomplete diagnostic ends the stream."""
+    if has_execution_header(text) or truncated_retry_failure(text):
+        return response_failure(text) or ResponseFailure.execution(text)
+
+
 async def github_reachable():
     """Copilot can report ACP auth_required when its account lookup is offline."""
     # Only public github.com accounts are supported. A missing CA bundle or

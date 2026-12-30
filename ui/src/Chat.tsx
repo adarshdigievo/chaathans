@@ -727,6 +727,10 @@ export function ReviewDialog({
   );
 }
 
+function currentReview(writer: Run, peer: Run) {
+  return !writer.owner_retried || (!!writer.review_digest && peer.review_digest === writer.review_digest);
+}
+
 export function canRequestReview(run: Run, data: State) {
   return !run.review_of && run.origin !== "review" && run.status === "completed" && !!run.session_id &&
     data.providers.some(p => p.available && p.review !== false);
@@ -1345,6 +1349,7 @@ export function Transcript({
     for (const peer of detail.runs) {
       if (!peer.review_of || peer.helper_of || activeRun(peer)) continue;
       const writer = runsById.get(peer.review_of);
+      if (!writer || !currentReview(writer, peer)) continue;
       const revision = writer?.revision_run_id && runsById.get(writer.revision_run_id);
       const result = revision && revision.status === "completed" && !revision.proactive_outdated &&
         lastReplyByRun.has(revision.id) ? revision : writer;
@@ -1516,7 +1521,7 @@ export function Transcript({
             (!reviewWatch.last_run_id || reviewWatch.last_run_id === r!.source_run_id) && !r!.revision_of && !r!.revision_run_id &&
             !r!.experiment && !r!.github_work && !r!.tonight_id && resultPeers &&
             resultPeers.some(peer => peer.auto_review && peer.review_outcome === "assessed" && peer.review_changes_requested !== false) &&
-            !detail.runs.some(peer => peer.review_of === r!.id && peer.auto_review && activeRun(peer));
+            !detail.runs.some(peer => peer.review_of === r!.id && peer.auto_review && activeRun(peer) && currentReview(r!, peer));
           const revised = r?.revision_run_id && groupedReviews.byResult.has(r.revision_run_id) && lastReplyByRun.get(r.id) === m.id;
           const identity = <><MessageAuthor message={m} run={r} providers={data.providers}/>
             {m.mode === "queue" && r?.status === "cancelled" && !r.started_at && <span>Cancelled before sending</span>}</>;

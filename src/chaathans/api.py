@@ -1075,7 +1075,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 status="queued",
                 stop_requested=False,
                 # This is still the original scheduled report for unread/result tracking.
-                **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None, "final_message_id": None}
+                **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None,
+                    "final_message_id": None, "review_digest": None}
                    if run.get("watch_kind") == "schedule" else {}),
                 **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
                 started_at=None,

@@ -7,13 +7,23 @@ from .acp_workspace import SECRET
 
 # A retried report keeps its run ID and full transcript. Exclude partial
 # answers from earlier attempts before applying any context size limits.
+# Some stop notices predate event tracking. Only the final reply of a
+# retried report can be trusted without a first delta.
 CONTEXT_MESSAGE = """
     json_extract(m.data,'$.mode') IS NOT 'run_failure'
-    AND (json_extract(m.data,'$.role') IS NOT 'assistant' OR NOT EXISTS (
+    AND (json_extract(m.data,'$.role') IS NOT 'assistant' OR (
+      NOT EXISTS (
         SELECT 1 FROM events e
         WHERE e.run_id=json_extract(m.data,'$.run_id')
           AND e.seq>json_extract(m.data,'$.first_event_seq')
           AND json_extract(e.data,'$.type')='queued'
+      )
+      AND (json_extract(m.data,'$.first_event_seq') IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM objects report
+        WHERE report.kind='run' AND report.id=json_extract(m.data,'$.run_id')
+          AND json_extract(report.data,'$.owner_retried')
+          AND json_extract(report.data,'$.final_message_id') IS NOT m.id
+      ))
     ))
 """
 

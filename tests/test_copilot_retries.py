@@ -51,7 +51,12 @@ class CopilotRuntime(Runtime):
 
 
 @pytest.mark.parametrize("code", [-32603, None, -32000])
-def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_path, code, monkeypatch):
+@pytest.mark.parametrize("frames", [
+    (NOTICE, FAILURE), ("Error: Execution failed:",), ("Error: Execution failed: ",),
+    (NOTICE, FAILURE.replace("502 Bad Gateway", "50")),
+    ("Error: Execution failed: " + FAILURE.removeprefix("Error: ").replace("502 Bad Gateway", "5"),),
+])
+def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_path, code, frames, monkeypatch):
     monkeypatch.setattr("chaathans.copilot_adapter.github_reachable", AsyncMock(return_value=True))
 
     async def run():
@@ -60,7 +65,7 @@ def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_pat
         stream = asyncio.StreamReader()
 
         def write(data):
-            for text in (NOTICE, FAILURE):
+            for text in frames:
                 update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
                 frame = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "qa", "update": update}}
                 stream.feed_data((json.dumps(frame) + "\n").encode())
@@ -75,8 +80,10 @@ def test_rpc_rejection_after_confirmed_failure_keeps_diagnostics_private(tmp_pat
             with pytest.raises(expected) as raised:
                 await asyncio.wait_for(session.request_prompt([]), timeout=3)
             assert "private" not in str(raised.value)
-            if code != -32000:
+            if code != -32000 and FAILURE in frames:
                 assert "HTTP 502" in str(raised.value)
+            if code != -32000 and "Last error:" in frames[-1]:
+                assert "5 retries" in str(raised.value)
         finally:
             stream.feed_eof()
             await session.conn.reader
@@ -605,9 +612,10 @@ def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_p
         assert failed["status"] == "failed" and failed.get("stop_reason") == "provider_error", failed["summary"]
         assert "private" not in failed["summary"]
         assert any(row["id"] == draft["id"] for row in store.recent_responses())
+        store.update("run", job["id"], review_digest="previous")
         retry = post(http, f"/runs/{job['id']}/retry")["run"]
         assert retry["id"] == job["id"] and not retry.get("stop_reason")
-        assert not retry.get("final_message_id")
+        assert not retry.get("final_message_id") and not retry.get("review_digest")
         assert store.get("message", failed["final_message_id"])["mode"] == "run_failure"
         http.portal.call(finish, retry)
         assert store.get("run", job["id"])["status"] == "completed"
@@ -615,7 +623,8 @@ def test_live_failed_scheduled_revision_keeps_draft_until_successful_retry(tmp_p
         assert [row["preview"] for row in store.recent_responses()] == ["Recovered."]
 
 
-def test_recovered_schedule_context_omits_failure_notices_but_keeps_transcript(tmp_path):
+@pytest.mark.parametrize("notice, sequenced", [("run_failure", True), (None, True), (None, False)])
+def test_recovered_schedule_context_omits_failure_notices_but_keeps_transcript(tmp_path, notice, sequenced):
     with closing(Store(tmp_path)) as store:
         chat = store.add("chat", title="Daily report")["id"]
         report = store.add("run", origin="watch", chat_id=chat, schedule_owner_chat_id=chat,
@@ -624,11 +633,12 @@ def test_recovered_schedule_context_omits_failure_notices_but_keeps_transcript(t
         partial = store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
                             first_event_seq=old, content="Old partial")
         failure = store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
-                            mode="run_failure", content="Retry this turn.")
+                            **({"mode": notice} if notice else {}), content="Retry this turn.")
         store.event(report["id"], {"type": "queued"})
         fresh = store.event(report["id"], {"type": "delta", "text": "Recovered."})
-        store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
-                  first_event_seq=fresh, content="Recovered.")
+        result = store.add("message", chat_id=chat, run_id=report["id"], role="assistant",
+                           **({"first_event_seq": fresh} if sequenced else {}), content="Recovered.")
+        store.update("run", report["id"], final_message_id=result["id"])
         followup = store.add("run", origin="user", chat_id=chat, message_id="question")
         context = continuity.schedule_context(store, chat, None)
         turns = continuity.excerpts(store, followup, None, None)
