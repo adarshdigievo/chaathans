@@ -139,7 +139,8 @@ export function CommandPalette({ projects, chats, go, narrow, optionHeld, digest
   openProject: () => void; openSettings: () => void; close: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selection, setSelection] = useState("");
+  const [previewSelection, setPreviewSelection] = useState("");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const showShortcuts = shortcutsOpen || optionHeld;
   const input = useRef<HTMLInputElement>(null);
@@ -147,11 +148,24 @@ export function CommandPalette({ projects, chats, go, narrow, optionHeld, digest
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
   const lookup = query.trim();
-  const showCommands = !lookup && showShortcuts;
+  const commandsOpen = !lookup && shortcutsOpen;
+  const previewing = !lookup && optionHeld && !shortcutsOpen;
+  const showCommands = commandsOpen || previewing;
+  // Hovering a temporary command must not change what Enter opens after Alt is released.
+  const selected = previewing ? previewSelection : selection;
+  const setSelected = previewing ? setPreviewSelection : setSelection;
   useLayoutEffect(() => {
-    setSelected("");
+    setSelection("");
     list.current?.scrollTo(0, 0);
-  }, [query, showCommands]);
+  }, [query, commandsOpen]);
+  useLayoutEffect(() => {
+    if (previewing) {
+      setPreviewSelection("");
+      list.current?.scrollTo(0, 0);
+    } else {
+      list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest"});
+    }
+  }, [previewing]);
   const searchMessages = lookup.length >= 2;
   const [found,setFound] = useState<{query:string; hits:MessageHit[]; error?:string} | null>(null);
   useEffect(() => {

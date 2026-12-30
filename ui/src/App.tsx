@@ -470,7 +470,11 @@ export function App() {
   useEffect(() => {
     function release() { setOptionHeld(false); }
     function modifier(event: KeyboardEvent) {
-      if (event.key === "Alt" && !event.repeat) setOptionHeld(event.type === "keydown");
+      if (event.type === "keydown") {
+        if (event.key === "Alt" && !event.repeat) setOptionHeld(true);
+      } else if (!event.altKey && (event.key === "Alt" || event.code === "AltLeft" || event.code === "AltRight")) {
+        release();
+      }
     }
     window.addEventListener("keydown", modifier, true);
     window.addEventListener("keyup", modifier, true);
@@ -1067,7 +1071,8 @@ export function App() {
               qualifiers={pathQualifiers} renderChat={chatRow} requests={requestRows} signalFor={signalFor!} current={chat?.id} /> : data.projects.length === 0 ? (
               <button className="side-row" aria-keyshortcuts="Meta+O Control+O" onClick={newProject}>
                 <FolderOpen />
-                Open folder…{optionHeld && <kbd aria-hidden="true">{MOD}O</kbd>}
+                <span className={compact && optionHeld ? "sr-only" : undefined}>Open folder…</span>
+                {optionHeld && <kbd aria-hidden="true">{MOD}O</kbd>}
               </button>
             ) : (
               projectSections(sidebarProjects, visibleChats, projectOrder.order).map(section => (

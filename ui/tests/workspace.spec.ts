@@ -3428,6 +3428,14 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect(shortcuts).toBeHidden();
   await page.keyboard.up("Alt");
+  // A keyboard layout change while holding Alt can change the key reported on release.
+  await page.keyboard.down("Alt");
+  await expect(shortcuts).toBeVisible();
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keyup", {key:"Meta",code:"AltLeft",altKey:false}));
+  });
+  await expect(shortcuts).toBeHidden();
+  await page.keyboard.up("Alt");
 
   await search.click();
   const dialog = page.getByRole("dialog", {name:"Search workspace"});
@@ -3443,8 +3451,13 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
   await expect(dialog.getByText("Esc", {exact:true})).toBeVisible();
   await page.keyboard.up("Alt");
   await expect(commands).toBeHidden();
+  await page.emulateMedia({forcedColors:"active"});
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches)) {
+    await expect(toggle).toHaveCSS("outline-style","solid");
+  }
+  await page.emulateMedia({forcedColors:null});
   await expect(field).toBeFocused();
   await expect(commands.getByRole("option", {selected:true})).toHaveText("New chat");
   await toggle.click();
@@ -3455,17 +3468,67 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
   await expect(commands).toBeHidden();
   await expect(field).not.toHaveAttribute("aria-activedescendant");
 
-  await page.request.patch(new URL("/api/preferences",page.url()).href, {data:{interface_density:"compact",sidebar_width:192}});
-  await page.reload();
-  await expect(page.locator("html")).toHaveAttribute("data-density","compact");
-  const height = (await search.boundingBox())!.height;
-  await page.keyboard.down("Alt");
-  for (const button of [search, page.getByRole("button",{name:"New chat",exact:true}).first()]) {
-    await expect(button.locator("kbd")).toBeVisible();
-    expect((await button.boundingBox())!.height).toBe(height);
-    expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const ui_size of [13,20]) {
+    await page.request.patch(new URL("/api/preferences",page.url()).href, {
+      data:{interface_density:"compact",sidebar_width:192,typography:{ui_size}},
+    });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-density","compact");
+    await expect(search).toHaveCSS("font-size",ui_size+"px");
+    for (const name of ["Search", "New chat", "Open folder…"]) {
+      const button = page.locator(".sidebar").getByRole("button", {name,exact:true}).first();
+      const height = (await button.boundingBox())!.height;
+      await page.keyboard.down("Alt");
+      await expect(button.locator("kbd")).toBeVisible();
+      expect((await button.boundingBox())!.height).toBe(height);
+      expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.keyboard.up("Alt");
+    }
   }
+});
+
+test("workspace search restores the selected chat after a temporary command preview", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const chats = new URL("/api/chats", page.url()).href;
+  const first = await (await page.request.post(chats, {data:{title:"Earlier chat"}})).json();
+  await page.request.post(chats, {data:{title:"Later chat"}});
+  await page.reload();
+  await page.getByRole("button", {name:"Search", exact:true}).click();
+  const dialog = page.getByRole("dialog", {name:"Search workspace"});
+  const field = dialog.getByRole("combobox");
+  const earlier = dialog.getByRole("option", {name:/Earlier chat/});
+  await field.press("ArrowDown");
+  await expect(earlier).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.down("Alt");
+  const commands = dialog.getByRole("group", {name:"Commands"});
+  await expect(commands).toBeVisible();
+  const preview = commands.getByRole("option", {name:"Open project"});
+  await preview.hover();
+  await expect(preview).toHaveAttribute("aria-selected", "true");
   await page.keyboard.up("Alt");
+  await expect(commands).toBeHidden();
+  await expect(field).toHaveAttribute("aria-activedescendant", (await earlier.getAttribute("id"))!);
+  await field.press("Enter");
+  await expect(page).toHaveURL(new RegExp(first.id));
+});
+
+test.describe("tablet command palette", () => {
+  test.use({hasTouch:true, viewport:{width:1024,height:768}});
+
+  test("workspace search offers full-size touch targets for commands", async ({page,workspace}) => {
+    await page.goto(workspace.url);
+    await page.getByRole("button", {name:"Search", exact:true}).tap();
+    const dialog = page.getByRole("dialog", {name:"Search workspace"});
+    const toggle = dialog.getByRole("button", {name:"Commands and shortcuts"});
+    await toggle.tap();
+    const command = dialog.getByRole("option", {name:"New chat"});
+    const box = (await toggle.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect((await command.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await command.tap();
+    await expect(dialog).toHaveCount(0);
+  });
 });
 
 test("command palette ranks projects, distinguishes chat scope and opens the keyboard selection", async ({page,workspace},info) => {

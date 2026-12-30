@@ -64,12 +64,13 @@
 .palette-keys > span { display: inline-flex; gap: 5px; align-items: center; font-size:var(--text-small); }
 .palette-keys kbd { display: inline-flex; align-items: center; min-height: 18px; }
 .palette-keys svg { width: 11px; height: 11px; }
-@media(max-width: 719px) {
+@media (max-width: 719px), (pointer: coarse), (hover: none), (any-pointer: coarse) {
   .palette-results button { min-height: 44px; }
   .palette-input .icon { width: 44px; height: 44px; }
 }
 @media(forced-colors: active) {
-  .palette-input:has(input:focus), .palette-results [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .palette-input:has(input:focus), .palette-input .icon[aria-pressed="true"],
+  .palette-results [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
 .palette-results mark {background:color-mix(in srgb,var(--accent) 20%,transparent);color:inherit;border-radius:2px}
