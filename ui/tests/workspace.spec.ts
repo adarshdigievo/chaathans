@@ -3487,6 +3487,35 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
   }
 });
 
+test("workspace search keeps the selected match visible when hints shrink the list", async ({page,workspace}) => {
+  await page.setViewportSize({width:1024,height:375});
+  await page.goto(workspace.url);
+  await page.getByRole("button", {name:"Search", exact:true}).click();
+  const dialog = page.getByRole("dialog", {name:"Search workspace"});
+  const field = dialog.getByRole("combobox");
+  const toggle = dialog.getByRole("button", {name:"Commands and shortcuts"});
+  const hints = dialog.getByText("Esc", {exact:true});
+  const selected = dialog.getByRole("option", {selected:true});
+  await field.fill("a");
+  await field.press("ArrowUp");
+  await expect(selected).toHaveText("Settings");
+  await expect(selected).toBeInViewport({ratio:0.95});
+  await toggle.click();
+  await expect(hints).toBeVisible();
+  await expect(selected).toHaveText("Settings");
+  await expect(selected).toBeInViewport({ratio:0.95});
+  await toggle.click();
+  await expect(hints).toBeHidden();
+  await page.keyboard.down("Alt");
+  await expect(hints).toBeVisible();
+  await expect(selected).toHaveText("Settings");
+  await expect(selected).toBeInViewport({ratio:0.95});
+  await page.keyboard.up("Alt");
+  await page.setViewportSize({width:1024,height:275});
+  await expect(selected).toHaveText("Settings");
+  await expect(selected).toBeInViewport({ratio:0.95});
+});
+
 test("workspace search restores the selected chat after a temporary command preview", async ({page,workspace}) => {
   await page.setViewportSize({width:1024, height:500});
   await page.goto(workspace.url);

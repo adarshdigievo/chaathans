@@ -154,6 +154,17 @@ export function CommandPalette({ projects, chats, go, narrow, optionHeld, digest
   // Hovering a temporary command must not change what Enter opens after Alt is released.
   const selected = previewing ? previewSelection : selection;
   const setSelected = previewing ? setPreviewSelection : setSelection;
+  function revealSelection() {
+    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest"});
+  }
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    // Hints can shrink the list without changing the search or selection.
+    // Observe its size so ordinary pointer movement never scrolls the list.
+    const observer = new ResizeObserver(revealSelection);
+    observer.observe(list.current);
+    return () => observer.disconnect();
+  }, []);
   useLayoutEffect(() => {
     setSelection("");
     list.current?.scrollTo(0, 0);
@@ -165,7 +176,7 @@ export function CommandPalette({ projects, chats, go, narrow, optionHeld, digest
     } else if (!lookup && !shortcutsOpen) {
       // Only returning to recents restores the old selection. Pinning commands
       // or typing a query resets to the first item in the other layout effect.
-      list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest"});
+      revealSelection();
     }
   }, [previewing]);
   const searchMessages = lookup.length >= 2;
