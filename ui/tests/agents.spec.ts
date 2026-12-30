@@ -8578,6 +8578,14 @@ test("compact mode right-aligns PR badges and reveals project actions on hover a
   await mkdir(folder);
   const project = await post(page,"/api/projects",{path:folder});
   const chat = await post(page,"/api/chats",{project_id:project.id,title:"Retry policy"});
+  const experiment = await post(page,"/api/chats",{project_id:project.id,title:"Trial run"});
+  await page.route("**/api/state",async route=>{
+    const data = await (await route.fetch({headers:{"if-none-match":""}})).json();
+    Object.assign(data.chats.find((c:{id:string})=>c.id===experiment.id), {
+      origin:"watch", watch_kind:"initiative", latest_result_id:"unseen",
+    });
+    await route.fulfill({json:data});
+  });
   await page.route("**/api/chats/"+chat.id+"/pull-request", r=>r.fulfill({json:{chat_linked:true,
     pull_request:{state:"merged",number:50,title:"Retry policy",url:"https://github.com/juniper/sdk/pull/50"}}}));
   await page.getByRole("button",{name:/^Settings/}).click();
@@ -8604,12 +8612,23 @@ test("compact mode right-aligns PR badges and reveals project actions on hover a
   await expect(row.locator(".chat-tree-age")).toBeHidden();
   const gap = () => pr.evaluate(el=>el.closest("button")!.getBoundingClientRect().right-el.getBoundingClientRect().right);
   expect(await gap()).toBeLessThanOrEqual(12);
+  const trial = sidebar.getByRole("button",{name:"Trial run",exact:true});
+  const center = async (locator:Locator) => {
+    const box = (await locator.boundingBox())!;
+    return box.x + box.width/2;
+  };
+  const badgeX = await center(pr);
+  expect(await center(trial.locator(".chat-signal"))).toBeCloseTo(badgeX);
+  expect(await center(trial.locator(":scope > svg"))).toBeCloseTo(await center(sidebar.locator(".project-row .disclosure")));
+  const titleX = (await row.locator(".ellipsis").boundingBox())!.x;
+  expect((await trial.locator(".ellipsis").boundingBox())!.x).toBeCloseTo(titleX);
   await page.screenshot({path:info.outputPath("compact.png")});
   await row.hover();
   const actions = sidebar.getByRole("button",{name:"Chat actions for Retry policy",exact:true});
   await expect(actions).toHaveCSS("opacity","1");
-  await expect.poll(async () => (await actions.boundingBox())!.x -
-    (await pr.evaluate(el=>el.getBoundingClientRect().right))).toBeGreaterThanOrEqual(0);
+  expect(await center(pr)).toBeCloseTo(badgeX);
+  const menu = (await actions.boundingBox())!;
+  expect(menu.x + menu.width).toBeLessThanOrEqual((await pr.boundingBox())!.x);
   await actions.click();
   await expect(page.getByRole("menuitem",{name:/Rename chat/})).toBeVisible();
   await page.screenshot({path:info.outputPath("compact-actions.png")});
@@ -8630,5 +8649,8 @@ test("compact mode right-aligns PR badges and reveals project actions on hover a
   await expect(sidebar.getByRole("region",{name:"Recent chats"})).toBeVisible();
   const recent = sidebar.getByRole("img",{name:"Merged pull request #50"});
   await expect(recent).toBeVisible();
+  for (const title of await sidebar.locator(".recent-chat-copy").all()) {
+    expect((await title.boundingBox())!.x).toBeCloseTo(titleX);
+  }
   expect(await recent.evaluate(el=>el.closest("button")!.getBoundingClientRect().right-el.getBoundingClientRect().right)).toBeLessThanOrEqual(12);
 });

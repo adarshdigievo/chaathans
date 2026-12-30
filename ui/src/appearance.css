@@ -73,13 +73,18 @@
   & .sidebar .side-group:first-child .side-row:nth-child(3) { grid-column: 1/-1; }
   & .sidebar .side-group:first-child .side-row:hover { background: var(--hover); }
   & .sidebar .side-group:first-child .side-row[aria-current=page] { background: var(--selected); }
-  & .sidebar .side-group:first-child kbd, & .workbar .crumb-project > svg { display: none; }
+  & .sidebar .side-group:first-child kbd { margin: 0; }
+  & .sidebar .side-group:first-child .side-row:has(kbd) > svg, & .workbar .crumb-project > svg { display: none; }
   & .sidebar .chat-signal svg:not(.lucide-circle) { width: 14px; height: 14px; }
-  & .sidebar .chat-tree-row > :is(.chat-pr-mark, .chat-signal) {
+  & .sidebar :is(.chat-tree-row, .recent-pr-group) > :is(.chat-pr-mark, .chat-signal) {
     order: 1;
     justify-content: center;
     min-width: 14px;
   }
+  /* Keep the leading icon in the folder column, even when a badge moves to the end. */
+  & .sidebar .sidebar-pin-row .chat-tree-row:has(> svg) { padding-inline-start: 6px; }
+  & .sidebar .chat-tree-row > svg { width: 16px; height: 16px; }
+  & .sidebar .chat-tree-row:has(> .recent-chat-copy):not(:has(> svg)) { padding-inline-start: 30px; }
   & .workbar .surface-launcher .surface-primary:is(.surface-sidechat,[aria-label="Open project diff"]) { display: none; }
   & .surface-launcher { background: none; border-color: transparent; }
   & .surface-launcher .surface-menu-trigger { border: none; }
@@ -91,13 +96,22 @@
 
   @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
     & :is(.ordered-list-heading .side-heading, .project-row):not(:hover,:focus-within) > .icon:not([aria-pressed=true],[aria-expanded=true]),
-    & .side-row:not(:hover,:focus-within) kbd,
     & .open-projects:not(:hover,:focus-within) .close-project-tab,
     & .message.assistant:not(:hover,:focus-within) .response-actions,
     & .message:not(:hover,:focus-within) .byline time { opacity: 0; pointer-events: none; }
     /* Hidden ages must not reserve a column after the status icons. */
     & .chat-tree-row:not(:hover,:focus-within) .chat-tree-age,
     & .recent-pr-group:not(:hover,:focus-within) .chat-tree-age { display: none; }
+    /* Reveal the menu before the badges so their centers stay aligned with the folder action. */
+    & .sidebar :is(.chat-tree-row, .recent-pr-group) { padding-inline-end: 7px; }
+    & .sidebar-pin-row { --badge-space: calc(14px + 8px); } /* Icon and row gap */
+    & .sidebar-pin-row:has(.chat-pr-mark) { --pr-space: var(--badge-space); }
+    & .sidebar-pin-row:has(.chat-signal) { --signal-space: var(--badge-space); }
+    & .sidebar-pin-row .chat-more { inset-inline-end: calc(2px + var(--pr-space, 0px) + var(--signal-space, 0px)); }
+    & .sidebar-pin-row:has(.chat-more):is(:hover, :focus-within) > .chat-tree-row {
+      padding-inline-end: 7px;
+      &::after { content: ""; flex: 0 0 18px; }
+    }
     & .sidebar .project-row:hover { background: var(--hover); border-radius: 6px; }
     & .sidebar .project-row .project-link:hover { background: none; }
     & .project-row:is(:hover,:focus-within) .disclosure svg:first-child { display: block; }
@@ -108,6 +122,7 @@
     & .sidebar .project-group { --folder-toggle-width: 44px; }
     & .sidebar :is(.project-row .icon,.side-heading > .icon,.disclosure) { min-height: 44px; min-width: 44px; width: 44px; }
     & .sidebar .project-group .thread { padding-inline-start: 36px; }
+    & .sidebar .project-group .chat-tree-row:has(> svg) { padding-inline-start: 12px; }
     & .response-actions .chat-action { height: 44px; min-height: 44px; }
   }
 }

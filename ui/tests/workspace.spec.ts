@@ -3417,6 +3417,45 @@ test("project surfaces browse real files and compare independent index, working-
   await expect(files.getByLabel("File contents")).toHaveCount(0);
 });
 
+test("sidebar and workspace search reveal commands and shortcut hints on demand", async ({page,workspace}) => {
+  await page.goto(workspace.url);
+  const search = page.getByRole("button", {name:"Search", exact:true});
+  const shortcuts = search.locator("kbd");
+  await expect(search).toBeVisible();
+  await expect(shortcuts).toBeHidden();
+  await page.keyboard.down("Alt");
+  await expect(shortcuts).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(shortcuts).toBeHidden();
+  await page.keyboard.up("Alt");
+
+  await search.click();
+  const dialog = page.getByRole("dialog", {name:"Search workspace"});
+  const field = dialog.getByRole("combobox");
+  const toggle = dialog.getByRole("button", {name:"Commands and shortcuts"});
+  const commands = dialog.getByRole("group", {name:"Commands"});
+  await expect(field).toBeFocused();
+  await expect(commands).toBeHidden();
+  await expect(dialog.getByText("Esc", {exact:true})).toBeHidden();
+  await expect(dialog.getByRole("status")).toHaveText("No recent projects or chats.");
+  await page.keyboard.down("Alt");
+  await expect(commands).toBeVisible();
+  await expect(dialog.getByText("Esc", {exact:true})).toBeVisible();
+  await page.keyboard.up("Alt");
+  await expect(commands).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(field).toBeFocused();
+  await expect(commands.getByRole("option", {selected:true})).toHaveText("New chat");
+  await toggle.click();
+  await expect(commands).toBeHidden();
+  await field.fill("Settings");
+  await expect(commands.getByRole("option",{selected:true})).toHaveText("Settings");
+  await field.fill("");
+  await expect(commands).toBeHidden();
+  await expect(field).not.toHaveAttribute("aria-activedescendant");
+});
+
 test("command palette ranks projects, distinguishes chat scope and opens the keyboard selection", async ({page,workspace},info) => {
   await page.goto(workspace.url);
   async function post(path: string, data: Record<string, string>) {
@@ -3438,6 +3477,19 @@ test("command palette ranks projects, distinguishes chat scope and opens the key
   const dialog = page.getByRole("dialog", {name:"Search workspace"});
   await expect(page.getByRole("button", {name:/^Search/})).toBeVisible();
   await page.keyboard.press("Control+k");
+  await expect(dialog.getByRole("group", {name:"Commands"})).toBeHidden();
+  await dialog.getByRole("button", {name:"Commands and shortcuts"}).click();
+  const list = dialog.getByRole("listbox");
+  const field = (await dialog.locator(".palette-input").boundingBox())!;
+  await input.press("ArrowUp");
+  const selected = list.getByRole("option", {selected:true});
+  await expect(selected).toBeInViewport({ratio:1});
+  const bounds = (await list.boundingBox())!;
+  const row = (await selected.boundingBox())!;
+  expect(bounds.y).toBeGreaterThan(field.y + field.height);
+  expect(row.x + row.width).toBeLessThan(bounds.x + await list.evaluate(el => el.clientWidth));
+  await dialog.getByRole("button", {name:"Commands and shortcuts"}).click();
+  await expect(dialog.getByRole("group", {name:"Commands"})).toBeHidden();
   await input.fill("[roadmap]");
   await expect(dialog.getByRole("option", {selected:true}).locator("mark")).toHaveText("[roadmap]");
   await input.fill("Juniper");
@@ -3662,6 +3714,8 @@ test("phone command palette opens proactive views with taps and supports native 
     }
     await openNav.tap();
     await search.tap();
+    await dialog.getByRole("button", {name:"Commands and shortcuts"}).tap();
+    await expect(dialog.getByRole("group", {name:"Commands"})).toBeVisible();
     await dialog.getByRole("button", {name:"Close"}).tap();
     await expect(search).toBeFocused();
   } finally {
