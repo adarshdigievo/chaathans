@@ -3488,6 +3488,7 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
 });
 
 test("workspace search restores the selected chat after a temporary command preview", async ({page,workspace}) => {
+  await page.setViewportSize({width:1024, height:500});
   await page.goto(workspace.url);
   const chats = new URL("/api/chats", page.url()).href;
   const first = await (await page.request.post(chats, {data:{title:"Earlier chat"}})).json();
@@ -3499,8 +3500,32 @@ test("workspace search restores the selected chat after a temporary command prev
   const earlier = dialog.getByRole("option", {name:/Earlier chat/});
   await field.press("ArrowDown");
   await expect(earlier).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.down("Alt");
   const commands = dialog.getByRole("group", {name:"Commands"});
+  const toggle = dialog.getByRole("button", {name:"Commands and shortcuts"});
+  await page.keyboard.down("Alt");
+  await expect(commands).toBeVisible();
+  await toggle.click();
+  await page.keyboard.up("Alt");
+  const active = dialog.getByRole("option", {selected:true});
+  await expect(active).toHaveText("New chat");
+  await expect(active).toBeInViewport({ratio:1});
+  await field.press("ArrowUp");
+  await expect(earlier).toHaveAttribute("aria-selected", "true");
+  await toggle.click();
+  await expect(commands).toBeHidden();
+  await expect(active).toHaveAccessibleName(/Later chat/);
+  await expect(active).toBeInViewport({ratio:1});
+  await field.press("ArrowDown");
+  await page.keyboard.down("Alt");
+  await expect(commands).toBeVisible();
+  await field.fill("chat");
+  await page.keyboard.up("Alt");
+  await expect(active).toHaveText("New chat");
+  await expect(active).toBeInViewport({ratio:1});
+  await field.fill("");
+  await field.press("ArrowDown");
+  await expect(earlier).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.down("Alt");
   await expect(commands).toBeVisible();
   const preview = commands.getByRole("option", {name:"Open project"});
   await preview.hover();

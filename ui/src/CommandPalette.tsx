@@ -162,7 +162,9 @@ export function CommandPalette({ projects, chats, go, narrow, optionHeld, digest
     if (previewing) {
       setPreviewSelection("");
       list.current?.scrollTo(0, 0);
-    } else {
+    } else if (!lookup && !shortcutsOpen) {
+      // Only returning to recents restores the old selection. Pinning commands
+      // or typing a query resets to the first item in the other layout effect.
       list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest"});
     }
   }, [previewing]);
