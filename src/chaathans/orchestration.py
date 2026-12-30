@@ -712,8 +712,8 @@ def tool_trace(store, writer):
     # ACP reports incremental updates. Keep the first position, last reported
     # status and available evidence for each call, including early research.
     rows = store.db.execute(
-        "SELECT seq,data FROM events WHERE run_id=? AND json_extract(data,'$.type')='tool' ORDER BY seq",
-        (writer["id"],),
+        "SELECT seq,data FROM events WHERE run_id=? AND seq>? AND json_extract(data,'$.type')='tool' ORDER BY seq",
+        (writer["id"], writer.get("retry_event_seq", 0)),
     )
     early, recent = {}, OrderedDict()
     omitted = False

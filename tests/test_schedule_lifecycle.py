@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from chaathans import copilot_history, reviewers, schedules, watch_chats
+from chaathans import artifacts, copilot_history, reviewers, schedules, watch_chats
 from chaathans.acp_transport import Connection
 from chaathans.agent_runtime import PromptGuard, Session
 from chaathans.store import Store
@@ -322,6 +322,10 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         # named review. Repair must not let it satisfy a later retry.
         notice = copilot_history.RETRY_NOTICE
         error = "Error: Failed to get response from the AI model; retried 1 time Last error: 502 private"
+        previous = {"type": "tool", "id": "check", "session_id": "fixture", "title": "Old test", "result": "old pass"}
+        store.event(job["id"], previous)
+        store.event(job["id"], {"type": "evidence", "kind": "check", "title": "Old test"})
+        store.update("run", job["id"], evidence=[{"kind": "check", "title": "Old test", "content": "old pass"}])
         first = store.event(job["id"], {"type": "delta", "text": notice})
         store.event(job["id"], {"type": "delta", "text": error})
         store.event(job["id"], {"type": "status", "status": "completed", "text": notice + error})
@@ -335,7 +339,12 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         copilot_history.repair_retry_failures(store)
         assert store.get("run", stale["id"])["status"] == "cancelled"
         post(http, f"/runs/{job['id']}/retry")
+        queued = store.get("run", job["id"])
+        # Even the same tool ID and session must not inherit an earlier check result.
+        latest = store.event(job["id"], {"type": "tool", "id": "check", "session_id": "fixture", "title": "New test"})
+        fresh = {"kind": "check", "title": "New test", "content": "new pass"}
         active = store.update("run", job["id"], status="running", session_id="fixture",
+                              evidence=[*queued["evidence"], fresh],
                               requested_reviewers={"Peer": "Check the report"} if requested else {},
                               auto_review_recommended=not requested)
         if superseded:
@@ -344,6 +353,11 @@ def test_only_current_schedule_retry_queues_review(tmp_path, monkeypatch, supers
         host.finish(active, "completed", "Report", final_message_id=result["id"])
         current = store.get("run", job["id"])
         assert current["review_digest"]
+        packet = json.loads(artifacts.read(store.directory, current["review_digest"]))
+        assert [item for item in packet["evidence"] if item["kind"] == "check"] == [fresh]
+        call, = packet["tool_trace"]
+        assert call["first_event_seq"] == latest and call["title"] == "New test" and "result" not in call
+        assert [e["type"] for e in store.events(job["id"]) if e.get("title") == "Old test"] == ["tool", "evidence"]
         if not superseded:
             host.schedule_reviews(current)
         peers = [p for p in store.items("run", review_of=job["id"]) if p["id"] != stale["id"]]

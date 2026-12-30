@@ -1981,11 +1981,18 @@ class Session:
             not self.after_progress or message_id != self.current_message_id or self.pending_retry_error is not None
         )
 
-    def mark_reply_boundary(self):
+    async def finish_retry_example(self):
+        # A closing delimiter can end exactly at a message boundary.
+        # Only publish the held example if the delimiter actually closed it.
+        if self.retry_quote:
+            await self.continue_retry_quote("", final=True)
+            self.retry_quote = ""
+        self.retry_prefix_embedded = False
+
+    async def mark_reply_boundary(self):
         # A new thought or tool ends the example. Usage, plans and updates
         # to an existing tool can arrive between any two pieces of code.
-        self.retry_quote = ""
-        self.retry_prefix_embedded = False
+        await self.finish_retry_example()
         if self.retry_prefix:
             # Unclassified prose and tagged deltas arrived before this event.
             # Apply the boundary at its original position when replaying them.
@@ -2300,8 +2307,7 @@ class Session:
                     self.record_progress()
                     await self.append_message_chunk(content["text"], incoming_id, True)
                 return
-            self.retry_quote = ""
-            self.retry_prefix_embedded = False
+            await self.finish_retry_example()
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
                                   or (kind == "agent_message_chunk" and update.get("messageId"))):
             # Activity ends a bare execution header, so subsequent private
@@ -2365,6 +2371,16 @@ class Session:
                 if (not named and self.retry_prefix == copilot_adapter.EXECUTION_HEADER
                         and not self.retry_prefix_embedded and not text[0].isspace()):
                     await self.flush_retry_prefix()
+                if (not named and self.retry_prefix and not self.retry_activity
+                        and copilot_adapter.truncated_retry_failure(self.retry_prefix)):
+                    # A new diagnostic must not become the detail of a cut-off
+                    # status, or disappear with the previous attempt. A lone
+                    # E after an incomplete HTTP code may start either one.
+                    fresh = text.lstrip()
+                    if (copilot_adapter.has_execution_header(fresh) or copilot_adapter.truncated_retry_failure(fresh)
+                            or (fresh.startswith("E") and copilot_adapter.retry_failure_prefix(fresh)
+                                and copilot_adapter.response_failure(self.retry_prefix))):
+                        await self.flush_retry_prefix()
                 if (not named and self.pending_retry_error
                         and (not self.after_progress or self.pending_retry_error.awaiting_detail)):
                     # Activity inside a split diagnostic does not end it. A new
@@ -2668,7 +2684,7 @@ class Session:
             if isinstance(block, dict) and block.get("type") == "text":
                 text = block.get("text")
                 if isinstance(text, str) and text:
-                    self.mark_reply_boundary()
+                    await self.mark_reply_boundary()
                     self.record_progress()
                     await self.emit_activity({"type": "reasoning", "text": text})
         elif kind in ("tool_call", "tool_call_update"):
@@ -2785,7 +2801,7 @@ class Session:
                 number += 1
             self.activity_ids[key] = display
             if update["sessionUpdate"] == "tool_call":
-                self.mark_reply_boundary()
+                await self.mark_reply_boundary()
         update = {**update, "toolCallId": self.activity_ids[key]}
         event, evidence = observe_tool(update, self.id, self.terminals, credentials=getattr(self.conn, "credentials", ()))
         # Identical status notifications and quota counters can continue on an idle connection.

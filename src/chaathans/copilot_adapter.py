@@ -162,7 +162,7 @@ def bundled_notices(text, *, first_line=False):
     tail = rest.lstrip()
     # A complete retry line can share a frame with a partial answer.
     # Keep the retry state for any subsequent terminal diagnostic.
-    if ((first_line and any(is_skill_warning(line) for line in notices)) or any(is_retry_notice(line) for line in notices)
+    if (first_line or any(is_retry_notice(line) for line in notices)
             or not tail or retry_notice_prefix(tail.rstrip()) or retry_failure_prefix(rest)
             or response_failure(rest) or has_execution_header(tail) or embedded_retry_notice(rest)):
         return notices, rest

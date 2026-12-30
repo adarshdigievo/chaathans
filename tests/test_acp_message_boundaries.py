@@ -1063,7 +1063,7 @@ def test_bundled_copilot_retry_keeps_later_failure_private(tmp_path, order, deli
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
-@pytest.mark.parametrize("case", ["retry", "budget", "login", "example"])
+@pytest.mark.parametrize("case", ["retry", "budget", "login", "example", "setup"])
 def test_bundled_copilot_notices_keep_answer(tmp_path, ending, case):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
@@ -1078,6 +1078,8 @@ def test_bundled_copilot_notices_keep_answer(tmp_path, ending, case):
     if case == "retry":
         lines = [retry, "Partial", retry, "Clean"]
         answer, notices = "Partial" + ending + "Clean", [retry, retry]
+    elif case == "setup":
+        lines, notices = [setup, "Clean"], [setup]
     elif case == "example":
         lines = [retry, "Example", "~~~", retry, "~~~", "Clean"]
         answer, notices = ending.join(lines[1:]), [retry]
@@ -1959,6 +1961,20 @@ def test_copilot_activity_during_a_second_diagnostic(tmp_path, prefix, tail, rec
 ])
 def test_copilot_fresh_diagnostic_after_an_empty_wrapper(tmp_path, start, parts, tail, recover):
     check_followup_detail(tmp_path, [start + "Error: Execution failed: ", *parts], tail, recover)
+
+
+@pytest.mark.parametrize("recover", [False, True])
+@pytest.mark.parametrize("status", ["", " Last error: 5", " Last error: 50"])
+@pytest.mark.parametrize("split", [0, 1, 9])
+@pytest.mark.parametrize("second", [
+    "Error: Execution failed:",
+    "Error: Failed to get response from the AI model; retried 5 times Last error: 502",
+])
+def test_new_error_after_truncated_response_still_needs_detail(tmp_path, recover, status, split, second):
+    frames = ["Info: Request failed due to a transient API error. Retrying...",
+              "Error: Failed to get response from the AI model; retried 5 times" + status]
+    frames.extend([second[:split], second[split:]] if split else [second])
+    check_followup_detail(tmp_path, frames, "private", recover)
 
 
 def check_followup_detail(tmp_path, frames, tail, recover):
@@ -2882,6 +2898,35 @@ def test_copilot_preserves_quoted_log_and_explanation(tmp_path, activity, case):
     else:
         asyncio.run(session.request_prompt([]))
         assert "".join(session.text) == "".join(chunks)
+
+
+@pytest.mark.parametrize("activity", ["tool_call", "agent_thought_chunk", "agent_message_chunk"])
+@pytest.mark.parametrize("marker", ["~~~", "```"])
+def test_closed_example_before_activity_needs_no_trailing_newline(tmp_path, activity, marker):
+    session = Session("copilot", tmp_path, tmp_path, True, False, {})
+    session.id = "qa"
+    events = []
+    chunks = ["Here is the log:\n" + marker + "\nError: Execution failed: timeout", "\n" + marker]
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        await session.notify("session/update", {"sessionId": session.id, "update": {
+            "sessionUpdate": activity, "content": {"type": "text", "text": "Checking"},
+            "toolCallId": "read", "title": "Read", "kind": "read",
+            **({"messageId": "new"} if activity == "agent_message_chunk" else {}),
+        }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    asyncio.run(session.request_prompt([]))
+    assert "".join(e["text"] for e in events if e["type"] == "delta").startswith("".join(chunks))
 
 
 @pytest.mark.parametrize("opener", [True, False])

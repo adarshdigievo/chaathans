@@ -1069,8 +1069,10 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                 if chat.get("archived") or chat.get("project_id") != run.get("project_id") or watch.get("chat_id") != chat["id"]:
                     raise Problem(409, "Run the schedule again in its current chat.")
             selection = orchestration.model_selection(run, defaults, project, chat)
-            # The queued event separates previous attempts from the new answer in prompt history.
+            # Keep prior tool and evidence events in Activity. A scheduled
+            # retry needs its own evidence budget and tool trace for review.
             with db().transaction():
+                boundary = db().event(identifier, {"type": "queued", "text": "You retried the watch assessment."})
                 queued = db().update(
                     "run",
                     identifier,
@@ -1078,7 +1080,8 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                     stop_requested=False,
                     # This is still the original scheduled report for unread/result tracking.
                     **({"owner_retried": True, "stop_reason": None, "proactive_outdated": None,
-                        "final_message_id": None, "review_digest": None}
+                        "final_message_id": None, "review_digest": None,
+                        "evidence": [], "retry_event_seq": boundary}
                        if run.get("watch_kind") == "schedule" else {}),
                     **({"network_retries": 0, "network_retry_at": None} if run.get("network_retries") else {}),
                     started_at=None,
@@ -1090,7 +1093,6 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
                     effort=selection.get("effort"),
                     pending_model_defaults=None,
                 )
-                db().event(identifier, {"type": "queued", "text": "You retried the watch assessment."})
             host().wake.set()
             return {"chat_id": run["chat_id"], "run": queued}
         if not run.get("message_id"):
