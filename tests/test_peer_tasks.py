@@ -120,7 +120,7 @@ def test_busy_peer_can_start_later_and_fourth_assignment_can_still_be_polled(tmp
         writer = store.add("run", origin="user", chat_id="chat", status="running")
         profile = {"name": "Docs", "provider": "reader"}
         host = SimpleNamespace(
-            store=store,
+            store=store, draining=False,
             active={writer["id"]: True, "other": True, "another": True},
             cancel_events={writer["id"]: asyncio.Event()}, wake=asyncio.Event(),
             helper_has_capacity=lambda: len(host.active) < 3,
@@ -200,7 +200,7 @@ def test_poll_deadline_returns_the_finished_answer_while_helper_task_cleans_up(t
 
     async def at_deadline():
         cleanup = asyncio.get_running_loop().create_future()
-        host = SimpleNamespace(store=store, active={run["id"]: cleanup}, reviewer_profiles=lambda _: [profile])
+        host = SimpleNamespace(store=store, draining=False, active={run["id"]: cleanup}, reviewer_profiles=lambda _: [profile])
         try:
             result = await peers.ask(host, writer, {"profile":"Docs", "question":"Check the schema"})
             assert result["status"] == "completed" and result["result"] == "Full schema analysis"
@@ -240,7 +240,7 @@ def test_a_later_checkpoint_can_read_its_goal_helper_or_request_a_fresh_assignme
     try:
         profile = {"name": "Docs", "provider": "reader"}
         host = SimpleNamespace(
-            store=store, active={}, cancel_events={}, reviewer_profiles=lambda _: [profile],
+            store=store, draining=False, active={}, cancel_events={}, reviewer_profiles=lambda _: [profile],
             helper_has_capacity=lambda: True,
             launch=lambda run: store.update("run", run["id"], status="completed", summary="Fresh result"),
         )

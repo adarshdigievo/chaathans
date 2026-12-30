@@ -135,7 +135,7 @@ async function poll() {
       void agentBrowsing?.claim(activity.browser_pending).catch(() => {});
       void agentTerminals?.poll(activity.terminal_pending).catch(() => {});
       applyPowerState(activity);
-      if (updater.state().status !== 'waiting' || !shells.busy()) void updater.tick(activity).catch(() => {});
+      void updater.tick(activity, shells.busy()).catch(() => {});
       // Offscreen workspaces exercise the normal sound path using a hard-muted player.
       await Promise.allSettled([
         offscreenTest ? undefined : notifyDesktop(activity.notifications),

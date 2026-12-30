@@ -403,7 +403,10 @@ function Updates({ data, snapshot }: { data: State; snapshot?:UpdateState }) {
     dmgId = github && s === "available" && state.githubDmgId,
     releasePage = github && state.githubReleasePageOnly === true,
     feed = hasUpdateFeed(state),
-    working = data.runs.some(activeRun),
+    working = data.runs.some(r =>
+      (r.status === "running" && !(r.auto_review && r.review_of && r.review_digest && !r.helper_of && !r.stop_requested)) ||
+      (r.status === "waiting" && !r.detached &&
+        (r.helper_of || r.native_command || r.stop_requested || !r.question || r.question.kind === "permission"))),
     when = relative(state.lastChecked);
   const check = (text: string) => (
     <button

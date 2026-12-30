@@ -5,6 +5,8 @@ const { stageNative, stageAppImage } = require('./native-update.cjs');
 const { latestGitHubRelease } = require('./github-updates.cjs');
 const { downloadGitHubAsset, downloadGitHubSignature, saveGitHubInstaller } = require('./github-installer.cjs');
 
+const restartMessage = 'Chaathans will verify the update and back up your workspace. Queued work and automatic reviews resume after restart. Unanswered questions stay saved.';
+
 // GitHub installs require fresh consent after a restart. Only remove our
 // automatic staging files, never user downloads or the disk image Finder opens.
 function pruneGitHubStaging(cache) {
@@ -65,7 +67,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
           status.githubUpdateId = saved.githubOffer.updateId || null;
           status.githubDmgId = saved.githubOffer.dmgId || null;
         }
-        set('available', 'A newer release was found on GitHub.');
+        set('available', status.githubUpdateId ? restartMessage : 'A newer release was found on GitHub.');
       }
     } catch { /* Ignore an invalid version in local settings. */ }
   }
@@ -129,7 +131,7 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
         if (!latest.update && platform === 'darwin' && openDiskImage && latest.asset?.name.endsWith('.dmg')) {
           status.githubDmgId = latest.version + ':' + latest.asset.sha256;
         }
-        set('available', latest.update ? 'Chaathans will verify the update, wait for active work and back up your workspace before restarting.'
+        set('available', latest.update ? restartMessage
           : status.githubDmgId ? 'Chaathans will verify and open the disk image. Finish installing in Finder.'
           : latest.asset ? 'An installer is available on GitHub.' : 'View this release on GitHub to choose a download.');
       } else {
@@ -246,6 +248,10 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     resumePending = false;
     if (readyRelease && readyRelease === release) set('ready', 'The update is ready to install.');
   }
+  function waitingMessage(titles) {
+    const detail = titles?.slice(0, 3).join(', ');
+    return 'Waiting for local work to finish.' + (detail ? ' ' + detail : '');
+  }
   async function finishInstall(whenIdle) {
     cancelRequested = false;
     resumePending = false;
@@ -255,13 +261,14 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
       const activity = await drain(true);
       if (cancelRequested) return cancelInstall();
       if (activity.active_tasks) {
-        const detail = activity.active_titles?.slice(0, 3).join(', ');
-        if (whenIdle || saved.waiting) {
+        if (whenIdle || saved.waiting || activity.pausing_tasks === activity.active_tasks) {
           // A GitHub restart request lasts for this process only.
           if (signed) { saved.waiting = true; save(); }
-          set('waiting', 'Waiting for local work to finish.' + (detail ? ' ' + detail : ''));
+          set('waiting', activity.pausing_tasks === activity.active_tasks
+            ? 'Saving pending work before restart.' : waitingMessage(activity.active_titles));
         } else {
           await resumeWorkspace();
+          const detail = activity.active_titles?.slice(0, 3).join(', ');
           set('ready', 'Local work is still running.' + (detail ? ' ' + detail : ''));
         }
         return state();
@@ -340,12 +347,16 @@ function updates({ version, platform, arch, directory, channel, appImage, msix, 
     if (typeof value !== 'boolean') throw new Error('Choose an automatic update setting.');
     saved.automatic = status.automatic = value; save(); return state();
   }
-  const tick = async activity => {
+  const tick = async (activity, terminalsOpen = false) => {
     if (work || !enabled) return;
     if (resumePending) {
       await once(async () => { await resumeWorkspace(resumePending.readyRelease); return state(); });
     } else if (status.status === 'waiting') {
-      if (!activity.draining || activity.drain_tasks === 0) await install(true);
+      if (!terminalsOpen && (!activity.draining || activity.drain_tasks === 0)) await install(true);
+      else if (activity.drain_titles) {
+        const titles = terminalsOpen ? ['Close open terminals to restart', ...activity.drain_titles] : activity.drain_titles;
+        set('waiting', waitingMessage(titles));
+      }
     } else if (status.automatic && !['ready','downloading','installing'].includes(status.status) && Date.now() >= nextAuto) {
       await check();
     }

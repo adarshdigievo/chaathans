@@ -1095,6 +1095,24 @@ class PromptGuard:
         self.authorize()
 
 
+async def _finish_session_step(operation):
+    # Keep the session lock through filesystem changes and worker teardown,
+    # even if the host cancels us again while waiting for cleanup.
+    worker = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cleanup = asyncio.gather(worker, return_exceptions=True)
+        while not cleanup.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
+        raise
+
+
+async def _prepare_review_files(action, *args, **kwargs):
+    return await _finish_session_step(asyncio.to_thread(action, *args, **kwargs))
+
+
 async def check_before_prompt(check):
     if isinstance(check, PromptGuard):
         await asyncio.to_thread(check.verify)
@@ -1362,6 +1380,7 @@ class Session:
     async def open(self, resume_id, emit, *, custom_launch=None, imported_session_id=None, registry_agent=None, auth_method=None,
                    require_existing=False, _reopen_from=None):
         configure_copilot = False
+        prepare_files = _prepare_review_files if self.review else asyncio.to_thread
         if custom_launch or registry_agent:
             info = {"available": True}
         else:
@@ -1413,8 +1432,8 @@ class Session:
             cli = executable("agy")
             isolated = self.background or self.review or self.planning or self.extensions.get("review_edits")
             private_profile = self.directory / "antigravity-profile" if isolated else None
-            argv = await asyncio.to_thread(antigravity.command, cli, self.extensions, private_profile=private_profile)
-            env, setup = await asyncio.to_thread(
+            argv = await prepare_files(antigravity.command, cli, self.extensions, private_profile=private_profile)
+            env, setup = await prepare_files(
                 prepare, self.provider, self.directory, cli, self.project, self.background, self.review,
                 self.extensions, planning=self.planning, public_research=self.public_research,
             )
@@ -1441,7 +1460,7 @@ class Session:
                 mutable = self.extensions.get("review_edits") or self.maintainer_experiment or self.scheduled_workspace
                 self.profile = "native_experiment" if mutable else "native_readonly"
             else:
-                argv, env, setup = await asyncio.to_thread(
+                argv, env, setup = await prepare_files(
                     copilot_adapter.launch, executable("copilot"), self.directory, self.project,
                     native_tools=native, **({"read_only": True} if self.review and not self.planning else {}),
                     **({"public_search":True} if self.planning and self.public_research else {}),
@@ -1463,7 +1482,7 @@ class Session:
                 )
 
             try:
-                env, setup = await asyncio.to_thread(launch_settings)
+                env, setup = await prepare_files(launch_settings)
             except serpapi_plugin.CredentialUnavailable:
                 research = self.extensions.get("scheduled_research") if self.background else self.extensions.get("native_web_search")
                 if not research or self.review or self.planning or self.maintainer_experiment:
@@ -3644,8 +3663,8 @@ async def run_agent(
     try:
         async with lock:
             if prepared_inputs is not None:
-                await asyncio.to_thread(review_sources.install_inputs, directory, prepared_inputs,
-                                        writable=not review and bool(extensions.get("maintainer_experiment")), repository=not review)
+                await _prepare_review_files(review_sources.install_inputs, directory, prepared_inputs,
+                                            writable=not review and bool(extensions.get("maintainer_experiment")), repository=not review)
             # Recheck even for a live process: a prior turn may have added a
             # project-local runtime config since the session was opened.
             if extensions.get("permission_mode") == "full" and (
@@ -3764,22 +3783,8 @@ async def run_agent(
 
             running = asyncio.create_task(work())
             stopping = asyncio.create_task(cancel.wait()) if cancel else None
-            try:
-                if stopping:
-                    await asyncio.wait(
-                        {running, stopping}, return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if stopping.done() and not running.done():
-                        raise asyncio.CancelledError()
-                result = await running
-                session.last_used = time.monotonic()
-                if session_dir and session.work == directory / "workspace":
-                    result["workspace_directory"] = str(directory)
-                if review or session.worker:
-                    SESSIONS.pop(directory, None)
-                    await session.close()
-                return result
-            except BaseException:
+
+            async def abort():
                 if not running.done() and session.conn and session.id:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(
@@ -3795,7 +3800,29 @@ async def run_agent(
                 await asyncio.gather(running, return_exceptions=True)
                 SESSIONS.pop(directory, None)
                 await session.close()
+
+            try:
+                if stopping:
+                    await asyncio.wait(
+                        {running, stopping}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if stopping.done() and not running.done():
+                        raise asyncio.CancelledError()
+                result = await running
+                session.last_used = time.monotonic()
+                if session_dir and session.work == directory / "workspace":
+                    result["workspace_directory"] = str(directory)
+            except BaseException:
+                if review or session.worker:
+                    await _finish_session_step(abort())
+                else:
+                    await abort()
                 raise
+            else:
+                if review or session.worker:
+                    SESSIONS.pop(directory, None)
+                    await _finish_session_step(session.close())
+                return result
             finally:
                 if stopping:
                     stopping.cancel()

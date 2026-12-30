@@ -140,6 +140,13 @@ def uses_background_slot(run, prefs):
     return is_background_run(run) and not (prefs["unlimited_concurrent_experiments"] and run.get("experiment"))
 
 
+def can_defer_question(run, question):
+    # Native commands are dispatched verbatim. Replaying one would repeat
+    # the command without sending the saved answer to its live session.
+    return (bool(question) and question.get("kind") != "permission"
+            and not run.get("helper_of") and not run.get("native_command"))
+
+
 class Host:
     def __init__(self, store, runtime):
         self.store = store
@@ -154,6 +161,8 @@ class Host:
         self.steer_callbacks = {}
         self.questions = {}
         self.deferred_questions = set()
+        self.paused_reviews = set()
+        self.checkpoint_cancels = {}
         self.watch_tasks = {}
         self.watch_storage_retry_at = 0.0
         self.watch_storage_failures = {}
@@ -714,9 +723,8 @@ class Host:
             if available == "available" and prefs["availability"] == "sleeping":
                 self.store.set_setting("sleep_started", now())
                 for pending in self.store.items("run", status="waiting"):
-                    if pending.get("source_run_id") or pending.get("auto_review") or (
-                        pending.get("goal_id") and (pending.get("question") or {}).get("kind") != "permission"
-                    ):
+                    unattended = pending.get("source_run_id") or pending.get("auto_review") or pending.get("goal_id")
+                    if unattended and can_defer_question(pending, pending.get("question")):
                         self.defer_question(pending["id"])
             elif prefs["morning_digest_enabled"] and available == "sleeping" and prefs["availability"] == "available":
                 since = self.store.setting("sleep_started", now())
@@ -888,11 +896,29 @@ class Host:
             from .agent_runtime import close_chat_sessions
             await close_chat_sessions(self.store.directory / "sessions")
 
+    def set_update_drain(self, enabled):
+        self.draining = enabled
+        self.wake.set()
+        if not enabled:
+            return
+        for identifier, task in self.active.items():
+            if task.done() or task.cancelling() or identifier in self.paused_reviews:
+                continue
+            run = self.store.get("run", identifier)
+            if run.get("stop_requested") or run.get("helper_of"):
+                continue
+            if run["status"] == "waiting" and can_defer_question(run, run.get("question")):
+                self.defer_question(identifier)
+            elif (run["status"] == "running" and run.get("auto_review") and run.get("review_of")
+                  and run.get("review_digest")):
+                # Independent reviewers only read a frozen packet. Never replay a
+                # writer, a live helper or a watch that could have made changes.
+                self.paused_reviews.add(identifier)
+                self.schedule_checkpoint_cancel(identifier)
+
     def drain_activity(self):
-        turns = [
-            r
-            for r in self.store.items("run")
-            if r["status"] == "running" or (r["status"] == "waiting" and not r.get("detached"))
+        turns = self.store.items("run", status="running") + [
+            r for r in self.store.items("run", status="waiting") if not r.get("detached")
         ]
         watches = [
             w
@@ -901,12 +927,21 @@ class Host:
             and self.watches.locks[w["id"]].locked()
             and not any(r.get("watch_id") == w["id"] for r in turns)
         ]
-        titles = [r["title"] for r in turns] + [w["name"] for w in watches]
+        titles = [
+            f"Permission needed in {r['title']}" if (r.get("question") or {}).get("kind") == "permission"
+            else r["title"] for r in turns
+        ] + [w["name"] for w in watches]
+        # A saved turn may still be releasing its worker. Wait for cleanup
+        # before backing up or allowing a replacement to use the same session.
+        running = {r["id"] for r in turns}
+        titles.extend("Saving pending work" for key, task in self.active.items() if key not in running and not task.done())
         titles.extend("Creating a chat" for _ in self.creating_chats.elements())
         titles.extend("Creating a GitHub issue" for task in self.github_issue_posts.values() if not task.done())
         if self.suggestion_planner.task and not self.suggestion_planner.task.done():
             titles.append("Planning suggestions")
-        return {"draining": self.draining, "active_tasks": len(titles), "active_titles": titles}
+        pausing = (self.deferred_questions | self.paused_reviews) & self.active.keys()
+        return {"draining": self.draining, "active_tasks": len(titles), "active_titles": titles,
+                "pausing_tasks": len(pausing)}
 
     async def loop(self):
         while True:
@@ -919,6 +954,8 @@ class Host:
             deliver_due(self.store, stamp)
             tonight.tick(self, stamp)
             await goals.queue_due(self, stamp)
+            if self.draining:
+                continue
             projects = {p["id"]: p for p in self.store.items("project")}
             loop_time = asyncio.get_running_loop().time()
             if loop_time >= self.next_status_refresh and (not self.github_status_task or self.github_status_task.done()):
@@ -971,6 +1008,8 @@ class Host:
             jobs.sort(key=is_background_run)
             held_jobs = 0
             for run in jobs:
+                if run["id"] in self.active:
+                    continue
                 if not goals.dispatch_allowed(self.store, run):
                     self.finish(run, "cancelled", "This goal is no longer active.")
                     continue
@@ -1098,6 +1137,8 @@ class Host:
         self.wake.set()
 
     def helper_has_capacity(self):
+        if self.draining:
+            return False
         prefs = self.preferences()
         active = [self.store.get("run", identifier) for identifier in self.active]
         limit = prefs["background_daily_limit"]
@@ -2677,7 +2718,7 @@ class Host:
 
             async def ask_one(form):
                 check_window()
-                if stop.is_set():
+                if stop.is_set() or identifier in self.deferred_questions:
                     raise asyncio.CancelledError
                 if form.get("kind") == "elicitation" and elicitation.form_restriction(form.get("requestedSchema")):
                     return "decline"
@@ -2702,16 +2743,17 @@ class Host:
                     question={**form, "id": uuid.uuid4().hex},
                     detached=False,
                 )
-                if (run.get("source_run_id") or run.get("auto_review") or (
-                    run.get("goal_id") and form.get("kind") != "permission"
-                )) and self.preferences()[
-                    "availability"
-                ] == "sleeping":
+                unattended = run.get("source_run_id") or run.get("auto_review") or run.get("goal_id")
+                if can_defer_question(run, form) and (
+                    self.draining or (unattended and self.preferences()["availability"] == "sleeping")
+                ):
                     self.defer_question(identifier)
                 try:
                     return await future
                 except asyncio.CancelledError as exc:
-                    if exc.args in ((FORM_WITHDRAWN,), (PERMISSION_WITHDRAWN,)) and self.questions.get(identifier) is future:
+                    # Disconnecting can withdraw a form that we already agreed to save.
+                    if (exc.args in ((FORM_WITHDRAWN,), (PERMISSION_WITHDRAWN,))
+                            and self.questions.get(identifier) is future and identifier not in self.deferred_questions):
                         current = store.get("run", identifier)
                         if current["status"] == "waiting" and not current.get("detached"):
                             with store.transaction():
@@ -2985,10 +3027,16 @@ class Host:
         except review_loop.Superseded as exc:
             self.finish(run, "cancelled", str(exc), started_at=None)
         except asyncio.CancelledError:
-            if (self.stopping or identifier in self.deferred_questions) and self.hold_question(
-                identifier
-            ):
-                return
+            if self.stopping or identifier in self.deferred_questions or identifier in self.paused_reviews:
+                current = store.get("run", identifier)
+                if current["status"] == "queued" or self.hold_question(identifier):
+                    return  # An answer can requeue a question while the provider disconnects.
+                if (identifier in self.paused_reviews and current["status"] == "running"
+                        and not current.get("stop_requested") and not stop.is_set()):
+                    with store.transaction():
+                        store.update("run", identifier, status="queued", steering=False)
+                        store.event(identifier, {"type": "checkpoint", "text": "Review paused for a desktop update."})
+                    return
             self.finish(
                 run,
                 "interrupted" if self.stopping else "cancelled",
@@ -3012,16 +3060,29 @@ class Host:
                 run, "failed", str(exc)[:3000] or "The provider stopped before it returned a response."
             )
         finally:
-            await worker_commands.close()
-            self.deferred_questions.discard(identifier)
-            self.cancel_events.pop(identifier, None)
-            self.steer_callbacks.pop(identifier, None)
-            self.questions.pop(identifier, None)
+            # The review can finish before the scheduled cancellation fires.
+            # Do not let a stale pause interrupt worker cleanup or release its slot.
+            if pending := self.checkpoint_cancels.pop(identifier, None):
+                pending.cancel()
+            try:
+                await worker_commands.close()
+            finally:
+                self.deferred_questions.discard(identifier)
+                self.paused_reviews.discard(identifier)
+                self.cancel_events.pop(identifier, None)
+                self.steer_callbacks.pop(identifier, None)
+                self.questions.pop(identifier, None)
+
+    def schedule_checkpoint_cancel(self, identifier):
+        # Let a just-launched task enter execute's cancellation handler. A
+        # review may also ask a question before this callback runs.
+        if identifier not in self.checkpoint_cancels:
+            self.checkpoint_cancels[identifier] = asyncio.get_running_loop().call_soon(self.active[identifier].cancel)
 
     def defer_question(self, identifier):
-        if identifier in self.active and identifier in self.questions:
+        if identifier in self.active and identifier in self.questions and identifier not in self.deferred_questions:
             self.deferred_questions.add(identifier)
-            asyncio.get_running_loop().call_soon(self.active[identifier].cancel)
+            self.schedule_checkpoint_cancel(identifier)
 
     def hold_question(self, identifier):
         run = self.store.get("run", identifier)
@@ -3047,7 +3108,7 @@ class Host:
             raise Problem(409, "This question is no longer waiting for an answer.")
         action, content = elicitation.parse_answer(question, body)
         future = self.questions.get(identifier)
-        attached = future is not None and not future.done()
+        attached = future is not None and not future.done() and identifier not in self.deferred_questions
         if question.get("kind") == "permission" and not attached:
             raise Problem(409, "This native permission request expired when the session disconnected.")
         checkpoint = {"question": question.get("message", "")}

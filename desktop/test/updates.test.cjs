@@ -60,6 +60,21 @@ for (const platform of ['darwin','win32']) {
     assert.deepEqual(f.calls.slice(-3), ['drain:true','backup','restart']);
   });
 }
+test('restart now waits for checkpoints without requiring a second click', async t => {
+  const f = await fixture(t);
+  let saving = true;
+  const up = updates({...f.deps, drain:async () => saving
+    ? {active_tasks:1, pausing_tasks:1, active_titles:['Saving a review']}
+    : {active_tasks:0}});
+  await up.check();
+  await up.download();
+  assert.equal((await up.install()).status, 'waiting');
+  assert.ok(!f.calls.includes('backup'));
+  saving = false;
+  await up.tick({draining:true, drain_tasks:0});
+  assert.deepEqual(f.calls.slice(-2), ['backup', 'restart']);
+});
+
 test('a signed download stays ready after a cancellation has to resume the workspace twice', async t => {
   const f = await fixture(t);
   let resumes = 0;
