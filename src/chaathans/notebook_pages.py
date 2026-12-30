@@ -267,6 +267,9 @@ def deliver(store, run, *, superseded=False):
     """Store the result and its receipt in the same transaction as a successful run."""
     if not run.get("notebook_target"):
         return
+    if run.get("notebook_entry_preserved"):
+        store.event(run["id"], {"type": "notice", "text": "Retry saved in chat. The notebook entry is unchanged."})
+        return
     try:
         if superseded:
             raise Problem(409, "The schedule changed before this retry finished. The result is available in the run.")
@@ -344,6 +347,8 @@ def agent_action(store, run, arguments):
                 if args.get("page_id") != target["page_id"] or op not in ("append", "get"):
                     raise Problem(403, "This schedule can read and append to its selected result page.")
                 if op == "append":
+                    if run.get("notebook_entry_preserved"):
+                        raise Problem(409, "This attempt already has a notebook entry. Return the result in chat.")
                     content = PageRequest.model_validate(args).markdown
                     if not content or not content.strip():
                         raise Problem(422, "Enter the Markdown result to save.")

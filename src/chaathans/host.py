@@ -1288,7 +1288,11 @@ class Host:
                              "offline candidate checks after your reply and attaches the measured results to this chat. "
                              "Describe your change and refer the owner to those results. If you didn't measure the "
                              "candidate yourself, leave the score to Chaathans.")
-            if run.get("notebook_target"):
+            if run.get("notebook_entry_preserved"):
+                parts.append("A previous attempt already wrote to the notebook. Return the result in chat only. "
+                             "The selected notebook page is read-only for this retry: "
+                             + json.dumps(run.get("notebook_target")) + ".")
+            elif run.get("notebook_target"):
                 parts.append("Chaathans will append the final Markdown result to the schedule’s chosen notebook page when this run succeeds. "
                              "If you need a different page entry from the chat report, stage the entry with notebook_pages "
                              "operation append. The approved destination IDs are " + json.dumps(run["notebook_target"]) + ".")

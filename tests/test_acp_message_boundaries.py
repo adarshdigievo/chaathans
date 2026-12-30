@@ -2773,7 +2773,8 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
 
 
 @pytest.mark.parametrize("activity", [None, "agent_thought_chunk", "tool_call"])
-@pytest.mark.parametrize("case", ["list", "indented", "split_e", "split_i", "later_detail", "fresh_error", "after"])
+@pytest.mark.parametrize("case", ["list", "indented", "split_e", "split_i", "later_detail", "fresh_error", "after",
+                                  "overlap_wrapped", "overlap_generic", "overlap_original", "overlap_code"])
 def test_copilot_preserves_quoted_log_and_explanation(tmp_path, activity, case):
     session = Session("copilot", tmp_path, tmp_path, False, False, {})
     session.id = "qa"
@@ -2784,6 +2785,10 @@ def test_copilot_preserves_quoted_log_and_explanation(tmp_path, activity, case):
     chunks = ["- ```\n  code\n  ```\n\n```\n" + wrap + "timeout\n```\nExplanation."]
     if case == "indented":
         chunks = ["10. Example:\n\n    ~~~\n    " + generic + " detail\n    ~~~\nExplanation."]
+    elif case.startswith("overlap_"):
+        tail = {"overlap_wrapped": wrap[1:] + "private", "overlap_generic": generic[1:] + " private",
+                "overlap_original": "xecution failed: private", "overlap_code": "ACCES"}[case]
+        chunks = ["~~~log\n" + wrap + "example\n", "Error: ", "E", tail, "\n~~~\n" if activity else "\n~~~"]
     elif case.startswith("split"):
         chunks = ["~~~text\n" + wrap, "E" if case == "split_e" else "I", "ACCES\n~~~\nExplanation."]
     elif case in {"fresh_error", "later_detail"}:
@@ -2809,7 +2814,7 @@ def test_copilot_preserves_quoted_log_and_explanation(tmp_path, activity, case):
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
-    if case in {"after", "fresh_error"}:
+    if case in {"after", "fresh_error", "overlap_wrapped", "overlap_generic", "overlap_original"}:
         with pytest.raises(AgentError, match="Copilot"):
             asyncio.run(session.request_prompt([]))
         assert "private" not in str(events)

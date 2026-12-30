@@ -2041,13 +2041,11 @@ class Session:
         if (end or len(joined)) > 8192:
             return text
         continuation = text[:end - len(held) if end else None]
-        if self.retry_fence.possible_diagnostic or continuation.strip(" \t\r\n`~"):
+        if self.retry_fence.possible_diagnostics or continuation.strip(" \t\r\n`~"):
             # A quoted log may continue across lines. A separate provider
             # frame still ends the quotation before any text is published.
             # A space in the middle of its header may be a frame of its own.
-            if self.retry_fence.spelled_header(self.retry_fence.possible_diagnostic, continuation):
-                self.retry_fence.possible_diagnostic = ""
-            elif self.retry_fence.separate_diagnostic(continuation):
+            if self.retry_fence.separate_diagnostic(continuation):
                 return text
         if not end:
             self.retry_quote = joined

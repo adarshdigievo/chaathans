@@ -4,7 +4,7 @@ import json
 
 from .copilot_adapter import RETRY_NOTICE, response_failure
 
-RETRY_REPAIR = "migration:copilot-retry-failures-v1"
+RETRY_REPAIR = "migration:copilot-retry-failures-v2"
 
 
 def _recorded_failure(store, run_id, first, content, watch_kind):
@@ -124,17 +124,17 @@ def repair_retry_failures(store):
     # A message alone could be a quoted log. Require the original untagged
     # frames, the unchanged final message and its matching completion event.
     with store.transaction():
-        # A notebook entry may have been edited since delivery. Keep the
-        # result and receipt intact together until they can be reconciled.
+        # The notebook may have been edited since delivery. Repair chat
+        # independently and keep a retry from appending another entry.
         candidates = store.db.execute("""
             SELECT r.id, m.id, json_extract(m.data,'$.first_event_seq'), json_extract(m.data,'$.content'),
-                   json_extract(r.data,'$.watch_kind')
+                   json_extract(r.data,'$.watch_kind'),
+                   json_extract(r.data,'$.notebook_delivery.status') IS 'saved'
+                       OR EXISTS (SELECT 1 FROM notebook_deliveries d WHERE d.run_id=r.id)
             FROM objects r JOIN objects m ON m.kind='message' AND m.id=json_extract(r.data,'$.final_message_id')
             WHERE r.kind='run' AND json_extract(r.data,'$.status')='completed'
               AND json_extract(r.data,'$.provider')='copilot' AND json_extract(r.data,'$.stop_reason')='end_turn'
               AND json_extract(r.data,'$.summary') LIKE ?
-              AND json_extract(r.data,'$.notebook_delivery.status') IS NOT 'saved'
-              AND NOT EXISTS (SELECT 1 FROM notebook_deliveries d WHERE d.run_id=r.id)
               AND json_extract(r.data,'$.summary')=substr(json_extract(m.data,'$.content'),1,200)
               AND json_extract(m.data,'$.run_id')=r.id
               AND json_extract(m.data,'$.chat_id')=json_extract(r.data,'$.chat_id')
@@ -144,7 +144,7 @@ def repair_retry_failures(store):
         revisions = []
         checkpoints = []
         repaired = set()
-        for run_id, message_id, first, content, watch_kind in candidates:
+        for run_id, message_id, first, content, watch_kind, delivered in candidates:
             evidence = _recorded_failure(store, run_id, first, content, watch_kind)
             if not evidence:
                 continue
@@ -158,7 +158,13 @@ def repair_retry_failures(store):
             store.update("message", message_id, touch=False, mode="run_failure", content=summary)
             repaired.add(message_id)
             run = store.update("run", run_id, touch=False, status="failed", stop_reason="provider_error",
-                               summary=summary, review_digest=None)
+                               summary=summary, review_digest=None,
+                               **({"notebook_entry_preserved": True} if delivered else {}))
+            if delivered:
+                store.event(run_id, {
+                    "type": "notice",
+                    "text": "The existing notebook entry is unchanged. A retry will return the result in chat only.",
+                })
             if run.get("goal_id"):
                 checkpoints.append((run, content))
             if run.get("experiment") or run.get("github_work"):

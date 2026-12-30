@@ -397,21 +397,25 @@ def test_legacy_revision_restores_only_its_completed_original(tmp_path, case):
 
 
 @pytest.mark.parametrize("evidence", ["receipt", "saved", "both"])
-def test_repair_leaves_an_already_delivered_notebook_result_untouched(tmp_path, evidence):
+def test_repair_corrects_chat_without_changing_delivered_notebook(tmp_path, evidence):
     with closing(Store(tmp_path)) as store:
         run, message = save_legacy_turn(store)
+        # Earlier builds left delivered runs out of the first repair.
+        store.set_setting("migration:copilot-retry-failures-v1", True)
         run = store.update("run", run["id"], notebook_target={"page_id": "page", "extension_id": "ext"},
                            notebook_delivery={"status": "saved"} if evidence != "receipt" else None)
         store.db.execute("INSERT INTO notebook_pages VALUES ('page','ext',NULL,'Notes','Owner edits',2,'a','b')")
         if evidence != "saved":
             store.db.execute("INSERT INTO notebook_deliveries VALUES ('watch','slot','page',?,'a','slot')", (run["id"],))
-        events = store.events(run["id"])
         receipts = store.db.execute("SELECT * FROM notebook_deliveries").fetchall()
 
     with closing(Store(tmp_path)) as store:
-        assert store.get("run", run["id"]) == run
-        assert store.get("message", message["id"]) == message
-        assert store.events(run["id"]) == events
+        repaired = store.get("run", run["id"])
+        reply = store.get("message", message["id"])
+        assert repaired["status"] == "failed" and repaired["stop_reason"] == "provider_error"
+        assert repaired["notebook_delivery"] == run["notebook_delivery"]
+        assert reply["mode"] == "run_failure" and reply["content"] == repaired["summary"]
+        assert "Bad Gateway" not in str([reply, repaired, store.events(run["id"])])
         assert store.db.execute("SELECT * FROM notebook_deliveries").fetchall() == receipts
         assert store.db.execute("SELECT markdown FROM notebook_pages WHERE id='page'").fetchone() == ("Owner edits",)
 

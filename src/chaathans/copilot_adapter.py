@@ -214,7 +214,7 @@ class StreamingFence:
         self.continued_span = bool(inline_width)
         self.inline_run = 0
         self.line_has_text = False
-        self.possible_diagnostic = ""
+        self.possible_diagnostics = []
         self.trailing_escape = False
         self.width = 0
         self.prefix = self.marker = ""
@@ -263,7 +263,10 @@ class StreamingFence:
             self.character_header = False
         if not self.character_header:
             return False
-        header = prefix + text
+        return self.complete_header(prefix + text)
+
+    @staticmethod
+    def complete_header(header):
         return is_retry_notice(header) or header in (
             EXECUTION_HEADER, "Error: Failed to get response from the AI model",
         )
@@ -298,15 +301,21 @@ class StreamingFence:
 
     def separate_diagnostic(self, text):
         """A partial header inside an embedded example may just be text like EACCES."""
-        previous, self.possible_diagnostic = self.possible_diagnostic, ""
-        for part in (text.lstrip(), previous + text if previous else ""):
+        # An E after "Error: " can continue "Execution" or begin a new
+        # error. Track each matching prefix until the next frame decides.
+        previous, self.possible_diagnostics = self.possible_diagnostics, []
+        for prefix, spelled in [("", True), *previous]:
+            part = prefix + text if prefix else text.lstrip()
             if not part or not fenced_diagnostic(part):
+                continue
+            spelled = spelled and len(text) == 1
+            if spelled and self.complete_header(part):
                 continue
             if (has_execution_header(part) or truncated_retry_failure(part)
                     or is_retry_notice(part.splitlines()[0]) or bundled_notices(part)):
                 return True
             if len(part) <= 256:
-                self.possible_diagnostic = part
+                self.possible_diagnostics.append((part, spelled))
         return False
 
     def feed(self, text, *, stop_at_close=False):
