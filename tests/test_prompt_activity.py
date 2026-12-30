@@ -62,7 +62,10 @@ time.sleep(.05)
              "unchanged", "growing", "clipped"]
 )
 def test_real_transport_uses_activity_and_waits_for_owner(tmp_path, monkeypatch, mode):
-    monkeypatch.setattr(agent_runtime, "PROMPT_IDLE_SECONDS", 0.24)
+    # The disconnect case needs to observe EOF even if process exit takes longer
+    # than the short idle interval used to exercise activity tracking.
+    if mode != "disconnect":
+        monkeypatch.setattr(agent_runtime, "PROMPT_IDLE_SECONDS", 0.24)
 
     async def check():
         session = agent_runtime.Session("test", tmp_path, tmp_path, False, False, {})
@@ -112,7 +115,7 @@ def test_real_transport_uses_activity_and_waits_for_owner(tmp_path, monkeypatch,
                     await task
             elif mode == "disconnect":
                 with pytest.raises(AgentError, match="disconnected"):
-                    await task
+                    await asyncio.wait_for(task, 10)
             else:
                 assert (await task)["stopReason"] == "end_turn"
             assert session.prompt_deadline is None and not conn.pending
