@@ -61,8 +61,9 @@
   & .side-footer { padding: 6px 8px 8px; }
   & .sidebar .project-group .thread { padding-inline-start: calc(var(--folder-toggle-width) + 2px); }
   & .sidebar .side-row[aria-current] { box-shadow: none; }
-  & .sidebar .side-group:first-child { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px; }
+  & .sidebar .side-group:first-child { display: flex; flex-wrap: wrap; gap: 4px; }
   & .sidebar .side-group:first-child .side-row {
+    flex: 1 1 7em;
     padding-inline: 3px;
     justify-content: center;
     gap: 5px;
@@ -70,11 +71,11 @@
     background: var(--surface);
     margin: 0;
   }
-  & .sidebar .side-group:first-child .side-row:nth-child(3) { grid-column: 1/-1; }
+  & .sidebar .side-group:first-child .side-row:nth-child(3) { flex-basis: 100%; }
   & .sidebar .side-group:first-child .side-row:hover { background: var(--hover); }
   & .sidebar .side-group:first-child .side-row[aria-current=page] { background: var(--selected); }
   & .sidebar .side-group:first-child kbd { margin: 0; }
-  & .sidebar .side-group:first-child .side-row:has(kbd) > svg, & .workbar .crumb-project > svg { display: none; }
+  & .workbar .crumb-project > svg { display: none; }
   & .sidebar .chat-signal svg:not(.lucide-circle) { width: 14px; height: 14px; }
   & .sidebar :is(.chat-tree-row, .recent-pr-group) > :is(.chat-pr-mark, .chat-signal) {
     order: 1;

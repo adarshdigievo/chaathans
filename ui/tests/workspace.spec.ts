@@ -3454,6 +3454,18 @@ test("sidebar and workspace search reveal commands and shortcut hints on demand"
   await field.fill("");
   await expect(commands).toBeHidden();
   await expect(field).not.toHaveAttribute("aria-activedescendant");
+
+  await page.request.patch(new URL("/api/preferences",page.url()).href, {data:{interface_density:"compact",sidebar_width:192}});
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-density","compact");
+  const height = (await search.boundingBox())!.height;
+  await page.keyboard.down("Alt");
+  for (const button of [search, page.getByRole("button",{name:"New chat",exact:true}).first()]) {
+    await expect(button.locator("kbd")).toBeVisible();
+    expect((await button.boundingBox())!.height).toBe(height);
+    expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.keyboard.up("Alt");
 });
 
 test("command palette ranks projects, distinguishes chat scope and opens the keyboard selection", async ({page,workspace},info) => {

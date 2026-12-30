@@ -1026,7 +1026,9 @@ export function App() {
         <div className="side-scroll">
           <div className="side-group">
             <button className="side-row sidebar-search" aria-keyshortcuts="Meta+K Control+K" onClick={e => openDialog("search", e.currentTarget)}>
-              <Search />Search{optionHeld && <kbd aria-hidden="true">{MOD}K</kbd>}
+              <Search />
+              <span className={compact && optionHeld ? "sr-only" : undefined}>Search</span>
+              {optionHeld && <kbd aria-hidden="true">{MOD}K</kbd>}
             </button>
             <button
               className="side-row"
@@ -1038,7 +1040,8 @@ export function App() {
               onClick={() => go({ view: "new" })}
             >
               <SquarePen />
-              <span>New chat</span>{optionHeld && <kbd aria-hidden="true">{MOD}N</kbd>}
+              <span className={compact && optionHeld ? "sr-only" : undefined}>New chat</span>
+              {optionHeld && <kbd aria-hidden="true">{MOD}N</kbd>}
             </button>
             {data.github_watcher_enabled && <button className="side-row" title="GitHub Watcher"
               aria-current={route.view === "github-watcher" ? "page" : undefined}
