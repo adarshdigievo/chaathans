@@ -136,7 +136,7 @@ def retry_failure_prefix(text):
                     if not unit:
                         return False
                     tail = tail[unit.end():]
-                return "Last error: ".startswith(tail)
+                return "Last error:".startswith(tail) or tail.rstrip() == "Last error:"
     return False
 
 
@@ -411,20 +411,22 @@ def diagnostic_header(line, start=0):
     return line.startswith((EXECUTION_HEADER, "Error: Failed to get response from the AI model"), start)
 
 
-def diagnostic_line(line):
+def diagnostic_line(line, retrying):
     """Only a complete or still-plausible provider error owns subsequent lines."""
     return has_execution_header(line) or (
-        truncated_retry_failure(line) and (retry_failure_prefix(line) or response_failure(line) is not None)
+        retrying and truncated_retry_failure(line) and (retry_failure_prefix(line) or response_failure(line) is not None)
     )
 
 
-def embedded_retry_notice(text):
+def embedded_retry_notice(text, *, retrying=False):
     """Find a full or split retry line after prose, outside quoted logs."""
     if "I" not in text or ("\n" not in text and "\r" not in text):
         return None
-    # Leave leading provider notices to the bundle parser.
+    # A generic error before the first notice is ordinary text. It cannot
+    # hide the actual notice later in the frame. A confirmed error, on the
+    # other hand, owns all its detail, even lines that look like notices.
     first = re.split(r"[\r\n]", text.lstrip(), maxsplit=1)[0].rstrip()
-    if diagnostic_line(first) or is_notice(first) or is_skill_warning(first):
+    if diagnostic_line(first, retrying) or is_notice(first) or is_skill_warning(first):
         return None
     fences = code_ranges(text)
     fence = next(fences, None)
@@ -437,7 +439,7 @@ def embedded_retry_notice(text):
         if fence and start >= fence[0]:
             continue
         if match[2] == "Error: ":
-            if diagnostic_line(match[0].strip()):
+            if diagnostic_line(match[0].strip(), retrying):
                 return None
             continue
         if is_retry_notice(match[0]):
@@ -651,7 +653,7 @@ def response_failure(text):
     """Copilot can send a terminal provider error as text and then signal end_turn."""
     match = re.fullmatch(
         r"Error: (?:Execution failed: )?Failed to get response from the AI model; retried (\d+) times?"
-        r"(?:\s+\(total retry wait time: [\d.]+ seconds?\))?\s+Last error: (.+)", text.lstrip(), re.S,
+        r"(?:\s+\(total retry wait time: [\d.]+ seconds?\))?\s+Last error:\s+(\S.*)", text.lstrip(), re.S,
     )
     if match:
         error = ResponseFailure(match[1])

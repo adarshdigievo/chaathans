@@ -544,6 +544,56 @@ def test_repaired_writer_retires_old_revision_before_schedule_retry(tmp_path, mo
             reviewers.revision_prompt(store, {**replacement, "revision_reviews": [peer["id"]]})
 
 
+@pytest.mark.parametrize("stage", ["review", "startup", "running", "unchanged"])
+@pytest.mark.parametrize("change", [{"prompt": "New task"}, {"web_research": False}])
+def test_revision_of_recovered_report_respects_schedule_edits(tmp_path, monkeypatch, stage, change):
+    class Starting(Runtime):
+        async def run_agent(self, *, before_prompt=None, **kwargs):
+            if stage == "startup":
+                store.update("watch", watch["id"], **change)
+            if before_prompt:
+                before_prompt()
+            if stage == "running":
+                store.update("watch", watch["id"], **change)
+            return await super().run_agent(**kwargs)
+
+    runtime = Starting()
+    with client(tmp_path / "workspace", runtime) as http:
+        host = http.app.state.host
+        store, launch = host.store, host.launch
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        chat = post(http, "/chats")["id"]
+        watch = post(http, "/watches", {"chat_id": chat, "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1", "web_research": True})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        reply = store.add("message", chat_id=chat, run_id=job["id"], role="assistant", content="Recovered")
+        writer = store.update("run", job["id"], owner_retried=True, manual_trigger=False, requested_schedule=False,
+                              status="completed", final_message_id=reply["id"], review_digest="current")
+        store.update("chat", chat, latest_result_id=writer["id"])
+        peer = store.add("run", chat_id=chat, review_of=writer["id"], auto_review=True, status="completed",
+                         review_outcome="assessed", review_changes_requested=True, review_digest="current")
+        report = store.add("message", chat_id=chat, run_id=peer["id"], role="assistant", content="Fix the date")
+        store.update("run", peer["id"], final_message_id=report["id"])
+        if stage == "review":
+            store.update("watch", watch["id"], **change)
+            assert reviewers.queue_watch_revision(store, writer) is None
+            return
+        revision = reviewers.queue_watch_revision(store, writer)
+
+        async def execute():
+            launch(revision)
+            await host.active[revision["id"]]
+
+        http.portal.call(execute)
+        saved = store.get("run", revision["id"])
+        assert bool(runtime.prompts) == (stage != "startup")
+        assert saved["status"] == ("cancelled" if stage == "startup" else "completed"), saved["summary"]
+        assert store.get("chat", chat)["latest_result_id"] == (revision["id"] if stage == "unchanged" else writer["id"])
+        if stage == "running":
+            assert saved["proactive_outdated"]
+            assert store.get("message", saved["final_message_id"])["content"]
+
+
 def test_old_review_cannot_request_revision_of_recovered_report(tmp_path):
     with closing(Store(tmp_path)) as store:
         chat = store.add("chat", title="Daily")

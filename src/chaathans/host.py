@@ -996,8 +996,7 @@ class Host:
                     if run.get("revision_of") and watch.get("last_run_id") not in (None, run["source_run_id"]):
                         self.finish(run, "cancelled", "A newer watch result superseded this revision.")
                         continue
-                    if (run.get("owner_retried") and run.get("watch_kind") == "schedule"
-                            and not schedules.current_report_watch(self.store, run)):
+                    if schedules.needs_report_check(run) and not schedules.current_report_watch(self.store, run):
                         self.finish(run, "cancelled", "This report no longer belongs to the current schedule.")
                         continue
                     requested_schedule = watch.get("kind") == "schedule" and run.get("requested_schedule")
@@ -2871,12 +2870,12 @@ class Host:
                 owner_turn and not revision and not review_edits and (run.get("worktree") or run.get("pr_followup"))
                 and (registry_agent or run["provider"] in agent_runtime.ADAPTERS)
             )
-            schedule_retry = run.get("owner_retried") and run.get("watch_kind") == "schedule"
+            recheck_schedule = schedules.needs_report_check(run)
 
             def authorize_prompt():
                 if revision:
                     authorize_revision()
-                if schedule_retry:
+                if recheck_schedule:
                     schedule = schedules.current_report_watch(store, run)
                     if not schedule:
                         raise review_loop.Superseded("This report no longer belongs to the current schedule.")
@@ -2887,7 +2886,7 @@ class Host:
                 if check_edits:
                     authorize_checkout()
 
-            policy = authorize_prompt if revision or schedule_retry or check_edits else None
+            policy = authorize_prompt if revision or recheck_schedule or check_edits else None
             before_prompt = policy
             # All providers must still have the same checkout after both
             # preparation and adapter startup, including review-only turns.

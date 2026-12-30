@@ -568,6 +568,9 @@ def test_copilot_retry_preserves_answer_text_and_boundaries(tmp_path, case):
 
 @pytest.mark.parametrize("parts", [
     ("Error: Failed to get response from the AI model; retried 5 times ", "Last error: 502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times Last error:\n502 private",),
+    ("Error: Failed to get response from the AI model; retried 5 times Last error:\t", "502 private"),
+    ("Error: Failed to get response from the AI model; retried 5 times Last error:\r", "\n502 private"),
     ("Error: Failed to get response from the AI model; retried 5 times\n", "Last error: 502 private"),
     ("Error: Failed to get response from the AI model; retried 5 times\r\n", "La", "st error: 502 private"),
     ("Error: Failed to get response from the AI model; retried 5 times\r\n",
@@ -1153,13 +1156,19 @@ def test_copilot_split_notice_after_prose_preserves_text_and_redacts_errors(tmp_
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 @pytest.mark.parametrize("case", ["thought", "terminal", "wrapped", "split", "plain", "early", "example", "leading", "leading_wrapped", "notice_last", "notice_between",
                                   "info", "warning", "error_heading", "error_line", "manual", "manual_line", "adjacent", "adjacent_line",
-                                  "numeric", "numeric_line", "numeric_split", "numeric_suffix"])
+                                  "numeric", "numeric_line", "numeric_split", "numeric_suffix",
+                                  "first_retry", "first_retry_line", "first_retry_split", "first_retry_full"])
 def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tmp_path, case, ending):
     session = Session("copilot", tmp_path, tmp_path, True, False, {})
     session.id = "qa"
     events = []
     notice = "Info: Request failed due to a transient API error. Retrying..."
+    if case.startswith("first_retry"):
+        notice = "Info: Reconnecting · attempt 1"
+    heading = "Error: Failed to get response from the AI model; retried 5 times"
     answer = {"info": "Info: Test report", "warning": "Warning: Expected delay",
+              "first_retry": heading, "first_retry_line": "Report" + ending + heading,
+              "first_retry_split": heading, "first_retry_full": heading + " Last error: 502 example",
               "numeric": "Error: Failed to get response from the AI model; retried 5 times and it worked.",
               "numeric_line": "Report" + ending + "Error: Failed to get response from the AI model; retried 5 times and it worked.",
               "numeric_split": "Error: Failed to get response from the AI model; retried 5 times and it worked.",
@@ -1194,13 +1203,16 @@ def test_copilot_replays_activity_before_bundled_prose_and_checks_later_lines(tm
                 await send("agent_message_chunk", notice)
                 await send("agent_message_chunk", error + ending + "E")
                 await send("agent_message_chunk", "xample")
-            elif case in {"notice_last", "error_line", "error_heading", "manual_line", "adjacent_line", "numeric_line"}:
+            elif case in {"notice_last", "error_line", "error_heading", "manual_line", "adjacent_line", "numeric_line", "first_retry_line"}:
                 await send("agent_message_chunk", ending.join([answer, notice]))
                 await send("agent_message_chunk", error)
+            elif case == "first_retry_split":
+                await send("agent_message_chunk", answer + ending + notice[:12])
+                await send("agent_message_chunk", notice[12:] + ending + error)
             elif case == "numeric_split":
                 await send("agent_message_chunk", answer.partition("and it")[0])
                 await send("agent_message_chunk", ending.join(["and it worked.", notice, error]))
-            elif case in ("notice_between", "info", "warning", "manual", "adjacent", "numeric", "numeric_suffix"):
+            elif case in ("notice_between", "info", "warning", "manual", "adjacent", "numeric", "numeric_suffix", "first_retry", "first_retry_full"):
                 await send("agent_message_chunk", ending.join([answer, notice, error]))
             elif case in {"early", "example"}:
                 await send("agent_message_chunk", ending.join([notice, answer, "E"]))
@@ -3034,7 +3046,7 @@ def test_closed_example_before_activity_needs_no_trailing_newline(tmp_path, acti
 
 @pytest.mark.parametrize("opener", [True, False])
 @pytest.mark.parametrize("split_header", [False, True])
-@pytest.mark.parametrize("outcome", ["quote", "split", "end", "open", "mismatch", "another", "tagged", "progress", "after",
+@pytest.mark.parametrize("outcome", ["quote", "split", "end", "max_tokens", "open", "mismatch", "another", "tagged", "progress", "after",
                                      "usage_update", "plan", "tool_call_update", "late",
                                      "joined", "joined_tail", "joined_partial", "fresh_error",
                                      "detail", "detail_close", "detail_error", "detail_limit",
@@ -3054,7 +3066,7 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
         start = [opening + separator + "print(1)" + separator + line[:split], line[split:]]
     if outcome == "split":
         close = ["\r", "\n~~", "~", "\r\nExplanation."]
-    if outcome == "end":
+    if outcome in {"end", "max_tokens"}:
         close = ["\n~~~"]
     if outcome == "trace":
         close = ["\ntrace\n~~~"]
@@ -3132,7 +3144,7 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
         elif outcome != "open":
             for chunk in close:
                 await send(chunk)
-        return {"stopReason": "end_turn"}
+        return {"stopReason": "max_tokens" if outcome == "max_tokens" else "end_turn"}
 
     session.emit = emit
     session.conn = SimpleNamespace(request=request, prompt_open=True)
@@ -3142,7 +3154,7 @@ def test_streamed_fenced_code_holds_only_embedded_errors_until_close(tmp_path, o
             asyncio.run(session.request_prompt([]))
     else:
         asyncio.run(session.request_prompt([]))
-    if outcome in {"quote", "split", "end", "joined", "joined_tail", "joined_partial", "detail", "detail_close",
+    if outcome in {"quote", "split", "end", "max_tokens", "joined", "joined_tail", "joined_partial", "detail", "detail_close",
                  "usage_update", "plan", "tool_call_update", "trace", "trace_before", "trace_split", "late", "second_example"}:
         assert "".join(session.text) == "".join(start + close)
     elif outcome != "after":

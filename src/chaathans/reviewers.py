@@ -2,6 +2,7 @@
 
 import json
 
+from . import schedules
 from .orchestration import fingerprint, source_evidence, source_record
 from .store import Problem
 
@@ -216,6 +217,9 @@ def queue_watch_revision(store, writer, *, requested=False):
             return None
         raise
     if not watch.get("enabled") or watch.get("last_run_id") not in (None, writer["source_run_id"]):
+        return None
+    if (writer.get("owner_retried") and writer.get("watch_kind") == "schedule"
+            and not schedules.same_instruction(writer, watch)):
         return None
     fields = ("chat_id", "project_id", "watch_id", "source_run_id", "watch_kind", "schedule_owner_chat_id",
               "provider", "model", "effort", "assignment", "manual_trigger", "web_research", "ends_at")

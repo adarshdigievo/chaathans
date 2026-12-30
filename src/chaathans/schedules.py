@@ -137,6 +137,12 @@ def add_retryable_reports(store, watches, runs, *, summary):
                 watch.setdefault("retryable_report_ids", []).append(run["id"])
 
 
+def needs_report_check(run):
+    # Revisions have their own IDs, so check the original writer even
+    # when the revision itself has never been retried.
+    return run.get("watch_kind") == "schedule" and bool(run.get("owner_retried") or run.get("revision_of"))
+
+
 def current_report_watch(store, run, *, retry=False):
     """Return the schedule only while this occurrence still owns its report."""
     if not run.get("watch_id") or not run.get("source_run_id"):
@@ -156,6 +162,7 @@ def current_report_watch(store, run, *, retry=False):
             writer = store.get("run", run["revision_of"])
             if (writer["status"] != "completed" or not writer.get("final_message_id")
                     or writer.get("revision_run_id") != run["id"]
+                    or (writer.get("owner_retried") and not same_instruction(writer, watch))
                     or any(writer.get(k) != run.get(k) for k in ("chat_id", "watch_id", "source_run_id"))):
                 return None
     except Problem as exc:

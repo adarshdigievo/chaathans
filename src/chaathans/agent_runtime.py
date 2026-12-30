@@ -1837,7 +1837,7 @@ class Session:
                 async with self.retry_lock:
                     self.stop_retry_timer()
                     await self.flush_retry_prefix()
-                    if self.retry_quote and result.get("stopReason") == "end_turn":
+                    if self.retry_quote and result.get("stopReason") in ("end_turn", "max_tokens"):
                         await self.continue_retry_quote("", final=True)
                 # Preserve cancellation, but keep a recorded provider failure
                 # identifiable even when the adapter reports another stop reason.
@@ -2515,7 +2515,7 @@ class Session:
                     # A closing fence, even without a final newline, still
                     # identifies a complete example in this same frame.
                     embedded = (not end and (copilot_adapter.embedded_retry_failure(text, retrying=self.copilot_retrying)
-                                             or copilot_adapter.embedded_retry_notice(text))
+                                             or copilot_adapter.embedded_retry_notice(text, retrying=True))
                                 and not self.retry_fence.closing_offset(text + "\n"))
                     closes_example = embedded_prefix and (end or self.retry_fence.closing_offset(text + "\n"))
                     if closes_example or (not embedded and (closes_first or not copilot_adapter.fenced_diagnostic(text))):
@@ -2580,7 +2580,8 @@ class Session:
                     # share a frame. After the leading warnings, check the
                     # answer for a retry before classifying its error lines.
                     while True:
-                        if embedded := copilot_adapter.embedded_retry_notice(text):
+                        if embedded := copilot_adapter.embedded_retry_notice(
+                                text, retrying=self.copilot_retrying or quoted or example):
                             embedded_prefix = False
                             partial, separator, text = embedded
                             await self.replay_retry_chunks(partial)
