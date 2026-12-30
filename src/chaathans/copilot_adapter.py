@@ -21,6 +21,13 @@ RECONNECTING = "Info: Reconnecting · attempt "
 EXECUTION_HEADER = "Error: Execution failed:"
 
 
+def execution_candidate(text):
+    # Copilot can pad a standalone wrapper. Four spaces or a tab can
+    # introduce a Markdown code block. Keep the original text for replay.
+    line = text.lstrip("\r\n")
+    return line if line.startswith("    ") else line.lstrip(" ")
+
+
 def has_execution_header(text):
     # The wrapper can end at the colon or put its detail on the next
     # line. An adjacent word, as in "failed:example", is ordinary prose.
@@ -393,7 +400,7 @@ def embedded_retry_failure(text, *, retrying):
     # new headers or fragments in the provider's private error detail.
     if "E" not in text or ("\n" not in text and "\r" not in text):
         return None
-    if has_execution_header(text.lstrip("\r\n")) or (retrying and response_failure(text)):
+    if has_execution_header(execution_candidate(text)) or (retrying and response_failure(text)):
         return None
     fences = closed_code_fences(text)
     fence = next(fences, None)
@@ -410,7 +417,8 @@ def embedded_retry_failure(text, *, retrying):
             continue
         tail = text[start:]
         # Explicit execution errors do not require a preceding retry notice.
-        if (has_execution_header(tail) or EXECUTION_HEADER.startswith(tail)
+        candidate = execution_candidate(tail)
+        if (has_execution_header(candidate) or EXECUTION_HEADER.startswith(candidate)
                 or (retrying and (response_failure(tail) or retry_failure_prefix(tail)))):
             return text[:match.start()], match[1], tail
     return None
@@ -431,7 +439,7 @@ def continues_diagnostic(prefix, text, retrying):
 
 def diagnostic_start(text, retrying):
     """A held fragment of prose must not mask a fresh provider frame."""
-    text = text.lstrip("\r\n")
+    text = execution_candidate(text)
     part = text.lstrip()
     return bool(part) and (
         retry_notice_prefix(part) or is_notice(text) or bundled_notices(text) is not None

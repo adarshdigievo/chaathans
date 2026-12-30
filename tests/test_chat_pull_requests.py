@@ -95,8 +95,14 @@ def test_project_branch_switch_fork_identity_and_non_pr_chats(tmp_path, monkeypa
             chat = store.add("chat", origin="user", project_id=project["id"], **fields)
             assert http.get("/api/chats/" + chat["id"] + "/pull-request").json()["pull_request"] is None
         ordinary = post(http, "/chats", {"project_id": project["id"], "title": "Build SDK"})
-        assert http.get("/api/chats/" + ordinary["id"] + "/pull-request").json() == result
-        assert len(seen) == 3
+        assert http.get("/api/chats/" + ordinary["id"] + "/pull-request").json()["pull_request"] is None
+        assert any(parse_qs(urlsplit(url).query).get("head") == ["fork:" + ordinary["worktree"]["branch"]]
+                   for url in seen)
+        # Existing shared chats retain the project lookup and its cached result.
+        shared = store.add("chat", origin="user", project_id=project["id"])
+        count = len(seen)
+        assert http.get("/api/chats/" + shared["id"] + "/pull-request").json() == result
+        assert len(seen) == count
         git(folder, "switch", "-q", "-c", "different")
         assert http.get(project_url).json()["pull_request"] is None
         git(folder, "checkout", "-q", "--detach")

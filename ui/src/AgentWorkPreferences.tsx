@@ -43,6 +43,13 @@ export function AgentWorkPreferences({preferences, project, save, workspaceDraft
     </div>
   </form>;
   return <>
+    {project && <div className="settings-row">
+      <div><strong>New chat checkout</strong><p>Git worktrees start at the current commit. Folders without a commit use the shared folder. Existing chats keep their files.</p></div>
+      <select aria-label="New chat checkout" value={project.chat_worktrees === false ? "shared" : "worktree"}
+        onChange={event => void save({chat_worktrees: event.target.value === "worktree"})}>
+        <option value="worktree">Separate Git worktree</option><option value="shared">Shared project folder</option>
+      </select>
+    </div>}
     <div className="settings-row">
       <div><strong>Project file edits</strong><p>Review mode sends changes from a private text copy to Needs you. Native mode uses the agent’s own permissions.</p></div>
       <select aria-label="Project file edits" value={project ? project.file_edits || "" : preferences.file_edits || "native"}

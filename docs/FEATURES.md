@@ -80,6 +80,22 @@ Connected registry agents can start chats. On macOS and on Linux with a working 
 
 Open one or more local folders, including existing Git checkouts, or search for a GitHub repository to clone. Choose a role and an agent. Use the list controls to group projects by role and chats by who started them or when they were active.
 
+### Chat worktrees
+
+New project chats started in the composer get a separate Git worktree and a local branch named `chaathans/chat-…`. Each starts at the current commit of the project folder. Staged changes, local edits, untracked files and ignored dependencies stay in the original checkout. Install dependencies in the chat worktree if needed. When committed files need Git filters such as LFS or the commit includes submodules, choose **Shared project folder** before creating a chat. Chaathans stops and prompts you instead of running checkout filters or fetching submodules.
+
+The chat’s Files, Diff and Project shell use its worktree. The project overview still shows the original folder. A side chat shares its parent's worktree. Return to the same chat to continue after restarting Chaathans. Review before applying sends approved edits to the chat’s worktree.
+
+Leaving a worktree chat for another chat or the shared project closes the embedded project shell and can stop commands running there. This also applies to side chats that share the same checkout. Use **Open in Terminal** to keep a shell open while switching chats.
+
+In **Project settings → Agents**, set **New chat checkout** to **Shared project folder** to work with local changes. This affects future chats. Existing and imported chats keep their locations. Plain folders and repositories without a first commit use the project folder. GitHub watch follow-ups retain their verified PR checkouts.
+
+Git worktrees share repository metadata. A new chat creates a local branch without pushing it. Archiving or deleting a chat retains the branch and files. Use `git worktree list` to find them. After saving your work and finishing any side chats, you can remove a clean worktree with `git worktree remove <path>`. A missing worktree or a changed branch blocks further runs in that chat.
+
+The first push to a new branch can include the repository’s full history in the approval preview. If earlier commits contain binary files or exceed the preview limit, review the history directly in Git. On Windows, Chaathans enables long paths for Git in the chat shell. Other terminals may need `git -c core.longpaths=true status` to show changes in deeply nested files.
+
+After a workspace saves a chat, run, approval or preview tied to a worktree, it requires a host that understands these bindings. This includes previews tied to a GitHub PR checkout. Older hosts refuse to open that workspace because they could otherwise run a command or apply an edit in the wrong checkout. Choosing **Shared project folder** later does not undo this requirement. Workspaces that never save a binding keep their existing compatibility.
+
 ### Chats
 
 On desktop, Enter sends or steers and Cmd/Ctrl+Enter queues a turn. On a touch screen, Return starts a new line. Choose **+ → Attach files** or drop up to eight files into the composer. Claude accepts text, code, images and PDFs. Codex and native Copilot sessions accept images when the adapter advertises image support.

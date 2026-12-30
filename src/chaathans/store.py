@@ -5,7 +5,7 @@ import os
 import sqlite3
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -50,7 +50,8 @@ def lock_workspace(handle):
 def backup_database(db, directory):
     folder = directory / "backups"
     folder.mkdir(mode=0o700, exist_ok=True)
-    destination = folder / f"workspace-v1-{uuid4().hex}.sqlite3"
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    destination = folder / f"workspace-v{version}-{uuid4().hex}.sqlite3"
     descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
     os.close(descriptor)
     target = sqlite3.connect(destination)
@@ -65,6 +66,11 @@ def backup_database(db, directory):
 
 
 class Store:
+    @property
+    def storage_version(self):
+        # The first saved worktree binding can change this during a session.
+        return self.db.execute("PRAGMA user_version").fetchone()[0]
+
     def __init__(self, directory, *, wait_for_desktop_shutdown=False):
         self.file_leases = Counter()
         self.directory = Path(directory).expanduser().resolve()
@@ -90,8 +96,8 @@ class Store:
             self.directory / "workspace.sqlite3", isolation_level=None,
             check_same_thread=False, cached_statements=0,
         )
-        version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1):
+        version = self.storage_version
+        if version not in (0, 1, 2):
             self.close()
             raise RuntimeError("This workspace requires a newer Chaathans host.")
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -190,7 +196,17 @@ class Store:
             WHEN old.kind='run' BEGIN DELETE FROM run_images WHERE run_id=old.id; END;
             CREATE TABLE IF NOT EXISTS settings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         """)
-        self.db.execute("PRAGMA user_version=1")
+        # Earlier worktree builds could save bindings in version 1. Older
+        # hosts ignore them when dispatching, approving or restarting previews.
+        if version < 2 and self.db.execute("""
+            SELECT 1 FROM objects WHERE
+                (kind IN ('chat','run','approval','preview') AND json_extract(data,'$.worktree.path') IS NOT NULL)
+                OR (kind='preview' AND json_extract(data,'$.pr_followup.path') IS NOT NULL)
+            LIMIT 1
+        """).fetchone():
+            self.db.execute("PRAGMA user_version=2")
+        elif version == 0:
+            self.db.execute("PRAGMA user_version=1")
         from . import experiment_results, notebook_pages
         from .copilot_history import repair_retry_failures
         from .message_search import install
@@ -257,6 +273,18 @@ class Store:
         else:
             self.db.commit()
 
+    def _write_object(self, collection, changes, sql, params):
+        # The first checkout binding and its compatibility guard must commit
+        # together, including when the caller already owns the transaction.
+        bound = (collection in {"chat", "run", "approval", "preview"} and changes.get("worktree")
+                 or collection == "preview" and changes.get("pr_followup"))
+        if not bound or self.storage_version == 2:
+            self.db.execute(sql, params)
+            return
+        with nullcontext() if self.db.in_transaction else self.transaction():
+            self.db.execute(sql, params)
+            self.db.execute("PRAGMA user_version=2")
+
     def add(self, collection, *, identifier=None, created_at=None, updated_at=None, **fields):
         if collection == "project":
             from .models import DEFAULT_PROJECT_ROLE
@@ -265,8 +293,8 @@ class Store:
             fields["role"] = fields.get("role") or DEFAULT_PROJECT_ROLE
         stamp = created_at or now()
         item = dict(id=identifier or uuid4().hex, created_at=stamp, updated_at=updated_at or stamp, **fields)
-        self.db.execute(
-            "INSERT INTO objects(kind,id,data) VALUES(?,?,?)", (collection, item["id"], json.dumps(item))
+        self._write_object(
+            collection, fields, "INSERT INTO objects(kind,id,data) VALUES(?,?,?)", (collection, item["id"], json.dumps(item))
         )
         if collection == "project":
             return project_policy(item, self.setting("preferences", {}).get("initiative", "medium"))
@@ -408,8 +436,8 @@ class Store:
             item.pop("experiments_enabled", None)
             if "role" in changes:
                 item["role_source"] = "explicit"
-        self.db.execute(
-            "UPDATE objects SET data=? WHERE kind=? AND id=?", (json.dumps(item), collection, identifier)
+        self._write_object(
+            collection, changes, "UPDATE objects SET data=? WHERE kind=? AND id=?", (json.dumps(item), collection, identifier)
         )
         return self.get(collection, identifier) if collection == "project" else item
 

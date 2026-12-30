@@ -1085,6 +1085,27 @@ async def configure(conn, session, options, model, effort, *, latest=None, verif
     return updated
 
 
+class PromptGuard:
+    """Combine a blocking checkout check with a host-thread permission check."""
+
+    def __init__(self, verify, authorize):
+        self.verify = verify
+        self.authorize = authorize
+
+    def __call__(self):
+        # Keep the synchronous callback contract for other runtimes.
+        self.verify()
+        self.authorize()
+
+
+async def check_before_prompt(check):
+    if isinstance(check, PromptGuard):
+        await asyncio.to_thread(check.verify)
+        check = check.authorize
+    if check:
+        check()
+
+
 def permission_fields(call, known_server=None, *, initial=False):
     """Values supplied by this frame, excluding progress and display metadata."""
     values = {k: call[k] for k in ("title", "rawInput", "kind", "name") if k in call}
@@ -1297,7 +1318,6 @@ class Session:
         self.early_commands = {}
         self.goal_command = extensions.get("permission_mode") != "full"
         self.expected_permission = self.reported_permission = None
-        self.before_prompt = None
         self.claude_auto_offered = False
         self.claude_checked_model = None
         self.copilot_retrying = False
@@ -1476,6 +1496,10 @@ class Session:
             if self.provider == "codex" and self.goal_command:
                 self.goal_command = acp_codex.goals_enabled(self.directory / "codex")
         provider_cwd = Path(setup["cwd"])
+        if os.name == "nt" and not self.review and "GIT_CONFIG_COUNT" not in env:
+            from .project_inspect import chat_git_environment
+
+            env.update(chat_git_environment(provider_cwd))
         self.isolated_commands = bool((self.maintainer_experiment or self.scheduled_workspace) and provider_cwd == self.directory / "experiment-agent")
         self.work = self.directory / "workspace" if self.worker or self.isolated_commands else provider_cwd
         if self.maintainer_experiment:
@@ -1659,9 +1683,9 @@ class Session:
         temp.replace(record)
         return continuation
 
-    async def session_request(self, method, params, *, timeout=60):
+    async def session_request(self, method, params, *, timeout=60, **kwargs):
         try:
-            return await self.conn.request(method, params, timeout=timeout)
+            return await self.conn.request(method, params, timeout=timeout, **kwargs)
         except (AgentAuthenticationRequired, AgentConnectionFailed) as exc:
             if self.provider != "copilot" or self.worker:
                 raise
@@ -1759,13 +1783,18 @@ class Session:
             if self.provider.startswith("registry-"):
                 raise AgentError("The agent changed its selected session mode. Reconnect the chat before sending.")
             raise AgentError("The agent widened its permission mode. Reconnect the chat before sending.")
-        # Run the turn's authorization on every prompt, including a
-        # follow-up, and again under the transport's write lock.
-        if self.before_prompt:
-            self.before_prompt()
 
-    async def request_prompt(self, blocks):
-        self.check_prompt_permissions()
+    async def request_prompt(self, blocks, *, before_prompt=None):
+        async def authorize():
+            await check_before_prompt(before_prompt)
+            self.check_prompt_permissions()
+
+        options = {}
+        # A schedule or checkout can change while waiting for adapter stdin.
+        if before_prompt is not None:
+            options["before_write"] = authorize
+        else:
+            await authorize()
         # A session can reuse call IDs across retries and chat turns.
         # Keep only the last prompt's routing markers across Activity
         # resets. They cannot supply inputs for a new permission request.
@@ -1783,7 +1812,8 @@ class Session:
                 self.pending_retry_error = None
                 self.copilot_retrying = False
                 try:
-                    result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks}, timeout=None)
+                    result = await self.session_request("session/prompt", {"sessionId": self.id, "prompt": blocks},
+                                                        timeout=None, **options)
                 except BaseException as exc:
                     # On disconnect, timeout or cancellation, do not publish
                     # an unclassified header. Tools may already have run.
@@ -2245,6 +2275,16 @@ class Session:
                 if (self.pending_retry_error or copilot_adapter.has_execution_header(self.retry_prefix.lstrip())
                         or copilot_adapter.truncated_retry_failure(self.retry_prefix)):
                     return
+            # A late delta belongs to an earlier message in this turn. It
+            # cannot replace the current answer or close its quoted log.
+            if (self.retry_quote and isinstance(incoming_id, str) and incoming_id in self.message_texts
+                    and self.message_texts[incoming_id] is not self.text):
+                content = update.get("content", {})
+                if (content.get("type") == "text" and content.get("text")
+                        and (self.conn is None or self.conn.prompt_open)):
+                    self.record_progress()
+                    await self.append_message_chunk(content["text"], incoming_id, True)
+                return
             self.retry_quote = ""
             self.retry_prefix_embedded = False
         if self.retry_prefix and (kind in ("agent_thought_chunk", "tool_call")
@@ -2280,8 +2320,14 @@ class Session:
                             text = joined
                 quoted = bool(self.retry_fence and not self.after_progress and not self.pending_retry_error
                               and (self.retry_fence.quoted or self.retry_fence.completes_opening(text)))
+                # After a retry, the first line's indentation is held until
+                # we know it belongs to an answer. Use it only to recognize
+                # character-streamed code, never to mask a separate error.
+                indented = self.retry_indents.get(None, "").lstrip("\r\n").startswith(("    ", "\t"))
+                if indented and self.retry_fence is None:
+                    self.retry_fence = copilot_adapter.StreamingFence()
                 example = (self.retry_fence and not self.after_progress and not self.pending_retry_error
-                           and (self.retry_fence.inline or self.retry_fence.quoted_line))
+                           and (indented or self.retry_fence.inline or self.retry_fence.quoted_line))
                 if (quoted or example) and not named:
                     # A plan or tool result can be replayed in order without
                     # interrupting character-by-character code examples.
@@ -2513,16 +2559,6 @@ class Session:
                         if not text.strip():
                             await self.replay_retry_chunks()
                             return
-                    # Copilot can pad a standalone retry wrapper. Four
-                    # spaces or a tab can introduce a Markdown code block.
-                    # Recognize it before scanning its private detail for
-                    # embedded errors, and leave tentative prose intact.
-                    if self.copilot_retrying and not embedded_prefix and not quoted_notice:
-                        frame = text.lstrip("\r\n")
-                        if frame.startswith(" ") and not frame.startswith("    "):
-                            wrapper = frame.lstrip(" ")
-                            if copilot_adapter.has_execution_header(wrapper):
-                                text = wrapper
                     # A separate diagnostic already owns its entire frame.
                     # Its private detail can itself contain an error line.
                     separate = quoted and copilot_adapter.diagnostic_header(text.lstrip())
@@ -2549,7 +2585,7 @@ class Session:
                         quote = self.retry_indents[None] + text
                     # A tentative " Error" in ordinary code must replay with
                     # whitespace intact. Strip only a confirmed wrapper.
-                    wrapper = text.lstrip() if quoted else text.lstrip("\r\n")
+                    wrapper = text.lstrip() if quoted else copilot_adapter.execution_candidate(text)
                     # Execution failures were already explicit provider diagnostics
                     # before retry notices were added. They need no preceding notice.
                     execution_failure = copilot_adapter.has_execution_header(wrapper)
@@ -2568,7 +2604,7 @@ class Session:
                         self.mark_response_failure(error, quote=quote, text=text)
                         return
                     part = text.lstrip()
-                    if ((text.strip() and "Error: Execution failed: ".startswith(text.lstrip("\r\n")))
+                    if ((text.strip() and "Error: Execution failed: ".startswith(wrapper))
                             or copilot_adapter.retry_notice_prefix(part)
                             or ((not self.text or self.after_progress) and copilot_adapter.skill_warning_prefix(part))
                             or ((retrying or execution_failure) and copilot_adapter.retry_failure_prefix(text))):
@@ -3807,13 +3843,18 @@ class Session:
                                           checkout_root=self.work if self.native_owner_tools else None):
                 blocks = (await self.native_command_blocks(native_command) if native_command is not None else
                           [*self.input_blocks(prompt, images, files), self.host_context()])
-                self.before_prompt = before_prompt
-                result = await self.request_prompt(blocks)
+
+                async def submit(blocks):
+                    if before_prompt is None:
+                        return await self.request_prompt(blocks)
+                    return await self.request_prompt(blocks, before_prompt=before_prompt)
+
+                result = await submit(blocks)
                 report = None
                 if scheduled_report and result.get("stopReason") == "end_turn" and not "".join(self.text).strip():
                     await emit({"type": "notice", "text": "The agent returned no report. Requesting the result from the same session."})
                     self.reset_response_text()
-                    result = await self.request_prompt([{"type": "text", "text": (
+                    result = await submit([{"type": "text", "text": (
                         "Return the scheduled report from the work already done in this session. "
                         "Describe the result, what was verified, and anything that blocked completion. "
                         "Do not repeat actions or retry denied operations."
@@ -3823,7 +3864,7 @@ class Session:
                     report = reviewers.read_report(first)
                     if not report:
                         self.reset_response_text()
-                        result = await self.request_prompt([{"type":"text", "text":reviewers.REPORT_FORMAT}])
+                        result = await submit([{"type":"text", "text":reviewers.REPORT_FORMAT}])
                         retry_text = "".join(self.text).strip()
                         report = reviewers.read_report(retry_text)
                         if not report:
@@ -3890,7 +3931,6 @@ class Session:
         finally:
             from .native_extensions import drain_proposals
 
-            self.before_prompt = None
             self.clear_attachments()
             self.emit = self.ask = None
             for proposal in drain_proposals(self.directory):

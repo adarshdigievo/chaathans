@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { startProjectShell } = require('./project-shell.cjs');
 
 const lockfiles = [
   ['npm', 'package-lock.json'], ['npm', 'npm-shrinkwrap.json'], ['pnpm', 'pnpm-lock.yaml'],
@@ -56,7 +57,7 @@ async function projectDevScript(projectId, directory) {
   } finally { await handle?.close(); }
 }
 
-async function startProjectDevShell(shells, projectId, directory, revision, cols, rows, checkWindow) {
+async function startProjectDevShell(shells, projectId, directory, revision, cols, rows, checkWindow, checkout) {
   if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) throw new Error(changed);
   async function reviewed() {
     const script = await projectDevScript(projectId, directory);
@@ -65,9 +66,9 @@ async function startProjectDevShell(shells, projectId, directory, revision, cols
     return script.command;
   }
   await reviewed();
-  // open rejects when a live project shell already exists. Only close the ID we actually opened.
-  const session = await shells.open(directory, cols, rows);
+  const session = await startProjectShell(shells, directory, cols, rows, checkout);
   try {
+    // Recheck the script and window after the host verifies the checkout.
     const command = await reviewed();
     await shells.write(session.id, {type:'input', data:command + '\r'});
     return session;

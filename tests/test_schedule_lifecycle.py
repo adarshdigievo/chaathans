@@ -8,7 +8,7 @@ import pytest
 
 from chaathans import schedules, watch_chats
 from chaathans.acp_transport import Connection
-from chaathans.agent_runtime import Session
+from chaathans.agent_runtime import PromptGuard, Session
 from chaathans.store import Store
 from test_core_api import Runtime, client, eventually, post, project
 
@@ -227,7 +227,8 @@ def test_retry_rechecks_schedule_after_adapter_startup(tmp_path, monkeypatch, re
 
 
 @pytest.mark.parametrize("stage", ["lock", "empty_report"])
-def test_schedule_retry_authorization_at_each_prompt_write(tmp_path, stage):
+@pytest.mark.parametrize("checkout", [False, True])
+def test_schedule_retry_authorization_at_each_prompt_write(tmp_path, stage, checkout):
     async def run():
         session = Session("copilot", tmp_path / "project", tmp_path, True, False, {})
         session.work = tmp_path / "workspace"
@@ -235,7 +236,7 @@ def test_schedule_retry_authorization_at_each_prompt_write(tmp_path, stage):
         session.id, session.hello, session.steering = "s", {}, False
         stream = asyncio.StreamReader()
         sent = []
-        checked = asyncio.Event()
+        waiting = asyncio.Event()
         changed = False
 
         def write(data):
@@ -245,17 +246,25 @@ def test_schedule_retry_authorization_at_each_prompt_write(tmp_path, stage):
                                           "result": {"stopReason": "end_turn"}}) + "\n").encode())
 
         def authorize():
-            checked.set()
             if changed or sent:
                 raise RuntimeError("Schedule changed")
 
         proc = SimpleNamespace(stdout=stream, stdin=SimpleNamespace(write=write, drain=AsyncMock()))
         conn = session.conn = Connection(proc, session.notify, session.handle, check_prompt=session.check_prompt_permissions)
+        send = conn.send
+
+        async def contend(message, **kwargs):
+            if message.get("method") == "session/prompt":
+                waiting.set()
+            await send(message, **kwargs)
+
+        conn.send = contend
+        guard = PromptGuard(lambda: None, authorize) if checkout else authorize
         try:
             async with conn.lock:
                 turn = asyncio.create_task(session.turn("Report", None, None, AsyncMock(), None, None, False,
-                                                        scheduled_report=True, before_prompt=authorize))
-                await asyncio.wait_for(checked.wait(), timeout=2)
+                                                        scheduled_report=True, before_prompt=guard))
+                await asyncio.wait_for(waiting.wait(), timeout=2)
                 changed = stage == "lock"
             with pytest.raises(RuntimeError, match="Schedule changed"):
                 await asyncio.wait_for(turn, timeout=2)

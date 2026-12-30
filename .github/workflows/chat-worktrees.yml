@@ -1,0 +1,43 @@
+name: Packaged chat worktrees
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/chat-worktrees.yml'
+      - 'desktop/scripts/smoke-chat-worktrees.cjs'
+      - 'desktop/app/main.cjs'
+      - 'desktop/app/preload.cjs'
+      - 'desktop/app/project-shell.cjs'
+      - 'desktop/app/project-dev-script.cjs'
+      - 'src/chaathans/chat_worktrees.py'
+
+permissions:
+  contents: read
+
+jobs:
+  packaged:
+    name: Chat shells (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CHAATHANS_PUBLIC_BUILD: '0'
+      CHAATHANS_GITHUB_UPDATES: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.1'
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - run: npm ci --prefix ui
+      - run: npm ci --prefix desktop
+      - run: npm run package --prefix desktop
+      - run: node desktop/scripts/smoke-chat-worktrees.cjs
