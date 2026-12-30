@@ -484,7 +484,12 @@ def continues_diagnostic(prefix, text, retrying):
     combined = prefix + text
     if truncated_retry_failure(prefix):
         return retry_failure_prefix(combined) or response_failure(combined) is not None
-    return diagnostic_start(combined, retrying)
+    if diagnostic_start(combined, retrying):
+        return True
+    # In "Error: E" the E can start either "Execution" or another
+    # "Error:". Let the normal overlap parser decide after activity too.
+    return any(diagnostic_start(combined[i:], retrying)
+               for i, char in enumerate(prefix) if i and char in "EI")
 
 
 def diagnostic_start(text, retrying):
@@ -518,6 +523,19 @@ def trailing_diagnostic(text):
     for match in re.finditer(r"[\r\n][ \t]*(?=E)", text):
         start = match.end()
     return text[start:] if start is not None else ""
+
+
+def stacked_retry_failure(text):
+    """A new error line can interrupt an incomplete retry in the same frame."""
+    part = text.lstrip()
+    if not part.startswith("Error: Failed to get response from the AI model"):
+        return False
+    boundary = re.search(r"[\r\n]+[ \t]*(?=E)", part)
+    if not boundary:
+        return False
+    first, second = part[:boundary.start()], part[boundary.end():]
+    return (truncated_retry_failure(first) and retry_failure_prefix(first)
+            and (has_execution_header(second) or truncated_retry_failure(second) or retry_failure_prefix(second)))
 
 
 class ResponseFailure:

@@ -2863,6 +2863,75 @@ def test_streamed_fenced_code_in_markdown_containers(tmp_path, opening, indent, 
         assert "".join(session.text).rstrip() == start + example + end
 
 
+@pytest.mark.parametrize("opener,closer", [("~~~python\n", "\n~~~"), ("> ", "\n"), ("See `", "`.")])
+@pytest.mark.parametrize("ending", ["", "; retried 5 times"])
+@pytest.mark.parametrize("close", [True, False])
+def test_cut_off_retry_followed_by_an_explicit_failure(tmp_path, opener, closer, ending, close):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "fixture"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        error = "Error: Failed to get response from the AI model" + ending + "\nError: Execution failed: private"
+        for text in [opener, error] + ([closer] if close else []):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    with pytest.raises(AgentError, match="Copilot"):
+        asyncio.run(session.request_prompt([]))
+    assert "private" not in str(events)
+    assert "private" not in "".join(session.text)
+
+
+@pytest.mark.parametrize("activity", ["agent_thought_chunk", "tool_call", "agent_message_chunk"])
+@pytest.mark.parametrize("tail", ["rror: Execution failed: private",
+                                  "rror: Failed to get response from the AI model; retried 5 times Last error: 502 private",
+                                  "xecution failed: private", "ACCES"])
+def test_overlapping_headers_across_activity(tmp_path, activity, tail):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "fixture"
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        async def send(text, update_type="agent_message_chunk", **fields):
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": update_type, "content": {"type": "text", "text": text}, **fields,
+            }})
+
+        if tail.startswith("rror: Failed"):
+            await send("Info: Request failed due to a transient API error. Retrying...")
+        await send("Error: ")
+        await send("E")
+        if activity == "agent_message_chunk":
+            await send("Partial", messageId="a")
+        else:
+            await send("Checking", activity, toolCallId="t", title="Check", kind="read")
+        await send(tail)
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if tail == "ACCES":
+        asyncio.run(session.request_prompt([]))
+        output = "".join(event["text"] for event in events if event["type"] == "delta")
+        assert output == "Error: E" + ("Partial" if activity == "agent_message_chunk" else "") + tail
+    else:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "private" not in str(events)
+        assert "private" not in "".join(session.text)
+
+
 @pytest.mark.parametrize("activity", [None, "agent_thought_chunk", "tool_call"])
 @pytest.mark.parametrize("case", ["list", "indented", "split_e", "split_i", "later_detail", "fresh_error", "after",
                                   "overlap_wrapped", "overlap_generic", "overlap_original", "overlap_code"])

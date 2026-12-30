@@ -2487,6 +2487,13 @@ class Session:
                             text, self.retry_prefix = combined, ""
                     else:
                         text, self.retry_prefix = combined, ""
+                if (not named and not embedded_prefix and (quoted or example or self.copilot_retrying)
+                        and copilot_adapter.stacked_retry_failure(text)):
+                    self.record_progress()
+                    self.discard_prior_fragments()
+                    await self.replay_retry_chunks()
+                    self.mark_response_failure(copilot_adapter.ResponseFailure.execution(text), text=text)
+                    return
                 if quoted and not named and self.retry_fence:
                     # Preserve an error quoted with preceding code, but a
                     # separate diagnostic still fails if its detail was cut off.
