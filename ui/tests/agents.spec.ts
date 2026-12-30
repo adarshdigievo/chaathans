@@ -8507,9 +8507,11 @@ test("a watch result keeps two reviewer reports folded and opens either review a
     ...peers.map((r,i) => ({id:"report-"+i,role:"assistant",run_id:r.id,created_at:stamp,
       content:(i === 0 ? "The release date checks out." : "**Verdict:** One link needs updating.")+"\n\n## Source checks\n\nVerified appendix "+i}))];
   const runs: Json[] = [writer,...peers];
+  const schedule: Json = {id:"release-watch",kind:"schedule",name:"Weekly release check",chat_id:chat.id,enabled:true,
+    last_run_id:"release-trigger",current_recovered_report_ids:[writer.id]};
   await overlay(page,s=>{
     s.runs=runs;
-    s.watches=[{id:"release-watch",kind:"schedule",name:"Weekly release check",chat_id:chat.id,enabled:true}];
+    s.watches=[schedule];
   });
   await page.route("**/api/chats/"+chat.id,r=>r.fulfill({json:{...chat,runs,messages}}));
   await page.goto(origin(page)+"/#/chat?id="+chat.id);
@@ -8556,7 +8558,7 @@ test("a watch result keeps two reviewer reports folded and opens either review a
 
   // Retrying a schedule reuses the writer ID. Reviews still belong to the
   // packet they assessed, even if a new report has the same writer.
-  Object.assign(writer,{watch_id:"release-watch",revision_run_id:null,owner_retried:true,review_digest:null});
+  Object.assign(writer,{watch_id:schedule.id,source_run_id:schedule.last_run_id,revision_run_id:null,owner_retried:true,review_digest:null});
   Object.assign(peers[0],{review_digest:"earlier",auto_review:true,review_changes_requested:true});
   await page.reload();
   await expect(page.getByText("The release landed on Tuesday.",{exact:true})).toBeVisible();
@@ -8574,6 +8576,12 @@ test("a watch result keeps two reviewer reports folded and opens either review a
   Object.assign(peers[1],{auto_review:true,review_changes_requested:true});
   await page.reload();
   await expect(resolve).toBeVisible();
+
+  // Editing the instructions keeps the occurrence and its feedback in history.
+  delete schedule.current_recovered_report_ids;
+  await page.reload();
+  await expect(neon.locator(".review-preview")).toHaveText("One link needs updating.");
+  await expect(resolve).toHaveCount(0);
 });
 
 test("a repaired schedule keeps outdated feedback in history before a retry", async ({page,workspace}) => {

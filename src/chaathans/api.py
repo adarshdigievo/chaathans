@@ -380,9 +380,9 @@ def create_app(data_dir, token=None, *, runtime=None, desktop_child=False):
         data["allowances"] = {} if providers_pending else host().account_usage.for_state(providers)
         data["chats"].sort(key=chat_lifecycle.activity_order, reverse=True)
         runs = db().run_summaries() if summary else db().items("run")
-        # Summary responses omit assignments. Compare only stopped reports for
+        # Summary responses omit assignments. Compare stopped and recovered reports for
         # the current occurrence and expose their IDs, never the saved prompt.
-        schedules.add_retryable_reports(db(), data["watches"], runs, summary=summary)
+        schedules.add_report_actions(db(), data["watches"], runs, summary=summary)
         data["runs"] = [elicitation.public_run(run) for run in reversed(runs)]
         return data
 

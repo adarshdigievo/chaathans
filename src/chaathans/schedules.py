@@ -122,19 +122,26 @@ def same_instruction(run, watch):
 NETWORK_RETRY_MINUTES = (1, 2, 4, 8) + (15,) * 7
 
 
-def add_retryable_reports(store, watches, runs, *, summary):
+def add_report_actions(store, watches, runs, *, summary):
     by_id = {w["id"]: w for w in watches if w.get("kind") == "schedule" and w.get("last_run_id")}
     if not by_id:
         return
     for run in runs:
-        if (run.get("watch_kind") != "schedule" or run.get("review_of") or run.get("tonight_id")
-                or run.get("status") not in {"failed", "blocked", "interrupted", "cancelled"}):
+        if run.get("watch_kind") != "schedule" or run.get("review_of") or run.get("tonight_id"):
             continue
         watch = by_id.get(run.get("watch_id"))
-        if watch and watch["last_run_id"] == run.get("source_run_id"):
-            report = store.get("run", run["id"]) if summary else run
-            if same_instruction(report, watch) and (not report.get("revision_of") or current_report_watch(store, report)):
-                watch.setdefault("retryable_report_ids", []).append(run["id"])
+        if not watch or watch["last_run_id"] != run.get("source_run_id"):
+            continue
+        recovered = run.get("status") == "completed" and run.get("owner_retried") and not run.get("revision_of")
+        if not recovered and run.get("status") not in {"failed", "blocked", "interrupted", "cancelled"}:
+            continue
+        report = store.get("run", run["id"]) if summary else run
+        if not same_instruction(report, watch):
+            continue
+        if recovered:
+            watch.setdefault("current_recovered_report_ids", []).append(run["id"])
+        elif not report.get("revision_of") or current_report_watch(store, report):
+            watch.setdefault("retryable_report_ids", []).append(run["id"])
 
 
 def needs_report_check(run):

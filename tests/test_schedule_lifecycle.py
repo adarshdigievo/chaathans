@@ -521,7 +521,7 @@ def test_repaired_writer_retires_old_revision_before_schedule_retry(tmp_path, mo
         assert not current.get("revision_run_id")
         assert http.post(f"/api/runs/{revision['id']}/retry").status_code == 409
         current_watch = store.get("watch", watch["id"])
-        schedules.add_retryable_reports(store, [current_watch], store.run_summaries(), summary=True)
+        schedules.add_report_actions(store, [current_watch], store.run_summaries(), summary=True)
         assert not current_watch.get("retryable_report_ids")
         assert watch_chats.open_chat(store, watch["id"])["run_id"] == writer["id"]
         assert [m["content"] for m in continuity.schedule_context(store, chat, None)] == ["Recovered"]
@@ -575,8 +575,19 @@ def test_revision_of_recovered_report_respects_schedule_edits(tmp_path, monkeypa
         report = store.add("message", chat_id=chat, run_id=peer["id"], role="assistant", content="Fix the date")
         store.update("run", peer["id"], final_message_id=report["id"])
         if stage == "review":
+            def check_action(visible):
+                for headers in ({}, {"x-chaathans-view": "summary"}):
+                    state = http.get("/api/state", headers=headers).json()
+                    schedule = next(w for w in state["watches"] if w["id"] == watch["id"])
+                    assert (writer["id"] in schedule.get("current_recovered_report_ids", [])) == visible
+                    if headers:
+                        assert "assignment" not in next(r for r in state["runs"] if r["id"] == writer["id"])
+
+            check_action(True)
             store.update("watch", watch["id"], **change)
+            check_action(False)
             assert reviewers.queue_watch_revision(store, writer) is None
+            assert http.post(f"/api/runs/{writer['id']}/resolve-reviews").status_code == 409
             return
         revision = reviewers.queue_watch_revision(store, writer)
 

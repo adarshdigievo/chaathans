@@ -1520,6 +1520,7 @@ export function Transcript({
           const reviewWatch = resultPeers && r?.watch_id && data.watches.find(w => w.id === r.watch_id);
           const canResolve = reviewWatch && reviewWatch.enabled && !reviewWatch.notebook_target &&
             (!reviewWatch.last_run_id || reviewWatch.last_run_id === r!.source_run_id) && !r!.revision_of && !r!.revision_run_id &&
+            (!r!.owner_retried || r!.watch_kind !== "schedule" || reviewWatch.current_recovered_report_ids?.includes(r!.id)) &&
             !r!.experiment && !r!.github_work && !r!.tonight_id && resultPeers &&
             resultPeers.some(peer => peer.auto_review && peer.review_outcome === "assessed" && peer.review_changes_requested !== false) &&
             !detail.runs.some(peer => peer.review_of === r!.id && peer.auto_review && activeRun(peer) && currentReview(r!, peer));
