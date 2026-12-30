@@ -439,6 +439,8 @@ test("Download from the story page leaves the heading in view on a phone", async
   await menuButton(page).click();
   await bar(page).getByRole("link", { name: "Download" }).click();
   await expect(page).toHaveURL(base + "index.html#get");
+  // The homepage settles the fragment on load, after the URL has already changed.
+  await page.waitForLoadState("load");
   await expect(page.locator("#get h2")).toBeInViewport({ ratio: 1 });
   await expect(page.locator("#os a").last()).toBeInViewport({ ratio: 1 });
 });
