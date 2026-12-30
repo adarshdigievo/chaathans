@@ -2666,6 +2666,51 @@ def test_copilot_inline_code_respects_delimiter_runs(tmp_path, prefix, closing, 
         assert "".join(session.text) == prefix
 
 
+@pytest.mark.parametrize("marker", ["`", "``"])
+@pytest.mark.parametrize("mode", ["standalone", "split", "same_frame", "unclosed", "closed_before", "blank",
+                                  "characters", "mismatch", "split_crlf", "second_error"])
+def test_copilot_multiline_code_span(tmp_path, marker, mode):
+    session = Session("copilot", tmp_path, tmp_path, False, False, {})
+    session.id = "qa"
+    events = []
+    prefix = f"See {marker}code\n"
+    generic = "Error: Failed to get response from the AI model; retried 5 times Last error: 502 private"
+    explicit = "Error: Execution failed: sample"
+    chunks = {
+        "standalone": [prefix, generic, marker],
+        "split": [prefix, generic[:12], generic[12:], marker],
+        "same_frame": [prefix + explicit + marker],
+        "unclosed": [prefix + explicit],
+        "closed_before": [prefix + "end" + marker + "\n", generic],
+        "blank": [prefix, "\n", generic],
+        "characters": list(prefix + explicit + marker + "."),
+        "mismatch": list(prefix + explicit + marker + "`"),
+        "split_crlf": [prefix[:-1] + "\r", "\n", generic, marker],
+        "second_error": [*prefix, *explicit, generic, marker],
+    }[mode]
+
+    async def emit(event):
+        events.append(event)
+
+    async def request(*args, **kwargs):
+        for text in chunks:
+            await session.notify("session/update", {"sessionId": session.id, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+            }})
+        return {"stopReason": "end_turn"}
+
+    session.emit = emit
+    session.conn = SimpleNamespace(request=request, prompt_open=True)
+    if mode in {"standalone", "split", "unclosed", "mismatch", "split_crlf", "second_error"}:
+        with pytest.raises(AgentError, match="Copilot"):
+            asyncio.run(session.request_prompt([]))
+        assert "private" not in str(events)
+        assert "sample" not in str(events)
+    else:
+        asyncio.run(session.request_prompt([]))
+        assert "".join(session.text) == "".join(chunks)
+
+
 @pytest.mark.parametrize("opening, indent, marker", [
     ("1. Example:\n\n    ", "    ", "```"),
     ("- ", "  ", "~~~"),

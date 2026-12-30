@@ -2032,7 +2032,10 @@ class Session:
         # frame as quoted code. Never include another diagnostic or activity.
         held, self.retry_quote = self.retry_quote, ""
         joined = held + text
-        end = self.retry_fence.closing_offset(joined + ("\n" if final else ""))
+        if self.retry_fence.continued_span:
+            end = self.retry_fence.span_closing_offset(joined, final)
+        else:
+            end = self.retry_fence.closing_offset(joined + ("\n" if final else ""))
         if (end or len(joined)) > 8192:
             return text
         continuation = text[:end - len(held) if end else None]
@@ -2348,6 +2351,12 @@ class Session:
                             and all(mid is None and item is not None for _, mid, item in self.retry_deltas)):
                         self.record_progress()
                         header, self.retry_prefix = self.retry_prefix + text, ""
+                        if self.retry_fence.continued_span and header.startswith("Error:"):
+                            # The earlier line might just have an unmatched
+                            # backtick. Wait for its matching delimiter.
+                            await self.replay_retry_chunks()
+                            self.mark_response_failure(copilot_adapter.ResponseFailure.execution(header), quote=header)
+                            return
                         await self.replay_retry_chunks(header)
                         return
                 # A complete wrapper delivered separately owns the next detail

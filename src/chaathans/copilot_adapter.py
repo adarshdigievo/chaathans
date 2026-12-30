@@ -170,24 +170,33 @@ def bundled_notices(text, *, first_line=False):
 
 
 def code_ranges(text):
-    """Protect closed fences and indented examples following a blank line."""
-    if "```" not in text and "~~~" not in text and "    " not in text and "\t" not in text:
+    """Protect closed fences, multiline code spans and indented examples."""
+    if "`" not in text and "~~~" not in text and "    " not in text and "\t" not in text:
         return
     fence = StreamingFence()
     offset = 0
+    span_start = None
     blank = indented = False
     for line in text.splitlines(keepends=True):
         indented = not fence.opening and (blank or indented) and line.startswith(("    ", "\t"))
         blank = not line.strip()
         if indented:
             yield offset, offset + len(line.rstrip("\r\n"))
-        elif "```" in line or "~~~" in line:
+        elif "`" in line or "~~~" in line or span_start is not None:
             opened = fence.opening
             fence.feed(line if line.endswith(("\r", "\n")) else line + "\n")
             if not opened and fence.opening:
                 start = offset
             elif opened and not fence.opening:
                 yield start, offset + len(line.rstrip("\r\n"))
+            elif span_start is not None and fence.closed_span:
+                yield span_start, offset + len(line.rstrip("\r\n"))
+                span_start = None
+            if not fence.inline:
+                span_start = None
+            elif span_start is None:
+                # Only subsequent lines can be protected by this opener.
+                span_start = offset + len(line)
         offset += len(line)
 
 
@@ -197,10 +206,14 @@ class StreamingFence:
     def __init__(self):
         self.opening = None
         self.character_header = False
+        self.after_cr = False
         self.start_line()
 
-    def start_line(self):
-        self.inline_width = self.inline_run = 0
+    def start_line(self, inline_width=0):
+        self.inline_width = inline_width
+        self.continued_span = bool(inline_width)
+        self.inline_run = 0
+        self.line_has_text = False
         self.possible_diagnostic = ""
         self.trailing_escape = False
         self.width = 0
@@ -237,6 +250,8 @@ class StreamingFence:
                     self.inline_width = self.inline_run
                 elif self.inline_width == self.inline_run:
                     self.inline_width = 0
+                    self.closed_span = True
+                    self.continued_span = False
                 self.inline_run = 0
             self.trailing_escape = not self.inline_width and char == "\\" and not self.trailing_escape
 
@@ -256,6 +271,18 @@ class StreamingFence:
     def closing_offset(self, text):
         # Advance the real tracker only when the answer is published.
         return copy(self).feed(text, stop_at_close=True)
+
+    def span_closing_offset(self, text, final):
+        # A trailing run may grow in the next chunk. Blank lines end
+        # the paragraph, so later backticks cannot close this span.
+        for match in re.finditer(r"`+|(?:\r\n?|\n)[ \t]*(?:\r\n?|\n)", text):
+            if match[0] == "\r\n":
+                continue
+            if not match[0].startswith("`"):
+                break
+            if len(match[0]) == self.inline_width and (final or match.end() < len(text)):
+                return match.end()
+        return 0
 
     def completes_opening(self, text):
         # A split can occur anywhere in the indentation, list prefix or
@@ -285,9 +312,15 @@ class StreamingFence:
     def feed(self, text, *, stop_at_close=False):
         """Return the offset after a closing line, if this frame closes a previous block."""
         closed = 0
+        self.closed_span = False
+        if self.after_cr and text.startswith("\n"):
+            closed = 1
+            text = text[1:]
+        self.after_cr = text.endswith("\r")
         for line in text.splitlines(keepends=True):
             body = line.rstrip("\r\n")
             if body and not self.opening:
+                self.line_has_text |= bool(body.strip())
                 self.feed_inline(body)
             if not self.invalid:
                 if not self.marker:
@@ -326,7 +359,10 @@ class StreamingFence:
                         if stop_at_close:
                             self.start_line()
                             return closed
-                self.start_line()
+                # A soft break can continue a span. A blank line or block
+                # fence ends it, and a delimiter can end exactly at the break.
+                self.feed_inline("\n")
+                self.start_line(self.inline_width if self.line_has_text and not self.opening else 0)
         return 0
 
     def retry_cutoff(self, text):

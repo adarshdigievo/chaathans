@@ -143,6 +143,32 @@ def test_schedule_retirement_respects_checks_active_runs_legacy_chats_and_user_f
         assert http.delete("/api/watches/"+identifier).is_success
 
 
+def test_schedule_retry_rolls_back_if_attempt_marker_fails(tmp_path, monkeypatch):
+    with client(tmp_path / "workspace", Runtime()) as http:
+        host = http.app.state.host
+        monkeypatch.setattr(host, "launch", lambda run: None)
+        store = host.store
+        chat = post(http, "/chats")
+        watch = post(http, "/watches", {"chat_id": chat["id"], "kind": "schedule", "prompt": "Daily report",
+                                        "cron": "0 9 * * 1"})
+        job = post(http, f"/watches/{watch['id']}/check")["agent_run"]
+        failed = store.update("run", job["id"], status="failed", summary="Original failure",
+                              stop_reason="provider_error", manual_trigger=False)
+        event = store.event
+
+        def reject_marker(identifier, data):
+            if identifier == job["id"] and data["type"] == "queued":
+                raise RuntimeError("Attempt marker failed")
+            return event(identifier, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "event", reject_marker)
+            with pytest.raises(RuntimeError, match="Attempt marker failed"):
+                http.post(f"/api/runs/{job['id']}/retry")
+        assert store.get("run", job["id"]) == failed
+        assert post(http, f"/runs/{job['id']}/retry")["run"]["status"] == "queued"
+
+
 @pytest.mark.parametrize("stage", ["enqueue", "queued", "running"])
 @pytest.mark.parametrize("edit", [{"prompt": "New report"}, {"web_research": False}])
 def test_schedule_retry_rechecks_instruction(tmp_path, monkeypatch, stage, edit):
