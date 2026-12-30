@@ -169,6 +169,7 @@ export function App() {
     [reconnecting, setReconnecting] = useState(false),
     [restartFailed, setRestartFailed] = useState(false);
   const [dialog, setDialog] = useState(""),
+    [optionHeld, setOptionHeld] = useState(false),
     [hidden, setHidden] = useState(false),
     [mobile, setMobile] = useState(false),
     [narrow, setNarrow] = useState(() => matchMedia("(max-width: 719px)").matches),
@@ -466,6 +467,24 @@ export function App() {
       openingTheme.current = false;
     }
   }
+  useEffect(() => {
+    function release() { setOptionHeld(false); }
+    function modifier(event: KeyboardEvent) {
+      if (event.type === "keydown") {
+        if (event.key === "Alt" && !event.repeat) setOptionHeld(true);
+      } else if (!event.altKey && (event.key === "Alt" || event.code === "AltLeft" || event.code === "AltRight")) {
+        release();
+      }
+    }
+    window.addEventListener("keydown", modifier, true);
+    window.addEventListener("keyup", modifier, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keydown", modifier, true);
+      window.removeEventListener("keyup", modifier, true);
+      window.removeEventListener("blur", release);
+    };
+  }, []);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
@@ -847,6 +866,7 @@ export function App() {
       </div>
     );
   const compact = prefs?.interface_density === "compact";
+  const shortcutLabelClass = compact ? (optionHeld ? "sr-only" : "ellipsis") : undefined;
   const workspaceTools = [
     {label:"Archived chats", icon:Archive, view:"archive", visible:data.chats.some(c => c.archived)},
     {label:"Suggestions", icon:Lightbulb, view:"suggestions", visible:true},
@@ -1010,19 +1030,23 @@ export function App() {
         </div>
         <div className="side-scroll">
           <div className="side-group">
-            <button className="side-row sidebar-search" onClick={e => openDialog("search", e.currentTarget)}>
-              <Search />Search<kbd>{MOD}K</kbd>
+            <button className="side-row sidebar-search" aria-keyshortcuts="Meta+K Control+K" onClick={e => openDialog("search", e.currentTarget)}>
+              <Search />
+              <span className={shortcutLabelClass}>Search</span>
+              {optionHeld && <kbd aria-hidden="true">{MOD}K</kbd>}
             </button>
             <button
               className="side-row"
               title="New chat"
+              aria-keyshortcuts="Meta+N Control+N"
               aria-current={
                 route.view === "new" && !project ? "page" : undefined
               }
               onClick={() => go({ view: "new" })}
             >
               <SquarePen />
-              <span>New chat</span><kbd>{MOD}N</kbd>
+              <span className={shortcutLabelClass}>New chat</span>
+              {optionHeld && <kbd aria-hidden="true">{MOD}N</kbd>}
             </button>
             {data.github_watcher_enabled && <button className="side-row" title="GitHub Watcher"
               aria-current={route.view === "github-watcher" ? "page" : undefined}
@@ -1046,9 +1070,10 @@ export function App() {
             </ListHeading>
             {showRecent ? <RecentSidebarChats key={chatPageSize ?? "default"} pageSize={chatPageSize ?? 15} chats={visibleChats} projects={sidebarProjects}
               qualifiers={pathQualifiers} renderChat={chatRow} requests={requestRows} signalFor={signalFor!} current={chat?.id} /> : data.projects.length === 0 ? (
-              <button className="side-row" onClick={newProject}>
+              <button className="side-row" aria-keyshortcuts="Meta+O Control+O" onClick={newProject}>
                 <FolderOpen />
-                Open folder…<kbd>{MOD}O</kbd>
+                <span className={shortcutLabelClass}>Open folder…</span>
+                {optionHeld && <kbd aria-hidden="true">{MOD}O</kbd>}
               </button>
             ) : (
               projectSections(sidebarProjects, visibleChats, projectOrder.order).map(section => (
@@ -1538,7 +1563,7 @@ export function App() {
         />
       )}
       {dialog === "search" && (
-        <CommandPalette githubWatcherEnabled={!!data.github_watcher_enabled} digestEnabled={prefs?.morning_digest_enabled === true} projects={data.projects} chats={visibleChats} go={go}
+        <CommandPalette narrow={narrow} optionHeld={optionHeld} githubWatcherEnabled={!!data.github_watcher_enabled} digestEnabled={prefs?.morning_digest_enabled === true} projects={data.projects} chats={visibleChats} go={go}
           openProject={newProject} openSettings={() => settings()} close={() => setDialog("")} />
       )}
       {manageChat && <ChatActionDialog {...manageChat} close={()=>setManageChat(null)} complete={async()=>{

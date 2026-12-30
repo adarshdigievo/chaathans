@@ -1,5 +1,5 @@
-import { Activity, Bell, ClipboardCheck, CornerDownLeft, Folder, FolderOpen, GitPullRequest, Lightbulb, MessageSquare, Newspaper, Settings2, SquarePen, type LucideIcon } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Activity, Bell, ClipboardCheck, CornerDownLeft, Folder, FolderOpen, GitPullRequest, Keyboard, Lightbulb, MessageSquare, Newspaper, Search, Settings2, SquarePen, type LucideIcon } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Dialog } from "./controls";
 import { folderQualifiers } from "./projectTree";
 import { api, asText, compareChatActivity, type Chat, type Project, type Route } from "./types";
@@ -48,13 +48,13 @@ function rank(item: Item, query: string, terms: string[]) {
   return 0;
 }
 
-function results(groups: Group[], query: string): Group[] {
+function results(groups: Group[], query: string, showCommands: boolean): Group[] {
   const needle = fold(query);
   if (!needle) {
-    // Keep recent workspace destinations visible above the full list of commands.
     const [commands, ...destinations] = groups;
-    return [...destinations.map(group => ({ ...group, items: group.items.slice(0, 3) })), commands]
+    const recent = destinations.map(group => ({ ...group, items: group.items.slice(0, 3) }))
       .filter(group => group.items.length);
+    return showCommands ? [commands, ...recent] : recent;
   }
   const terms = needle.split(" ");
   return groups.map(group => {
@@ -133,16 +133,52 @@ function highlight(value: string, query: string, message = false): React.ReactNo
   </span>;
 }
 
-export function CommandPalette({ projects, chats, go, digestEnabled, githubWatcherEnabled, openProject, openSettings, close }: {
+export function CommandPalette({ projects, chats, go, narrow, optionHeld, digestEnabled, githubWatcherEnabled, openProject, openSettings, close }: {
+  narrow: boolean; optionHeld: boolean;
   githubWatcherEnabled: boolean; digestEnabled: boolean; projects: Project[]; chats: Chat[]; go: (route: Route) => void;
   openProject: () => void; openSettings: () => void; close: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selection, setSelection] = useState("");
+  const [previewSelection, setPreviewSelection] = useState("");
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const showShortcuts = shortcutsOpen || optionHeld;
+  const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
   const lookup = query.trim();
+  const commandsOpen = !lookup && shortcutsOpen;
+  const previewing = !lookup && optionHeld && !shortcutsOpen;
+  const showCommands = commandsOpen || previewing;
+  // Hovering a temporary command must not change what Enter opens after Alt is released.
+  const selected = previewing ? previewSelection : selection;
+  const setSelected = previewing ? setPreviewSelection : setSelection;
+  function revealSelection() {
+    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest"});
+  }
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    // Hints can shrink the list without changing the search or selection.
+    // Reobserve at the phone breakpoint, where rows can grow without resizing the list.
+    const observer = new ResizeObserver(revealSelection);
+    observer.observe(list.current);
+    return () => observer.disconnect();
+  }, [narrow]);
+  useLayoutEffect(() => {
+    setSelection("");
+    list.current?.scrollTo(0, 0);
+  }, [query, commandsOpen]);
+  useLayoutEffect(() => {
+    if (previewing) {
+      setPreviewSelection("");
+      list.current?.scrollTo(0, 0);
+    } else if (!lookup && !shortcutsOpen) {
+      // Only returning to recents restores the old selection. Pinning commands
+      // or typing a query resets to the first item in the other layout effect.
+      revealSelection();
+    }
+  }, [previewing]);
   const searchMessages = lookup.length >= 2;
   const [found,setFound] = useState<{query:string; hits:MessageHit[]; error?:string} | null>(null);
   useEffect(() => {
@@ -173,14 +209,14 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
         key: "chat-" + c.id, title: c.title, scope: c.project_id ? names.get(c.project_id) || "Project chat" : "One-off chat",
         icon: MessageSquare, route: { view: "chat", id: c.id },
       })) },
-    ], query);
+    ], query, showCommands);
     if (messageResults?.hits.length) groups.push({name:"Messages",items:messageResults.hits.map(hit => ({
       key:"message-"+hit.message_id, title:hit.snippet,
       scope:[hit.role === "user" ? "You" : "Agent",hit.chat_title,hit.project_id ? names.get(hit.project_id) : "Standalone"].filter(Boolean).join(" · "),
       icon:MessageSquare, route:{view:"chat",id:hit.chat_id,message:hit.message_id}
     }))});
     return groups;
-  }, [projects, chats, query, messageResults, digestEnabled, githubWatcherEnabled]);
+  }, [projects, chats, query, messageResults, digestEnabled, githubWatcherEnabled, showCommands]);
   const items = groups.flatMap(group => group.items);
   const active = items.find(item => item.key === selected) || items[0];
   const id = (item: Item) => listId + "-" + item.key;
@@ -207,12 +243,21 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
   return <Dialog title="Search workspace" onClose={close}>
     <div className="command-palette">
       <div className="palette-input">
-        <input role="combobox" aria-label="Search projects, chats, and messages" aria-autocomplete="list" aria-expanded="true"
-          aria-controls={listId} aria-activedescendant={active ? id(active) : undefined} data-dialog-focus
-          autoComplete="off" spellCheck={false} maxLength={160} placeholder="Search messages, chats, projects, and commands…" value={query}
-          onChange={e => { setQuery(e.target.value); setSelected(""); list.current?.scrollTo(0, 0); }}
-          onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-          onKeyDown={navigate}/>
+        <label>
+          <Search aria-hidden="true"/>
+          <input ref={input} role="combobox" aria-label="Search projects, chats, and messages" aria-autocomplete="list" aria-expanded="true"
+            aria-controls={listId} aria-activedescendant={active ? id(active) : undefined} data-dialog-focus
+            autoComplete="off" spellCheck={false} maxLength={160} value={query}
+            placeholder={narrow ? "Search…" : "Chats, messages, projects, and commands…"}
+            onChange={e => setQuery(e.target.value)}
+            onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+            onKeyDown={navigate}/>
+        </label>
+        <button type="button" className="icon" aria-label="Commands and shortcuts" aria-pressed={showShortcuts}
+          aria-controls={listId} title="Commands and shortcuts (hold Option or Alt)"
+          onClick={() => { setShortcutsOpen(!shortcutsOpen); input.current?.focus(); }}>
+          <Keyboard aria-hidden="true"/>
+        </button>
       </div>
       <div ref={list} role="listbox" id={listId} aria-label="Workspace results" className="palette-results">
         {groups.map(group => <div role="group" aria-label={group.name} key={group.name}>
@@ -227,8 +272,10 @@ export function CommandPalette({ projects, chats, go, digestEnabled, githubWatch
       </div>
       {searchMessages && !messageResults && <p role="status" className="palette-empty">Searching messages…</p>}
       {messageResults?.error && <p role="status" className="palette-empty">Message search unavailable. {messageResults.error}</p>}
-      {!items.length && (!searchMessages || messageResults && !messageResults.error) && <p role="status" className="palette-empty">No matches for <strong>“{query.trim()}”</strong>.</p>}
-      <div className="palette-keys" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd><CornerDownLeft/></kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+      {!items.length && (!searchMessages || messageResults && !messageResults.error) && <p role="status" className="palette-empty">
+        {lookup ? <>No matches for <strong>“{lookup}”</strong>.</> : "No recent projects or chats."}
+      </p>}
+      {showShortcuts && <div className="palette-keys" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd><CornerDownLeft/></kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>}
     </div>
   </Dialog>;
 }

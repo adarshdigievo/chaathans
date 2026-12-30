@@ -1,23 +1,23 @@
 /* Retain the platform scroll behaviour, including thumb dragging and paging. */
 @media (pointer:fine) and (not (forced-colors:active)) {
   @supports selector(::-webkit-scrollbar) {
-    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices)::-webkit-scrollbar {
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices, .palette-results)::-webkit-scrollbar {
       width: 9px;
       height: 9px;
       background: transparent;
     }
-    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices)::-webkit-scrollbar-thumb {
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices, .palette-results)::-webkit-scrollbar-thumb {
       background: var(--muted);
       background-clip: padding-box;
       border: 2px solid transparent;
       border-radius: 10px;
     }
-    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices)::-webkit-scrollbar-thumb:hover {
+    :is(.side-scroll, .transcript-scroll, .page-scroll, .history-choices, .palette-results)::-webkit-scrollbar-thumb:hover {
       border-width: 1px;
     }
   }
   @supports not selector(::-webkit-scrollbar) {
-    .side-scroll, .transcript-scroll, .page-scroll, .history-choices { scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+    .side-scroll, .transcript-scroll, .page-scroll, .history-choices, .palette-results { scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
   }
 }
 .chat-view:has(> .transcript-frame .history-dots) :is(.transcript,.compose-wrap,.proactive-task-brief) { --chat-gutter: 37px; }

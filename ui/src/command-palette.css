@@ -1,12 +1,57 @@
 .dialog:has(.command-palette) {
   width: min(540px, calc(100vw - 24px));
   margin: min(12dvh, 96px) auto auto;
+  max-height: 82dvh;
+  padding: 14px 16px;
 }
-.palette-input input { width: 100%; min-height: 38px; }
-.palette-results { max-height: min(49dvh, 420px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.palette-heading { color: var(--muted); font-size:var(--text-small); font-weight: 600; padding: 12px 8px 3px; }
-.palette-results button { width: 100%; padding: 5px 8px; min-height: 34px; justify-content: start; text-align: start; gap: 9px; }
-.palette-results button[aria-selected="true"] { background: var(--selected); box-shadow: inset 0 0 0 1px var(--panel-edge); }
+.dialog[open]:has(.command-palette), .command-palette {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dialog:has(.command-palette) .dialog-head { margin-bottom: 10px; }
+.palette-input {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding-inline: 9px 3px;
+  border: 1px solid var(--control-edge);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--muted);
+}
+.palette-input label { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+.palette-input:has(input:focus) { border-color: var(--focus); color: var(--focus); }
+.palette-input .icon { color: var(--muted); outline-offset: -2px; }
+.palette-input .icon[aria-pressed="true"] { color: var(--accent); background: var(--accent-wash); }
+.dialog .command-palette .palette-input input[role="combobox"] {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-body);
+  @media (max-width: 719px) {
+    min-height: 44px;
+    font-size: calc(var(--text-ui) + 3px);
+  }
+}
+.palette-input input::placeholder { color: var(--muted); }
+.palette-results {
+  max-height: min(49dvh, 420px);
+  padding-inline-end: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.palette-results:not(:empty) { margin-block-start: 12px; }
+.palette-results [role="group"] + [role="group"] { margin-block-start: 12px; }
+.palette-heading { color: var(--muted); font-size:var(--text-small); font-weight: 600; padding: 0 10px 4px; }
+.palette-results button { width: 100%; padding: 5px 10px; min-height: 34px; justify-content: start; text-align: start; gap: 9px; }
+.palette-results button[aria-selected="true"] { background: var(--selected); }
 .palette-results button > svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
 .palette-results button > span, .palette-results small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .palette-results small { margin-inline-start: auto; color: var(--muted); font-size:var(--text-small); max-width: 44%; flex-shrink: 0; }
@@ -16,15 +61,17 @@
 .message[data-message-id]:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
 .palette-empty { overflow-wrap: anywhere; padding: 12px 0; color: var(--muted); }
 .palette-keys { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 9px; margin-top: 10px; }
-.palette-keys > span { display: inline-flex; gap: 3px; align-items: center; font-size:calc(var(--text-ui) - 2px); }
+.palette-keys > span { display: inline-flex; gap: 5px; align-items: center; font-size:var(--text-small); }
 .palette-keys kbd { display: inline-flex; align-items: center; min-height: 18px; }
 .palette-keys svg { width: 11px; height: 11px; }
-@media(max-width: 719px) {
+@media (max-width: 719px), (pointer: coarse), (hover: none), (any-pointer: coarse) {
   .palette-results button { min-height: 44px; }
-  .palette-input input { min-height: 44px; font-size:calc(var(--text-ui) + 3px); }
+  .palette-input .icon { width: 44px; height: 44px; }
 }
-@media(pointer: coarse) and (hover: none) { .palette-keys { display: none; } }
-@media(forced-colors: active) { .palette-results [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; } }
+@media(forced-colors: active) {
+  .palette-input:has(input:focus), .palette-input .icon[aria-pressed="true"],
+  .palette-results [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 
 .palette-results mark {background:color-mix(in srgb,var(--accent) 20%,transparent);color:inherit;border-radius:2px}
 /* Keep the text nearest the first match when a message exceeds the row width. */
