@@ -2693,6 +2693,8 @@ test("GitHub updates wait for an explicit restart request and keep wrapped relea
   await expect(apply).toBeEnabled();
   const wait = page.getByRole("button",{name:"Update when work finishes"});
   for (const blocker of [{}, {review_digest:"frozen", stop_requested:true},
+    {origin:"user", native_command:"$outline", auto_review:false, review_of:null,
+      status:"waiting", question:{kind:"elicitation", message:"What length?"}},
     {origin:"helper", helper_of:"writer", status:"waiting", question:{kind:"elicitation", message:"Which file?"}}]) {
     review = blocker;
     await expect(wait).toBeEnabled();

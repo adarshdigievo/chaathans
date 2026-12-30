@@ -1095,10 +1095,10 @@ class PromptGuard:
         self.authorize()
 
 
-async def _prepare_review_files(action, *args, **kwargs):
-    # Cancelling to_thread cannot stop the filesystem operation. Keep the
-    # session lock until it finishes, even if the host cancels us again.
-    worker = asyncio.create_task(asyncio.to_thread(action, *args, **kwargs))
+async def _finish_session_step(operation):
+    # Keep the session lock through filesystem changes and worker teardown,
+    # even if the host cancels us again while waiting for cleanup.
+    worker = asyncio.create_task(operation)
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
@@ -1107,6 +1107,10 @@ async def _prepare_review_files(action, *args, **kwargs):
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(cleanup)
         raise
+
+
+async def _prepare_review_files(action, *args, **kwargs):
+    return await _finish_session_step(asyncio.to_thread(action, *args, **kwargs))
 
 
 async def check_before_prompt(check):
@@ -3779,22 +3783,8 @@ async def run_agent(
 
             running = asyncio.create_task(work())
             stopping = asyncio.create_task(cancel.wait()) if cancel else None
-            try:
-                if stopping:
-                    await asyncio.wait(
-                        {running, stopping}, return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if stopping.done() and not running.done():
-                        raise asyncio.CancelledError()
-                result = await running
-                session.last_used = time.monotonic()
-                if session_dir and session.work == directory / "workspace":
-                    result["workspace_directory"] = str(directory)
-                if review or session.worker:
-                    SESSIONS.pop(directory, None)
-                    await session.close()
-                return result
-            except BaseException:
+
+            async def abort():
                 if not running.done() and session.conn and session.id:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(
@@ -3810,7 +3800,29 @@ async def run_agent(
                 await asyncio.gather(running, return_exceptions=True)
                 SESSIONS.pop(directory, None)
                 await session.close()
+
+            try:
+                if stopping:
+                    await asyncio.wait(
+                        {running, stopping}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if stopping.done() and not running.done():
+                        raise asyncio.CancelledError()
+                result = await running
+                session.last_used = time.monotonic()
+                if session_dir and session.work == directory / "workspace":
+                    result["workspace_directory"] = str(directory)
+            except BaseException:
+                if review or session.worker:
+                    await _finish_session_step(abort())
+                else:
+                    await abort()
                 raise
+            else:
+                if review or session.worker:
+                    SESSIONS.pop(directory, None)
+                    await _finish_session_step(session.close())
+                return result
             finally:
                 if stopping:
                     stopping.cancel()

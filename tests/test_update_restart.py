@@ -344,6 +344,75 @@ def test_update_waits_for_review_inputs_before_releasing_the_session(tmp_path, d
         assert not session_lock.locked()
 
 
+@pytest.mark.parametrize("failed", [True, False])
+def test_update_waits_for_review_worker_teardown_after_adapter_exit(tmp_path, desktop, monkeypatch, failed):
+    from chaathans import agent_runtime, review_engine, review_worker
+
+    monkeypatch.setattr(review_engine, "configured", lambda root: (["fixture"], "image"))
+    worker = review_worker.ContainerWorker(tmp_path)
+    lease = tmp_path / "runs" / worker.name
+    lease.parent.mkdir()
+    lease.touch()
+    worker.owned = True
+    closing = threading.Event()
+    release = asyncio.Event()
+    removed = []
+
+    async def command(argv, root, **kwargs):
+        removed.append(argv[1:])
+        return 0, b"", False
+
+    async def bridge():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closing.set()
+            await release.wait()
+
+    async def open_session(session, *args, **kwargs):
+        session.worker = worker
+        worker.bridge = asyncio.create_task(bridge())
+        await asyncio.sleep(0)
+        return "new"
+
+    async def turn(*args, **kwargs):
+        if failed:
+            raise agent_runtime.AgentError("Fixture adapter exited.")
+        return {"text": "Checked."}
+
+    monkeypatch.setattr(review_engine, "command", command)
+    monkeypatch.setattr(agent_runtime.Session, "open", open_session)
+    monkeypatch.setattr(agent_runtime.Session, "turn", turn)
+
+    class Review(Runtime):
+        recommend_review = True
+
+        async def run_agent(self, **kwargs):
+            if kwargs["review"]:
+                return await agent_runtime.run_agent(**{**kwargs, "provider": "copilot", "model": None})
+            return await super().run_agent(**kwargs)
+
+    with client(tmp_path / "data", Review()) as http:
+        http.patch("/api/preferences", json={"reviewer_provider": "test", "reviewer_model": "peer"}).raise_for_status()
+        chat = post(http, "/chats")
+        writer = done(http, post(http, f"/chats/{chat['id']}/messages", {"content": "review me"})["run"])
+        host = http.app.state.host
+        try:
+            assert closing.wait(5)
+            review, = host.store.items("run", review_of=writer["id"])
+            drain(http, desktop)
+            assert activity(http)["drain_tasks"] == 1
+            http.portal.call(host.active[review["id"]].cancel)
+            assert http.post("/api/desktop/update-backup", json={}, headers=desktop).status_code == 409
+            assert lease.exists() and not removed
+        finally:
+            http.portal.call(release.set)
+        eventually(lambda: activity(http)["drain_tasks"] == 0)
+        assert host.store.get("run", review["id"])["status"] == "queued"
+        assert not lease.exists() and not worker.owned
+        assert removed == [["rm", "-f", worker.name, worker.gateway], ["volume", "rm", worker.volume]]
+
+
 def test_quiet_mode_during_update_preserves_a_revision_permission(tmp_path, desktop):
     from test_review_loop import LoopRuntime, setup_chat
 
@@ -427,3 +496,95 @@ def test_review_checkpoint_never_interrupts_worker_cleanup(tmp_path, desktop, mo
         assert result["status"] == outcome
         if outcome == "waiting":
             assert result["detached"] and result["question"]["message"] == "Which file?"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_update_never_replays_a_native_command_to_answer_its_question(tmp_path, desktop, late):
+    from test_chat_commands import CommandAgent
+
+    class Command(CommandAgent):
+        async def run_agent(self, *, native_command, ask, **kwargs):
+            self.calls.append(native_command)
+            while not self.release:
+                await asyncio.sleep(0.01)
+            if len(self.calls) == 1:
+                self.form = await ask({"kind": "elicitation", "message": "What length?", "requestedSchema": {
+                    "type": "object", "properties": {"length": {"type": "string"}}}})
+            return {"text": "Outlined."}
+
+    runtime = Command()
+    runtime.release = not late
+    with client(tmp_path / "data", runtime) as http:
+        folder = project(http, tmp_path)
+        chat = post(http, "/chats", {"provider": "codex", "project_id": folder["id"]})
+        run = post(http, f"/chats/{chat['id']}/messages", {"native_command": "$outline", "content": "$outline notes"})["run"]
+        url = "/api/runs/" + run["id"]
+        eventually(lambda: runtime.calls)
+        if late:
+            drain(http, desktop)
+            runtime.release = True
+        question = eventually(lambda: http.get(url).json().get("question"))
+        if not late:
+            drain(http, desktop)
+        blocked = http.post("/api/desktop/update-backup", json={}, headers=desktop).status_code
+        response = http.post(url + "/answer", json={"question_id": question["id"], "values": {"length": "short"}})
+        drain(http, desktop, False)
+        done(http, run)
+        assert runtime.calls == ["$outline notes"]
+        assert runtime.form == {"length": "short"} and not response.json()["resumed"]
+        assert blocked == 409
+
+
+@pytest.mark.parametrize("late, stop", [(False, False), (True, False), (False, True)])
+def test_saving_writer_question_keeps_its_live_peer_until_cleanup(tmp_path, desktop, late, stop):
+    from chaathans import peers
+
+    class Writer(Runtime):
+        async def run_agent(self, *, ask, emit, review, **kwargs):
+            if review:
+                self.peer_started.set()
+                while not self.release:
+                    await asyncio.sleep(0.01)
+                return {"text": "Checked."}
+            inbox = tmp_path / "native" / "workspace-proposals"
+            inbox.mkdir(parents=True)
+            async with peers.handle_calls(inbox.parent, emit, enabled=True):
+                (inbox / "check.peer").write_text('{"profile":"Docs","question":"Check docs"}')
+                await self.peer_started.wait()
+                while not self.ready:
+                    await asyncio.sleep(0.01)
+                await ask({"kind": "elicitation", "message": "Which file?", "requestedSchema": {"type": "object"}})
+            return {"text": "Finished."}
+
+    runtime = Writer()
+    runtime.peer_started = asyncio.Event()
+    runtime.ready = not late
+    with client(tmp_path / "data", runtime) as http:
+        http.patch("/api/preferences", json={"reviewer_profiles": [
+            {"name": "Docs", "provider": "test", "automatic": False}
+        ]}).raise_for_status()
+        chat = post(http, "/chats")
+        writer = post(http, f"/chats/{chat['id']}/messages", {"content": "Read docs"})["run"]
+        url = "/api/runs/" + writer["id"]
+        if late:
+            eventually(runtime.peer_started.is_set)
+            drain(http, desktop)
+            runtime.ready = True
+        question = eventually(lambda: http.get(url).json().get("question"))
+        host = http.app.state.host
+        peer, = host.store.items("run", helper_of=writer["id"])
+        if not late:
+            drain(http, desktop)
+        eventually(lambda: writer["id"] not in host.active)
+        assert host.store.get("run", peer["id"])["status"] == "running"
+        assert http.post("/api/desktop/update-backup", json={}, headers=desktop).status_code == 409
+        if stop:
+            http.post(url + "/cancel", json={}).raise_for_status()
+        runtime.release = True
+        eventually(lambda: activity(http)["drain_tasks"] == 0)
+        saved = http.get(url).json()
+        assert host.store.get("run", peer["id"])["status"] == ("cancelled" if stop else "completed")
+        if stop:
+            assert saved["status"] == "cancelled"
+        else:
+            assert saved["detached"] and saved["question"] == question

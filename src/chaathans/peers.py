@@ -209,6 +209,10 @@ async def _ask_one(host, writer, arguments, *, source=None):
             pass
         except asyncio.CancelledError:
             signal = host.cancel_events.get(run["id"])
+            # Closing a checkpointed writer's tool inbox only ends its wait.
+            # The host owns the helper and still waits for it before backup.
+            if writer["id"] in host.deferred_questions and not (signal and signal.is_set()):
+                raise
             if signal:
                 signal.set()
             if not task.done():

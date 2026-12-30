@@ -288,6 +288,7 @@ export interface Run {
   model_change_id?: string;
   source_run_id?: string | null;
   steering?: boolean;
+  native_command?: string | null;
   detached?: boolean;
   stop_requested?: boolean;
   question?: RunQuestion | null;

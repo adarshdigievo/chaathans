@@ -140,6 +140,13 @@ def uses_background_slot(run, prefs):
     return is_background_run(run) and not (prefs["unlimited_concurrent_experiments"] and run.get("experiment"))
 
 
+def can_defer_question(run, question):
+    # Native commands are dispatched verbatim. Replaying one would repeat
+    # the command without sending the saved answer to its live session.
+    return (bool(question) and question.get("kind") != "permission"
+            and not run.get("helper_of") and not run.get("native_command"))
+
+
 class Host:
     def __init__(self, store, runtime):
         self.store = store
@@ -717,7 +724,7 @@ class Host:
                 self.store.set_setting("sleep_started", now())
                 for pending in self.store.items("run", status="waiting"):
                     unattended = pending.get("source_run_id") or pending.get("auto_review") or pending.get("goal_id")
-                    if unattended and not pending.get("helper_of") and (pending.get("question") or {}).get("kind") != "permission":
+                    if unattended and can_defer_question(pending, pending.get("question")):
                         self.defer_question(pending["id"])
             elif prefs["morning_digest_enabled"] and available == "sleeping" and prefs["availability"] == "available":
                 since = self.store.setting("sleep_started", now())
@@ -900,7 +907,7 @@ class Host:
             run = self.store.get("run", identifier)
             if run.get("stop_requested") or run.get("helper_of"):
                 continue
-            if run["status"] == "waiting" and run.get("question") and run["question"].get("kind") != "permission":
+            if run["status"] == "waiting" and can_defer_question(run, run.get("question")):
                 self.defer_question(identifier)
             elif (run["status"] == "running" and run.get("auto_review") and run.get("review_of")
                   and run.get("review_digest")):
@@ -2737,7 +2744,7 @@ class Host:
                     detached=False,
                 )
                 unattended = run.get("source_run_id") or run.get("auto_review") or run.get("goal_id")
-                if not run.get("helper_of") and form.get("kind") != "permission" and (
+                if can_defer_question(run, form) and (
                     self.draining or (unattended and self.preferences()["availability"] == "sleeping")
                 ):
                     self.defer_question(identifier)
