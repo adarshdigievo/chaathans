@@ -155,6 +155,7 @@ class Host:
         self.questions = {}
         self.deferred_questions = set()
         self.paused_reviews = set()
+        self.checkpoint_cancels = {}
         self.watch_tasks = {}
         self.watch_storage_retry_at = 0.0
         self.watch_storage_failures = {}
@@ -715,9 +716,8 @@ class Host:
             if available == "available" and prefs["availability"] == "sleeping":
                 self.store.set_setting("sleep_started", now())
                 for pending in self.store.items("run", status="waiting"):
-                    if pending.get("source_run_id") or pending.get("auto_review") or (
-                        pending.get("goal_id") and (pending.get("question") or {}).get("kind") != "permission"
-                    ):
+                    unattended = pending.get("source_run_id") or pending.get("auto_review") or pending.get("goal_id")
+                    if unattended and not pending.get("helper_of") and (pending.get("question") or {}).get("kind") != "permission":
                         self.defer_question(pending["id"])
             elif prefs["morning_digest_enabled"] and available == "sleeping" and prefs["availability"] == "available":
                 since = self.store.setting("sleep_started", now())
@@ -898,17 +898,16 @@ class Host:
             if task.done() or task.cancelling() or identifier in self.paused_reviews:
                 continue
             run = self.store.get("run", identifier)
-            if run.get("stop_requested"):
+            if run.get("stop_requested") or run.get("helper_of"):
                 continue
             if run["status"] == "waiting" and run.get("question") and run["question"].get("kind") != "permission":
                 self.defer_question(identifier)
             elif (run["status"] == "running" and run.get("auto_review") and run.get("review_of")
-                  and run.get("review_digest") and not run.get("helper_of")):
+                  and run.get("review_digest")):
                 # Independent reviewers only read a frozen packet. Never replay a
                 # writer, a live helper or a watch that could have made changes.
                 self.paused_reviews.add(identifier)
-                # Let a just-launched task enter execute's cancellation handler.
-                asyncio.get_running_loop().call_soon(task.cancel)
+                self.schedule_checkpoint_cancel(identifier)
 
     def drain_activity(self):
         turns = self.store.items("run", status="running") + [
@@ -2712,7 +2711,7 @@ class Host:
 
             async def ask_one(form):
                 check_window()
-                if stop.is_set():
+                if stop.is_set() or identifier in self.deferred_questions:
                     raise asyncio.CancelledError
                 if form.get("kind") == "elicitation" and elicitation.form_restriction(form.get("requestedSchema")):
                     return "decline"
@@ -2738,14 +2737,16 @@ class Host:
                     detached=False,
                 )
                 unattended = run.get("source_run_id") or run.get("auto_review") or run.get("goal_id")
-                if form.get("kind") != "permission" and (
+                if not run.get("helper_of") and form.get("kind") != "permission" and (
                     self.draining or (unattended and self.preferences()["availability"] == "sleeping")
                 ):
                     self.defer_question(identifier)
                 try:
                     return await future
                 except asyncio.CancelledError as exc:
-                    if exc.args in ((FORM_WITHDRAWN,), (PERMISSION_WITHDRAWN,)) and self.questions.get(identifier) is future:
+                    # Disconnecting can withdraw a form that we already agreed to save.
+                    if (exc.args in ((FORM_WITHDRAWN,), (PERMISSION_WITHDRAWN,))
+                            and self.questions.get(identifier) is future and identifier not in self.deferred_questions):
                         current = store.get("run", identifier)
                         if current["status"] == "waiting" and not current.get("detached"):
                             with store.transaction():
@@ -3052,17 +3053,29 @@ class Host:
                 run, "failed", str(exc)[:3000] or "The provider stopped before it returned a response."
             )
         finally:
-            await worker_commands.close()
-            self.deferred_questions.discard(identifier)
-            self.paused_reviews.discard(identifier)
-            self.cancel_events.pop(identifier, None)
-            self.steer_callbacks.pop(identifier, None)
-            self.questions.pop(identifier, None)
+            # The review can finish before the scheduled cancellation fires.
+            # Do not let a stale pause interrupt worker cleanup or release its slot.
+            if pending := self.checkpoint_cancels.pop(identifier, None):
+                pending.cancel()
+            try:
+                await worker_commands.close()
+            finally:
+                self.deferred_questions.discard(identifier)
+                self.paused_reviews.discard(identifier)
+                self.cancel_events.pop(identifier, None)
+                self.steer_callbacks.pop(identifier, None)
+                self.questions.pop(identifier, None)
+
+    def schedule_checkpoint_cancel(self, identifier):
+        # Let a just-launched task enter execute's cancellation handler. A
+        # review may also ask a question before this callback runs.
+        if identifier not in self.checkpoint_cancels:
+            self.checkpoint_cancels[identifier] = asyncio.get_running_loop().call_soon(self.active[identifier].cancel)
 
     def defer_question(self, identifier):
         if identifier in self.active and identifier in self.questions and identifier not in self.deferred_questions:
             self.deferred_questions.add(identifier)
-            asyncio.get_running_loop().call_soon(self.active[identifier].cancel)
+            self.schedule_checkpoint_cancel(identifier)
 
     def hold_question(self, identifier):
         run = self.store.get("run", identifier)

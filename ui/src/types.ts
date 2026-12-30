@@ -288,6 +288,8 @@ export interface Run {
   model_change_id?: string;
   source_run_id?: string | null;
   steering?: boolean;
+  detached?: boolean;
+  stop_requested?: boolean;
   question?: RunQuestion | null;
   snapshots?: unknown;
   usage?: Record<string, unknown>;
@@ -316,6 +318,7 @@ export interface Run {
   reviewer_name?: string | null;
   review_requester?: string;
   review_of?: string | null;
+  review_digest?: string | null;
   auto_review?: boolean;
   options?: ConfigOption[];
 }

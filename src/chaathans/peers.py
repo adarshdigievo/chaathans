@@ -88,7 +88,7 @@ async def ask(host, writer, arguments, *, source=None):
             or (parent["id"] != writer["id"] and not same_goal)
         ):
             return unavailable
-        return peer_result(host.store, helper)
+        return peer_result(host, helper)
     if "requests" in arguments:
         requests = arguments["requests"]
         if not isinstance(requests, list) or not requests or not all(isinstance(item, dict) for item in requests):
@@ -136,6 +136,8 @@ async def _ask_one(host, writer, arguments, *, source=None):
     if not run:
         if not writer_running():
             return {"error": "This writer is no longer running."}
+        if host.draining:
+            return paused_helper()
         try:
             profile = await peer_target(host, writer, arguments)
         except Problem as exc:
@@ -149,13 +151,16 @@ async def _ask_one(host, writer, arguments, *, source=None):
             records = await asyncio.to_thread(acp_workspace.snapshot, source, committed=committed)
             # Concurrent callers share the assignment and wait for the same answer.
             run = previous(siblings())
-            if not run:
+            if not run and not host.draining:
                 inputs["helper_verified_pr"] = committed
                 inputs["helper_source"] = artifacts.save(host.store.directory, json.dumps(records).encode())
     if not run:
         owner = host.store.get("run", writer["id"])
         if not writer_running():
             return {"error": "This writer is no longer running."}
+        # Model discovery and the source snapshot can overlap an update request.
+        if host.draining:
+            return paused_helper()
         if owner.get("goal_id"):
             goal = host.store.get("goal", owner["goal_id"])
             if goal["status"] != "active" or goal.get("last_run_id") != owner["id"]:
@@ -209,7 +214,7 @@ async def _ask_one(host, writer, arguments, *, source=None):
             if not task.done():
                 task.cancel()
             raise
-    return peer_result(host.store, host.store.get("run", run["id"]))
+    return peer_result(host, host.store.get("run", run["id"]))
 
 
 def retry_assignment(host, run):
@@ -234,12 +239,19 @@ def retry_assignment(host, run):
     return retried
 
 
-def peer_result(store, run):
+def paused_helper():
+    return {"error": "Helper dispatch is paused for a desktop update. Report the check as incomplete instead of waiting.",
+            "retryable": False}
+
+
+def peer_result(host, run):
+    if host.draining and (run["status"] == "queued" or (run["status"] == "waiting" and run.get("detached"))):
+        return {**paused_helper(), "run_id": run["id"]}
     result = {"profile": run["reviewer_name"], "provider": run.get("provider"), "model": run.get("model"),
               "run_id": run["id"], "status": run["status"]}
     if run["status"] in {"queued", "running", "waiting"}:
         return {**result, "message": "The helper is still working. Use read_peer with this run_id to collect its answer."}
-    messages = store.items("message", run_id=run["id"])
+    messages = host.store.items("message", run_id=run["id"])
     answer = next(
         (m["content"] for m in reversed(messages) if m["role"] == "assistant"),
         run["summary"],

@@ -1095,6 +1095,20 @@ class PromptGuard:
         self.authorize()
 
 
+async def _prepare_review_files(action, *args, **kwargs):
+    # Cancelling to_thread cannot stop the filesystem operation. Keep the
+    # session lock until it finishes, even if the host cancels us again.
+    worker = asyncio.create_task(asyncio.to_thread(action, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cleanup = asyncio.gather(worker, return_exceptions=True)
+        while not cleanup.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
+        raise
+
+
 async def check_before_prompt(check):
     if isinstance(check, PromptGuard):
         await asyncio.to_thread(check.verify)
@@ -1362,6 +1376,7 @@ class Session:
     async def open(self, resume_id, emit, *, custom_launch=None, imported_session_id=None, registry_agent=None, auth_method=None,
                    require_existing=False, _reopen_from=None):
         configure_copilot = False
+        prepare_files = _prepare_review_files if self.review else asyncio.to_thread
         if custom_launch or registry_agent:
             info = {"available": True}
         else:
@@ -1413,8 +1428,8 @@ class Session:
             cli = executable("agy")
             isolated = self.background or self.review or self.planning or self.extensions.get("review_edits")
             private_profile = self.directory / "antigravity-profile" if isolated else None
-            argv = await asyncio.to_thread(antigravity.command, cli, self.extensions, private_profile=private_profile)
-            env, setup = await asyncio.to_thread(
+            argv = await prepare_files(antigravity.command, cli, self.extensions, private_profile=private_profile)
+            env, setup = await prepare_files(
                 prepare, self.provider, self.directory, cli, self.project, self.background, self.review,
                 self.extensions, planning=self.planning, public_research=self.public_research,
             )
@@ -1441,7 +1456,7 @@ class Session:
                 mutable = self.extensions.get("review_edits") or self.maintainer_experiment or self.scheduled_workspace
                 self.profile = "native_experiment" if mutable else "native_readonly"
             else:
-                argv, env, setup = await asyncio.to_thread(
+                argv, env, setup = await prepare_files(
                     copilot_adapter.launch, executable("copilot"), self.directory, self.project,
                     native_tools=native, **({"read_only": True} if self.review and not self.planning else {}),
                     **({"public_search":True} if self.planning and self.public_research else {}),
@@ -1463,7 +1478,7 @@ class Session:
                 )
 
             try:
-                env, setup = await asyncio.to_thread(launch_settings)
+                env, setup = await prepare_files(launch_settings)
             except serpapi_plugin.CredentialUnavailable:
                 research = self.extensions.get("scheduled_research") if self.background else self.extensions.get("native_web_search")
                 if not research or self.review or self.planning or self.maintainer_experiment:
@@ -3644,8 +3659,8 @@ async def run_agent(
     try:
         async with lock:
             if prepared_inputs is not None:
-                await asyncio.to_thread(review_sources.install_inputs, directory, prepared_inputs,
-                                        writable=not review and bool(extensions.get("maintainer_experiment")), repository=not review)
+                await _prepare_review_files(review_sources.install_inputs, directory, prepared_inputs,
+                                            writable=not review and bool(extensions.get("maintainer_experiment")), repository=not review)
             # Recheck even for a live process: a prior turn may have added a
             # project-local runtime config since the session was opened.
             if extensions.get("permission_mode") == "full" and (

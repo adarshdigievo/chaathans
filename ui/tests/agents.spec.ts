@@ -2619,10 +2619,11 @@ test("GitHub updates offer to open a verified Mac disk image and keep a save opt
 
 test("GitHub updates wait for an explicit restart request and keep wrapped release links aligned", async ({page, workspace}, info) => {
   const url = "https://github.com/adarshdigievo/chaathans/pull/2";
+  let review: Json = {review_digest:"frozen"};
   await overlay(page, state => {
     state.runs.push(
       run({id:"watch", chat_id:"pending", origin:"watch", status:"waiting", question:{kind:"elicitation", message:"Which file?"}}),
-      run({id:"review", chat_id:"pending", origin:"review", status:"running", review_of:"writer", auto_review:true}),
+      run({id:"review", chat_id:"pending", origin:"review", status:"running", review_of:"writer", auto_review:true, ...review}),
       run({id:"queued", chat_id:"pending", origin:"watch", status:"queued"}),
     );
   });
@@ -2690,6 +2691,14 @@ test("GitHub updates wait for an explicit restart request and keep wrapped relea
   await apply.click();
   await page.getByRole("button",{name:"Cancel scheduled update"}).click();
   await expect(apply).toBeEnabled();
+  const wait = page.getByRole("button",{name:"Update when work finishes"});
+  for (const blocker of [{}, {review_digest:"frozen", stop_requested:true},
+    {origin:"helper", helper_of:"writer", status:"waiting", question:{kind:"elicitation", message:"Which file?"}}]) {
+    review = blocker;
+    await expect(wait).toBeEnabled();
+    review = {review_digest:"frozen"};
+    await expect(apply).toBeEnabled();
+  }
 });
 
 test("a watch can target the correct same-named project by folder using the keyboard", async ({page,workspace}) => {
